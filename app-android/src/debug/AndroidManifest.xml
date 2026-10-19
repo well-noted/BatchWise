@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Debug builds only: manual check of the Walmart add-to-cart link format. -->
+        <activity
+            android:name=".debug.WalmartLinkTestActivity"
+            android:exported="true"
+            android:label="Walmart link test"
+            android:taskAffinity="io.github.wellnoted.batchwise.walmarttest">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
