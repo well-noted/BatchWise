@@ -1,0 +1,86 @@
+# Another app's export — importer notes
+
+Findings from inspecting a personal app export, used to design the other app's importer.
+**No data from that app belongs in this repository.** The importer reads the user's own
+files at runtime.
+
+## Layout
+
+```
+recipe-export/
+  recipes.json      # array of recipe objects (the full file is large; stream it)
+  images/           # recipe_{id}.jpg
+  README.txt
+```
+
+## Recipe object
+
+```jsonc
+{
+  "id": 1,
+  "title": "...",
+  "intro": "...",
+  "prep_time_minutes": 25,
+  "servings": 1,                    // always 1 in the export, see below
+  "is_freezable": false,
+  "is_meal_preppable": true,
+  "image": "images\\recipe_1.jpg",  // Windows separator; .jpg (the README says .png)
+  "nutrition_batch":       { "calories", "protein_g", "fat_g", "net_carbs_g",
+                             "total_carbs_g", "fiber_g", "sodium_mg", "sugar_g" },
+  "nutrition_per_serving": { same keys },
+  "macro_variants": [ { "variant_id", "variant_name": "p43-c26-f31",
+                        "target_ratio": { "protein_pct", "carbs_pct", "fat_pct" },
+                        "nutrition": { same keys } } ],
+  "ingredients": [ { "ingredient_id", "ingredient", "quantity", "unit", "prep" } ],
+  "steps": [ "free text", ... ]
+}
+```
+
+## Observations (from 1,759 fully parsed records)
+
+- **`servings` is always 1**, and `nutrition_batch` equals
+  `nutrition_per_serving`. The true container count is lost. The batch numbers
+  look like a full multi-serving prep (median about 935 kcal, max about
+  5,400 kcal). The importer will infer a yield by dividing the batch kcal by a
+  target meal size, and let the user correct it. See SPEC open question #1.
+- **`ingredient_id` is unique per row** (17,101 ids for 17,101 rows), so it is
+  not a food id. There are only **about 327 distinct ingredient names**. Food
+  matching should key on the normalised name, and mapping them all to USDA
+  foods is a small, one-time job.
+- **Units**: `g` (56%), none (16%, "to taste" or spray), `ml`, `tsp`, `item(s)`,
+  `tbsp`, `clove(s)`, with one `cup` and one `leaves`. The data is mostly
+  metric, which is good for computed nutrition.
+- **No per-ingredient nutrition.** Only recipe totals are given. We will compute
+  nutrition from Foods and keep the other app's totals as a reference check.
+- Calories roughly follow Atwater: P×4 + C×4 + F×9 lands between the
+  total-carb and net-carb figures. Expect a ±5% reconciliation tolerance.
+- **`macro_variants`**:
+  - 1,187 of 1,759 recipes have none.
+  - The rest have up to about 95.
+  - Variants keep kcal fixed and shift P/C/F, which is component balancing (see
+    SPEC §3.5).
+  - Import the variant *names* as macro-profile presets. Don't store the
+    per-recipe variant nutrition, because our engine recomputes it.
+- **Duplicate titles are diet variants.** For example, "Banana & Nut Butter
+  Toast" appears 11 times, with swaps like:
+  - Greek yogurt → coconut yogurt (dairy-free)
+  - whey → plant protein
+  - rye → gluten-free bread
+
+  This is the "recipes locked behind diets" problem. The importer should offer
+  to **collapse same-title groups** into one canonical recipe plus
+  substitution rules mined from the ingredient diffs. Those mined rules stay in
+  the user's local database.
+- **Steps are plain text** with embedded timings and equipment ("Cook in the
+  microwave for 8-10 minutes", "bake for 40-50 minutes at 400°F"). They are good
+  input for the step-annotation heuristics used by batch cook mode.
+
+## Robustness requirements
+
+- Stream-parse the file and tolerate truncation. The sample we inspected was
+  cut off mid-record, and the importer must keep every complete record and
+  report the remainder.
+- Normalise both `\` and `/` in image paths. Accept any image extension. A
+  missing image is not an error.
+- The import is idempotent. Re-running it updates records keyed by the other app's `id`
+  and never duplicates them.

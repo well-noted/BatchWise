@@ -1,0 +1,29 @@
+# Personal recipe datasets / exports — never commit
+recipe-export/
+**/recipes.json
+data/private/
+*.export.json
+
+# Kotlin / Gradle / Android
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Server runtime
+*.db
+*.db-journal
+*.sqlite
+.env
+
+# OS
+.DS_Store
+Thumbs.db
