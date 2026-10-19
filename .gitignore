@@ -27,3 +27,9 @@ captures/
 # OS
 .DS_Store
 Thumbs.db
+
+# Agent handoffs and reports stay out of the repo
+handoffs/
+**/handoffs/
+*HANDOFF*.md
+*_REPORT.md

@@ -1,0 +1,156 @@
+package io.github.wellnoted.batchwise.core.importing
+
+import io.github.wellnoted.batchwise.core.importing.appexport.DietVariantGrouper
+import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
+import io.github.wellnoted.batchwise.core.steps.Equipment
+import io.github.wellnoted.batchwise.core.steps.Phase
+import io.github.wellnoted.batchwise.core.steps.StepAnnotator
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class JsonObjectScannerTest {
+    private val doc = """[ {"a": "x}{\"y", "b": [1, {"c": 2}]}, {"d": "]"} ,{"e":3} ]"""
+
+    @Test
+    fun yieldsObjectsAcrossAnyChunking() {
+        for (size in listOf(1, 2, 3, 7, doc.length)) {
+            val s = JsonObjectScanner()
+            val out = doc.chunked(size).flatMap { s.feed(it) }
+            assertEquals(listOf("""{"a": "x}{\"y", "b": [1, {"c": 2}]}""", """{"d": "]"}""", """{"e":3}"""), out, "chunk $size")
+            assertFalse(s.finish().truncated)
+        }
+    }
+
+    @Test
+    fun toleratesTruncation() {
+        val s = JsonObjectScanner()
+        val out = s.feed(doc.substring(0, doc.indexOf("{\"e\"") + 4))
+        assertEquals(2, out.size)
+        val t = s.finish()
+        assertTrue(t.truncated)
+        assertTrue(t.partialObjectChars > 0)
+    }
+
+    @Test
+    fun rejectsNonArrays() {
+        assertFailsWith<IllegalArgumentException> { JsonObjectScanner().feed("""{"a":1}""") }
+    }
+}
+
+/** A hand-written file in the other app's export shape. The recipes are invented. */
+private val EXPORT_FIXTURE = """
+[
+  {
+    "id": 10, "title": "Test Yogurt Bowl", "intro": "Invented.", "prep_time_minutes": 5, "servings": 1,
+    "is_freezable": false, "is_meal_preppable": true, "image": "images\\recipe_10.jpg",
+    "nutrition_batch": {"calories": 1980.0, "protein_g": 150.0, "fat_g": 60.0, "net_carbs_g": 190.0, "total_carbs_g": 210.0, "fiber_g": 20.0, "sodium_mg": 300.0, "sugar_g": 80.0},
+    "nutrition_per_serving": {"calories": 1980.0, "protein_g": 150.0, "fat_g": 60.0, "net_carbs_g": 190.0, "total_carbs_g": 210.0, "fiber_g": 20.0, "sodium_mg": 300.0, "sugar_g": 80.0},
+    "macro_variants": [
+      {"variant_id": 1, "variant_name": "p40-c30-f30", "target_ratio": {"protein_pct": 40, "carbs_pct": 30, "fat_pct": 30}, "nutrition": {"calories": 1980}}
+    ],
+    "ingredients": [
+      {"ingredient_id": 1, "ingredient": "Greek yogurt, nonfat", "quantity": 600.0, "unit": "g", "prep": null},
+      {"ingredient_id": 2, "ingredient": "Banana", "quantity": 3.0, "unit": "items", "prep": "sliced"},
+      {"ingredient_id": 3, "ingredient": "Cinnamon", "quantity": null, "unit": null, "prep": "to taste"}
+    ],
+    "steps": ["Slice the banana.", "Divide between 3 containers and refrigerate."]
+  },
+  {
+    "id": 11, "title": "Test Yogurt Bowl", "servings": 1, "image": "images/recipe_11.png",
+    "nutrition_batch": {"calories": 1900.0, "protein_g": 120.0, "fat_g": 70.0, "total_carbs_g": 200.0, "fiber_g": 18.0},
+    "macro_variants": [],
+    "ingredients": [
+      {"ingredient_id": 4, "ingredient": "Coconut yogurt, dairy-free", "quantity": 540.0, "unit": "g", "prep": null},
+      {"ingredient_id": 5, "ingredient": "Banana", "quantity": 3.0, "unit": "items", "prep": "sliced"},
+      {"ingredient_id": 6, "ingredient": "Cinnamon", "quantity": null, "unit": null, "prep": "to taste"}
+    ],
+    "steps": []
+  },
+  {
+    "id": 12, "title": "Cut Off Recipe", "servings": 1, "ingredients": [{"ingredient": "Oats", "quan
+""".trimIndent()
+
+class AppExportImporterTest {
+    @Test
+    fun importsStreamingAndReportsTruncation() {
+        val importer = AppExportImporter()
+        val recipes = EXPORT_FIXTURE.chunked(64).flatMap { importer.feed(it) }
+        val report = importer.finish()
+
+        assertEquals(2, recipes.size)
+        assertTrue(report.truncated)
+        assertEquals(listOf("p40-c30-f30"), report.macroPresets.map { it.id })
+
+        val r = recipes[0]
+        assertEquals("imp-10", r.id)
+        assertEquals(3.0, r.servings) // 1980 ÷ (2200 × 0.30) ≈ 3
+        assertTrue(r.servingsInferred)
+        assertEquals(660.0, r.declaredNutritionPerServing!!.kcal, 1e-9)
+        assertEquals("images/recipe_10.jpg", r.imageRef)
+        assertEquals(MeasureUnit.ITEM, r.ingredients[1].unit)
+        assertNull(r.ingredients[2].quantity)
+        assertEquals("to taste", r.ingredients[2].prep)
+        assertEquals(Phase.PACK, r.steps[1].annotation!!.phase)
+    }
+
+    @Test
+    fun groupsDietVariantsAndMinesSwaps() {
+        val importer = AppExportImporter()
+        val recipes = importer.feed(EXPORT_FIXTURE)
+        val groups = DietVariantGrouper.group(recipes)
+        assertEquals(1, groups.size)
+        assertEquals("imp-10", groups.single().canonical.id)
+
+        val swap = DietVariantGrouper.mineSubstitutions(groups).single()
+        assertEquals("Greek yogurt, nonfat", swap.from)
+        assertEquals("Coconut yogurt, dairy-free", swap.to)
+        // Per serving: 540 g / 3 servings vs 600 g / 3 servings.
+        assertEquals(0.9, swap.ratios.single(), 1e-9)
+    }
+}
+
+class StepAnnotatorTest {
+    @Test
+    fun microwaveWithAlternative() {
+        val a = StepAnnotator.annotate("Microwave the potatoes for 8-10 minutes until soft. Alternatively, roast in the oven at 400°F for 40 minutes.")
+        assertEquals(8, a.minMinutes)
+        assertEquals(10, a.maxMinutes)
+        assertEquals(setOf(Equipment.MICROWAVE), a.equipment)
+        assertTrue(a.passive)
+        assertNull(a.tempF)
+        assertNotNull(a.alternative)
+    }
+
+    @Test
+    fun ovenInCelsiusAndHours() {
+        val a = StepAnnotator.annotate("Bake at 200°C for 1 hour.")
+        assertEquals(60, a.minMinutes)
+        assertEquals(392, a.tempF)
+        assertTrue(Equipment.OVEN in a.equipment)
+        assertTrue(a.passive)
+    }
+
+    @Test
+    fun phases() {
+        assertEquals(Phase.PREP, StepAnnotator.annotate("Dice the onion and mince the garlic.").phase)
+        val sear = StepAnnotator.annotate("Sear the steak in a hot pan for 3-4 minutes per side.")
+        assertEquals(Phase.COOK, sear.phase)
+        assertFalse(sear.passive)
+        assertEquals(Phase.PACK, StepAnnotator.annotate("Divide between 4 containers and refrigerate.").phase)
+        assertEquals(Phase.SERVE, StepAnnotator.annotate("When it's time to eat, reheat for 2 minutes.").phase)
+        assertFalse(Equipment.MICROWAVE in StepAnnotator.annotate("Mix the sauce in a microwave-safe bowl.").equipment)
+    }
+
+    @Test
+    fun overnight() {
+        val a = StepAnnotator.annotate("Soak the oats overnight in the fridge.")
+        assertEquals(480, a.minMinutes)
+        assertTrue(a.passive)
+    }
+}

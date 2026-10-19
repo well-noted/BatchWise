@@ -145,10 +145,10 @@ calories constant while shifting P/C/F, which is component-level balancing.
   There's no separate pre-baked variant of each recipe per diet.
 - Flags show dynamically on the recipe card, on plan entries (per attendee), and
   on shopping-list items.
-- **Mixed-restriction batches** — the default policy:
-  - Allergies always change the whole shared batch.
-  - Preference diets offer a choice: change the whole batch or split it.
-  **[open]** Confirm this default.
+- **Mixed-restriction batches.** The defaults are below, and each one is a
+  setting the user can change (`MixedBatchSettings` in `:core`):
+  - Allergies change the whole shared batch.
+  - Preference diets ask each time: change the whole batch or split it.
 - **Substitutions** are first-class records: from-food → to-food, ratio,
   context (baking vs savory), which diets they satisfy, and notes.
 - **Substitution feedback**: after cooking, a one-tap rating ("worked / meh /
@@ -224,8 +224,8 @@ recipe so the work is done once.
 
   | Provider | How it works |
   | --- | --- |
-  | Kroger family (incl. **Fry's**) | Real OAuth cart API. First provider. |
-  | Walmart | Product search plus an add-to-cart **deep link**. You finish checkout in the Walmart app. No consumer cart API exists. |
+  | **Walmart (first, in M1)** | An add-to-cart **deep link** (`…/addToCart?items=ID\|QTY,…`). You finish checkout in the Walmart app. No consumer cart API exists. Products are mapped by pasting a Walmart product link, or an agent finds them. Walmart.io affiliate search and prices come later, if approved. |
+  | Kroger family (incl. Fry's) | Real OAuth cart API. |
   | Instacart | Shoppable-list link via their developer platform (needs approval). |
   | Others | Contributed providers. |
 
@@ -400,20 +400,21 @@ Resources: the household profile, macro targets, and the food database lookup.
 | Milestone | Scope |
 | --- | --- |
 | **M0 — Foundations** | Repo, Gradle multi-module, CI. `:core` models, unit conversion, USDA asset builder, scaling and balancing engine with thorough tests. |
-| **M1 — Standalone app MVP** | People, friends and guests. Macro profiles. Day templates and compensation. Recipe library and forks. Importers (app export, URL, BatchWise JSON). Planner. Scaled recipe view. Shopping lists (any range, multi-store, exports). |
+| **M1 — Standalone app MVP** | People, friends and guests. Macro profiles. Day templates and compensation. Recipe library and forks. Importers (app export, URL, BatchWise JSON). Planner. Scaled recipe view. Shopping lists (any range, multi-store, exports). **Walmart cart link and product mapping.** |
 | **M2 — Kitchen** | Batch cook mode and scheduler. Inventory, leftovers and freezer. Substitutions and feedback. Notifications. |
 | **M3 — Server & agents** | Docker server, pairing, sync, REST, MCP, scopes, proposals, audit and undo. |
-| **M4 — Commerce** | Kroger/Fry's cart, Walmart deep link, Instacart, deals, package rounding from live products. Receipt import. |
+| **M4 — Commerce** | Walmart.io product search and prices. Kroger cart, Instacart, deals, package rounding from live products. Receipt import. |
 | **M5 — Public release** | Onboarding, docs, F-Droid / Play builds, contributor guide. |
 
 ## 10. Open questions
 
-1. **Export servings.** Every recipe in the export has `servings: 1`, with
-   `nutrition_batch == nutrition_per_serving`. For example, "Garlic Peppered
-   Steak & Mash" is 2,096 kcal with 907 g of steak. How many containers did the other app
-   show for that recipe? This tells us whether the batch figures reflect your
-   personalised plan or the canonical recipe.
-2. **Mixed-restriction batches.** Confirm the default in §3.6.
-3. **Ian's handoff.** Inventory schema and Fry's API flow (§3.9).
-4. **Display units.** US-first with a metric toggle (assumed, since we're in
-   AZ and the steps list °F first).
+1. **Ian's handoff.** Inventory schema and order flow (§3.9).
+2. **Walmart link format.** It's documented only by community reports. Verify
+   it on Thomas's phone: whether quantities are respected, whether the existing
+   cart is kept, and the item limit per link.
+3. **Export yield inference.** The other app scales each batch to the user's calories
+   (Thomas: 2,200 kcal/day), and the export reports servings as 1. The
+   importer currently guesses servings as batch kcal ÷ (2,200 × 0.30) and flags
+   the recipe for confirmation. Check this against a few recipes whose
+   container counts are known.
+4. **Display units.** US-first with a metric toggle (assumed).
