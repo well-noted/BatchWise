@@ -1,0 +1,283 @@
+package io.github.wellnoted.batchwise.server.web
+
+import io.github.wellnoted.batchwise.core.cart.CartHandoff
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.importing.appexport.AppExportOptions
+import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
+import io.github.wellnoted.batchwise.core.importing.web.SchemaOrgRecipeParser
+import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.server.BatchWiseService
+import io.github.wellnoted.batchwise.server.Config
+import io.github.wellnoted.batchwise.server.ForbiddenException
+import io.github.wellnoted.batchwise.server.NotFoundException
+import io.github.wellnoted.batchwise.server.auth.Domain
+import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.auth.Tokens
+import io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp
+import io.github.wellnoted.batchwise.server.PortionView
+import io.github.wellnoted.batchwise.server.store.AuditEvent
+import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.server.store.Proposal
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.install
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.header
+import io.ktor.server.request.path
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.util.AttributeKey
+import io.ktor.utils.io.jvm.javaio.toInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** JSON used by the REST API. It matches the on-disk format, so payloads round-trip with files. */
+val ApiJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+    classDiscriminator = "kind"
+    prettyPrint = true
+}
+
+private val PrincipalKey = AttributeKey<Principal>("batchwise.principal")
+val ApplicationCall.principal: Principal get() = attributes[PrincipalKey]
+
+/** Resolves a bearer token to a principal. */
+class TokenAuth(private val service: BatchWiseService, private val config: Config) {
+    fun authenticate(authorization: String?): Principal? {
+        val token = authorization?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim() ?: return null
+        config.adminToken?.let { if (Tokens.matches(token, Tokens.hash(it))) return Principal.admin("env-admin", "admin") }
+        val record = service.store.tokens.firstOrNull { Tokens.matches(token, it.hash) } ?: return null
+        return Principal(record.id, record.name, record.scopes, record.admin)
+    }
+}
+
+@Serializable
+private data class ErrorBody(val error: String)
+
+@Serializable
+data class UrlImportRequest(val url: String)
+
+@Serializable
+private data class Health(val status: String, val recipes: Int, val people: Int)
+
+fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetcher: PageFetcher) {
+    val auth = TokenAuth(service, config)
+
+    install(StatusPages) {
+        exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
+        exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
+        exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
+        exception<FetchRefusedException> { call, e -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(e.message ?: "fetch refused")) }
+    }
+
+    // Every /api and /mcp request needs a token, except the health check.
+    intercept(ApplicationCallPipeline.Plugins) {
+        val call = context
+        val path = call.request.path()
+        if (path == "/api/health" || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
+        val p = auth.authenticate(call.request.header(HttpHeaders.Authorization))
+        if (p == null) {
+            call.response.header(HttpHeaders.WWWAuthenticate, "Bearer realm=\"batchwise\"")
+            call.respondJson(HttpStatusCode.Unauthorized, ErrorBody("missing or invalid bearer token"))
+            finish()
+            return@intercept
+        }
+        call.attributes.put(PrincipalKey, p)
+    }
+
+    routing {
+        get("/api/health") {
+            val s = service.snapshot
+            call.respondJson(HttpStatusCode.OK, Health("ok", s.library.recipes.size, s.data.household.people.size))
+        }
+
+        route("/api") {
+            get("/household") {
+                service.requireRead(call.principal, Domain.HOUSEHOLD)
+                call.respondJson(HttpStatusCode.OK, service.snapshot.data.household)
+            }
+
+            get("/recipes") {
+                service.requireRead(call.principal, Domain.RECIPES)
+                val q = call.request.queryParameters
+                val found = service.searchRecipes(q["q"], q["tag"], q["limit"]?.toIntOrNull() ?: 50)
+                call.respondJson(HttpStatusCode.OK, found, ListSerializer(Recipe.serializer()))
+            }
+            get("/recipes/{id}") {
+                service.requireRead(call.principal, Domain.RECIPES)
+                call.respondJson(HttpStatusCode.OK, service.recipe(call.parameters["id"]!!))
+            }
+            get("/recipes/{id}/portions") {
+                service.requireRead(call.principal, Domain.RECIPES)
+                service.requireRead(call.principal, Domain.HOUSEHOLD)
+                val q = call.request.queryParameters
+                val people = q["people"].orEmpty().split(',').filter { it.isNotBlank() }
+                require(people.isNotEmpty()) { "people=id1,id2 is required" }
+                val (ep, problems) = service.portions(call.parameters["id"]!!, people, q["date"] ?: today(), q["occasion"] ?: "dinner")
+                call.respondJson(HttpStatusCode.OK, buildJsonObject {
+                    put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
+                    put("problems", problems.joinToString("; "))
+                })
+            }
+            post("/recipes") {
+                val recipe = call.receiveJson(Recipe.serializer())
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Save recipe ${recipe.title}", listOf(Change.UpsertRecipe(recipe))))
+            }
+            delete("/recipes/{id}") {
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Delete recipe", listOf(Change.DeleteRecipe(call.parameters["id"]!!))))
+            }
+
+            post("/import/url") {
+                val req = call.receiveJson(UrlImportRequest.serializer())
+                val result = SchemaOrgRecipeParser.parse(fetcher.fetch(req.url), req.url)
+                if (result !is WebImportResult.Found) {
+                    call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody("no schema.org recipe data on that page"))
+                    return@post
+                }
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Import ${req.url}", result.recipes.map { Change.UpsertRecipe(it) }))
+            }
+            // Streams another app's recipes.json in the request body, e.g.
+            //   curl -H "Authorization: Bearer …" --data-binary @recipes.json "…/api/import/app-export?dailyKcal=2200"
+            post("/import/app-export") {
+                val q = call.request.queryParameters
+                val importer = AppExportImporter(AppExportOptions(dailyKcal = q["dailyKcal"]?.toDoubleOrNull() ?: 2200.0))
+                val recipes = mutableListOf<Recipe>()
+                withContext(Dispatchers.IO) {
+                    call.receiveChannel().toInputStream().reader(Charsets.UTF_8).use { reader ->
+                        val buf = CharArray(64 * 1024)
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            recipes += importer.feed(java.nio.CharBuffer.wrap(buf, 0, n))
+                        }
+                    }
+                }
+                val report = importer.finish()
+                val result = if (recipes.isEmpty()) null else service.submit(call.principal, "Import ${recipes.size} recipes from another app", recipes.map { Change.UpsertRecipe(it) })
+                call.respondJson(HttpStatusCode.OK, buildJsonObject {
+                    put("imported", report.recipes)
+                    put("failed", report.failed.size)
+                    put("truncated", report.truncated)
+                    put("status", result?.status ?: "nothing imported")
+                    result?.proposalId?.let { put("proposalId", it) }
+                })
+            }
+
+            get("/library/export") {
+                requireAdmin(call.principal)
+                call.respondText(BatchWiseJson.encode(service.snapshot.library), ContentType.Application.Json)
+            }
+            post("/library/import") {
+                val doc = BatchWiseJson.decode(call.receiveText())
+                call.respondJson(HttpStatusCode.OK, service.importLibrary(call.principal, doc))
+            }
+
+            get("/plan") {
+                service.requireRead(call.principal, Domain.PLAN)
+                val q = call.request.queryParameters
+                call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: today(), q["to"] ?: q["from"] ?: today()), ListSerializer(PlanEntry.serializer()))
+            }
+            put("/plan/{id}") {
+                val entry = call.receiveJson(PlanEntry.serializer()).copy(id = call.parameters["id"]!!)
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Plan ${entry.date}", listOf(Change.UpsertPlanEntry(entry))))
+            }
+            delete("/plan/{id}") {
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove plan entry", listOf(Change.DeletePlanEntry(call.parameters["id"]!!))))
+            }
+
+            get("/inventory") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                call.respondJson(HttpStatusCode.OK, service.snapshot.data.inventory, ListSerializer(InventoryItem.serializer()))
+            }
+            put("/inventory/{id}") {
+                val item = call.receiveJson(InventoryItem.serializer()).copy(id = call.parameters["id"]!!)
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Update inventory", listOf(Change.UpsertInventoryItem(item))))
+            }
+            delete("/inventory/{id}") {
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove inventory item", listOf(Change.DeleteInventoryItem(call.parameters["id"]!!))))
+            }
+
+            get("/shopping-list") {
+                service.requireRead(call.principal, Domain.LISTS)
+                service.requireRead(call.principal, Domain.PLAN)
+                val q = call.request.queryParameters
+                val from = q["from"] ?: today()
+                val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false")
+                call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
+            }
+            get("/carts/walmart") {
+                service.requireRead(call.principal, Domain.LISTS)
+                service.requireRead(call.principal, Domain.PLAN)
+                val q = call.request.queryParameters
+                val from = q["from"] ?: today()
+                when (val h = service.walmartLinks(from, q["to"] ?: from)) {
+                    is CartHandoff.OpenUrls -> call.respondJson(HttpStatusCode.OK, buildJsonObject {
+                        put("urls", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.urls))
+                        put("unmapped", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.unmapped))
+                    })
+                    is CartHandoff.Unsupported -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(h.reason))
+                }
+            }
+
+            get("/proposals") {
+                val mine = service.snapshot.data.proposals.filter { call.principal.admin || it.actorId == call.principal.id }
+                call.respondJson(HttpStatusCode.OK, mine, ListSerializer(Proposal.serializer()))
+            }
+            post("/proposals/{id}/approve") {
+                call.respondJson(HttpStatusCode.OK, service.decide(call.principal, call.parameters["id"]!!, approve = true))
+            }
+            post("/proposals/{id}/reject") {
+                call.respondJson(HttpStatusCode.OK, service.decide(call.principal, call.parameters["id"]!!, approve = false))
+            }
+            get("/audit") {
+                requireAdmin(call.principal)
+                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 100
+                call.respondJson(HttpStatusCode.OK, service.store.readAudit(limit), ListSerializer(AuditEvent.serializer()))
+            }
+        }
+    }
+
+    BatchWiseMcp.install(this, service, fetcher, config)
+}
+
+private fun requireAdmin(p: Principal) {
+    if (!p.admin) throw ForbiddenException("this needs a household device token")
+}
+
+fun today(): String = java.time.LocalDate.now().toString()
+
+suspend fun <T> ApplicationCall.respondJson(status: HttpStatusCode, value: T, serializer: KSerializer<T>) =
+    respondText(ApiJson.encodeToString(serializer, value), ContentType.Application.Json, status)
+
+suspend inline fun <reified T> ApplicationCall.respondJson(status: HttpStatusCode, value: T) =
+    respondText(ApiJson.encodeToString(kotlinx.serialization.serializer<T>(), value), ContentType.Application.Json, status)
+
+suspend fun <T> ApplicationCall.receiveJson(serializer: KSerializer<T>): T =
+    runCatching { ApiJson.decodeFromString(serializer, receiveText()) }
+        .getOrElse { throw IllegalArgumentException("invalid request body: ${it.message?.take(300)}") }
+

@@ -33,3 +33,6 @@ handoffs/
 **/handoffs/
 *HANDOFF*.md
 *_REPORT.md
+
+# Server data directory (docker-compose default)
+/data/

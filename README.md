@@ -19,10 +19,13 @@ Requires JDK 17+.
 
 ```
 ./gradlew :core:jvmTest     # shared engine: scaling, nutrition, planning, lists, importers
+./gradlew :server:test      # self-hosted server: REST, MCP, auth, proposals
 ```
+
+Running the server and connecting agents: [docs/SERVER.md](docs/SERVER.md).
 
 | Module | Contents |
 | --- | --- |
 | `core/` | Kotlin Multiplatform engine shared by the app and the server. Pure logic, no I/O. |
 | `app-android/` | Android app (coming next). |
-| `server/` | Optional self-hosted sync, REST and MCP server (milestone M3). |
+| `server/` | Optional self-hosted REST and MCP server for agents (Docker-ready). Sync comes later. |

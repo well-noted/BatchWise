@@ -1,0 +1,14 @@
+services:
+  batchwise:
+    build: .
+    image: batchwise-server
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    volumes:
+      - ./data:/data
+    environment:
+      # Host names your devices use to reach the server, e.g. your Tailscale name.
+      BATCHWISE_ALLOWED_HOSTS: "nas.your-tailnet.ts.net"
+    # The container runs as uid 10001. If ./data isn't writable by it, set your NAS user instead:
+    # user: "1026:100"
