@@ -1,0 +1,121 @@
+package io.github.wellnoted.batchwise.core.steps
+
+import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
+
+@Serializable
+enum class Equipment { OVEN, STOVETOP, MICROWAVE, BLENDER, AIR_FRYER, SLOW_COOKER, PRESSURE_COOKER, GRILL, TOASTER, FRIDGE, FREEZER }
+
+@Serializable
+enum class Phase {
+    /** Chopping, mixing, measuring: groupable across recipes. */
+    PREP,
+    COOK,
+
+    /** Portioning into containers and storing. */
+    PACK,
+
+    /** Done at eating time (reheat, garnish). Excluded from the cook session. */
+    SERVE,
+}
+
+/**
+ * Structure pulled out of free-text steps, used by batch cook mode for
+ * scheduling. Parsed heuristically, and correctable by the user or an agent.
+ */
+@Serializable
+data class StepAnnotation(
+    val minMinutes: Int? = null,
+    val maxMinutes: Int? = null,
+    /** True when hands are free while it runs (oven, fridge, slow cooker). */
+    val passive: Boolean = false,
+    val equipment: Set<Equipment> = emptySet(),
+    val tempF: Int? = null,
+    val phase: Phase = Phase.COOK,
+    /** An alternative method mentioned in the step, e.g. "Alternatively, bake…". */
+    val alternative: String? = null,
+)
+
+object StepAnnotator {
+    private val SENTENCE = Regex("""(?<=[.!?])\s+""")
+    private val DURATION = Regex(
+        """(\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(\d+(?:\.\d+)?))?\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TEMP_F = Regex("""(\d{3})\s*°?\s*F\b""")
+    private val TEMP_C = Regex("""(\d{2,3})\s*°\s*C\b""")
+
+    private val EQUIPMENT: List<Pair<Equipment, Regex>> = listOf(
+        Equipment.AIR_FRYER to "air[ -]?fr(y|ier|yer)",
+        Equipment.SLOW_COOKER to "slow cooker|crock[ -]?pot",
+        Equipment.PRESSURE_COOKER to "pressure cooker|instant pot",
+        // "microwave-safe bowl" names a dish, not the appliance being used.
+        Equipment.MICROWAVE to "microwave(?!-safe)",
+        Equipment.OVEN to "\\boven\\b|\\bbake\\b|\\bbaking\\b|\\broast|\\bbroil",
+        Equipment.STOVETOP to "\\bpan\\b|skillet|saucepan|\\bpot\\b|wok|stovetop|\\bboil|simmer|saut[eé]|\\bfry\\b|\\bsear",
+        Equipment.BLENDER to "blend|food processor",
+        Equipment.GRILL to "\\bgrill",
+        Equipment.TOASTER to "toast",
+        Equipment.FRIDGE to "refrigerat|fridge|\\bchill",
+        Equipment.FREEZER to "freezer|\\bfreeze",
+    ).map { (e, p) -> e to Regex(p, RegexOption.IGNORE_CASE) }
+
+    private val PASSIVE_EQUIPMENT = setOf(
+        Equipment.OVEN, Equipment.SLOW_COOKER, Equipment.PRESSURE_COOKER,
+        Equipment.MICROWAVE, Equipment.FRIDGE, Equipment.FREEZER, Equipment.AIR_FRYER,
+    )
+    private val PASSIVE_WORDS = Regex("""marinat|soak|overnight|\bset aside\b|\brest\b|\bcool\b|\bsimmer""", RegexOption.IGNORE_CASE)
+    private val SERVE_WORDS = Regex("""time to (re)?heat|time to (eat|serve)|^to reheat|when (you're )?ready to (eat|serve)|reheat""", RegexOption.IGNORE_CASE)
+    private val PACK_WORDS = Regex("""containers?|portion (out|remaining|into)|divide .* between|\bstore\b""", RegexOption.IGNORE_CASE)
+    private val PREP_WORDS = Regex("""\b(chop|dice|slice|mince|grate|wash|rinse|peel|measure|mix|combine|whisk|stir together|rub|season|toss|mash|drain|defrost|thaw)""", RegexOption.IGNORE_CASE)
+    private val ALTERNATIVE = Regex("""^(alternatively|or,? |if you prefer)""", RegexOption.IGNORE_CASE)
+    private val HEAT = setOf(Equipment.OVEN, Equipment.STOVETOP, Equipment.MICROWAVE, Equipment.AIR_FRYER, Equipment.GRILL, Equipment.SLOW_COOKER, Equipment.PRESSURE_COOKER, Equipment.TOASTER)
+
+    fun annotate(text: String): StepAnnotation {
+        val sentences = text.trim().split(SENTENCE)
+        val (alts, primary) = sentences.partition { ALTERNATIVE.containsMatchIn(it.trim()) }
+        val body = primary.joinToString(" ")
+
+        var min = 0.0
+        var max = 0.0
+        var any = false
+        for (m in DURATION.findAll(body)) {
+            val lo = m.groupValues[1].toDouble()
+            val hi = m.groupValues[2].ifEmpty { null }?.toDouble() ?: lo
+            val perMinute = when (m.groupValues[3].lowercase().first()) {
+                'h' -> 60.0
+                's' -> 1.0 / 60
+                else -> 1.0
+            }
+            min += lo * perMinute
+            max += hi * perMinute
+            any = true
+        }
+        if (Regex("overnight", RegexOption.IGNORE_CASE).containsMatchIn(body)) {
+            min += 480.0; max += 720.0; any = true
+        }
+
+        val equipment = EQUIPMENT.filter { (_, re) -> re.containsMatchIn(body) }.map { it.first }.toSet()
+        val tempF = TEMP_F.find(body)?.groupValues?.get(1)?.toInt()
+            ?: TEMP_C.find(body)?.groupValues?.get(1)?.toInt()?.let { (it * 9.0 / 5 + 32).roundToInt() }
+
+        val phase = when {
+            SERVE_WORDS.containsMatchIn(body) -> Phase.SERVE
+            PACK_WORDS.containsMatchIn(body) -> Phase.PACK
+            equipment.none { it in HEAT } && PREP_WORDS.containsMatchIn(body) -> Phase.PREP
+            else -> Phase.COOK
+        }
+        val passive = equipment.any { it in PASSIVE_EQUIPMENT } && Equipment.STOVETOP !in equipment ||
+            PASSIVE_WORDS.containsMatchIn(body) && Equipment.STOVETOP !in equipment
+
+        return StepAnnotation(
+            minMinutes = if (any) min.roundToInt() else null,
+            maxMinutes = if (any) max.roundToInt() else null,
+            passive = passive,
+            equipment = equipment,
+            tempF = tempF,
+            phase = phase,
+            alternative = alts.joinToString(" ").trim().ifEmpty { null },
+        )
+    }
+}

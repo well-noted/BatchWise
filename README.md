@@ -12,3 +12,17 @@ Status: design phase. See [docs/SPEC.md](docs/SPEC.md).
   friendly).
 - Bring your own recipes: import from URLs, exports and datasets. No recipe data
   ships with the app.
+
+## Development
+
+Requires JDK 17+.
+
+```
+./gradlew :core:jvmTest     # shared engine: scaling, nutrition, planning, lists, importers
+```
+
+| Module | Contents |
+| --- | --- |
+| `core/` | Kotlin Multiplatform engine shared by the app and the server. Pure logic, no I/O. |
+| `app-android/` | Android app (coming next). |
+| `server/` | Optional self-hosted sync, REST and MCP server (milestone M3). |

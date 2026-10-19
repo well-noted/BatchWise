@@ -42,7 +42,9 @@ recipe-export/
   `nutrition_per_serving`. The true container count is lost. The batch numbers
   look like a full multi-serving prep (median about 935 kcal, max about
   5,400 kcal). The importer will infer a yield by dividing the batch kcal by a
-  target meal size, and let the user correct it. See SPEC open question #1.
+  target meal size, and let the user correct it. The other app scales batches to the
+  user's calories: Thomas was at 2,200 kcal/day when he exported. See SPEC open
+  question #3.
 - **`ingredient_id` is unique per row** (17,101 ids for 17,101 rows), so it is
   not a food id. There are only **about 327 distinct ingredient names**. Food
   matching should key on the normalised name, and mapping them all to USDA
