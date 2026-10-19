@@ -40,6 +40,8 @@ data class RecipeIngredient(
     /** Overrides [Role.defaultBounds] for this one ingredient. */
     val bounds: ScaleBounds? = null,
     val optional: Boolean = false,
+    /** The line exactly as the source wrote it, kept so a bad parse can be fixed. */
+    val sourceText: String? = null,
 ) {
     val effectiveBounds: ScaleBounds get() = bounds ?: role.defaultBounds
 }
