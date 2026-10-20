@@ -1,6 +1,8 @@
 package io.github.wellnoted.batchwise.server
 
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
+import io.github.wellnoted.batchwise.core.cart.CartPush
+import io.github.wellnoted.batchwise.core.cart.CartPushes
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkConfig
 import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
@@ -185,11 +187,39 @@ class BatchWiseService(val store: FileStore, private val clock: Clock = Clock.sy
         return PlanShoppingList(list, problems)
     }
 
-    fun walmartLinks(from: IsoDate, to: IsoDate, config: WalmartLinkConfig = WalmartLinkConfig()): CartHandoff {
+    /**
+     * Walmart add-to-cart links for a date range. With [onlyNew], quantities
+     * already sent for the same range are subtracted, because Walmart adds to
+     * the existing cart. With [markPushed], what these links add is recorded.
+     */
+    suspend fun walmartLinks(
+        principal: Principal, from: IsoDate, to: IsoDate,
+        onlyNew: Boolean = true, markPushed: Boolean = true, config: WalmartLinkConfig = WalmartLinkConfig(),
+    ): CartHandoff {
         val cart = WalmartLinkCart(config)
+        val listKey = "$from..$to"
         val walmartStores = snapshot.data.household.stores.filter { it.cartProviderId == cart.id }.map { it.id }.toSet()
         val items = shoppingList(from, to).list.items.filter { it.storeId in walmartStores }
-        val (lines, unmapped) = cart.linesFor(items)
-        return cart.handoff(lines, unmapped)
+        val (wanted, unmapped) = cart.linesFor(items)
+        val previous = snapshot.data.cartPushes.firstOrNull { it.providerId == cart.id && it.listKey == listKey }
+        val (lines, alreadyOver) = if (onlyNew) CartPushes.delta(wanted, previous) else wanted to emptyList()
+        val handoff = cart.handoff(lines, unmapped)
+        if (handoff is CartHandoff.OpenUrls && markPushed && principal.can(Domain.LISTS, Access.PROPOSE)) {
+            store.update { s ->
+                val base = previous ?: CartPush(cart.id, listKey, now(), emptyMap())
+                val next = base.plus(handoff.lines, now())
+                s.copy(data = s.data.copy(cartPushes = s.data.cartPushes.filterNot { it.providerId == cart.id && it.listKey == listKey } + next)) to Unit
+            }
+        }
+        if (handoff is CartHandoff.OpenUrls && alreadyOver.isNotEmpty()) {
+            return handoff.copy(notes = handoff.notes + "Already in your cart from an earlier send, and more than this list now needs: " +
+                alreadyOver.joinToString { "${it.name} ×${it.quantity}" } + ". Remove those in the Walmart app.")
+        }
+        return handoff
+    }
+
+    /** Forgets what was sent for a range, e.g. after the user emptied their Walmart cart. */
+    suspend fun resetCartPushes(from: IsoDate, to: IsoDate) {
+        store.update { s -> s.copy(data = s.data.copy(cartPushes = s.data.cartPushes.filterNot { it.listKey == "$from..$to" })) to Unit }
     }
 }

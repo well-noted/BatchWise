@@ -146,6 +146,10 @@ class ServerTest {
         assertTrue(list.contains("Chicken breast") && list.contains("1 × Chicken breast 2.5 lb"), list)
         val cart = client.get("/api/carts/walmart?from=2026-10-19") { bearerAuth(adminToken) }.bodyAsText()
         assertTrue(cart.contains("addToCart?items=123456789|1"), cart)
+        // Walmart adds to the existing cart, so a second send of the same list adds nothing.
+        val again = client.get("/api/carts/walmart?from=2026-10-19") { bearerAuth(adminToken) }
+        assertEquals(HttpStatusCode.UnprocessableEntity, again.status, again.bodyAsText())
+        assertTrue(client.get("/api/carts/walmart?from=2026-10-19&reset=true") { bearerAuth(adminToken) }.bodyAsText().contains("123456789|1"))
 
         val audit = client.get("/api/audit") { bearerAuth(adminToken) }.bodyAsText()
         assertTrue(audit.contains("claude") && audit.contains(proposalId), audit)
@@ -185,9 +189,10 @@ class ServerTest {
     @Test
     fun appExportUploadImports() = withServer { store ->
         val export = """[{"id":5,"title":"Test Oats","servings":1,"nutrition_batch":{"calories":1320},"ingredients":[{"ingredient":"Oats","quantity":160,"unit":"g"}],"steps":["Mix."]}]"""
-        val r: HttpResponse = client.post("/api/import/app-export?dailyKcal=2200") { bearerAuth(adminToken); setBody(export) }
+        val r: HttpResponse = client.post("/api/import/app-export") { bearerAuth(adminToken); setBody(export) }
         val body = r.bodyAsText()
         assertTrue(body.contains("\"imported\": 1"), body)
+        // One serving = Thomas's dinner (660 kcal at 2,200/day), so a 1,320 kcal batch is 2 servings.
         assertEquals(2.0, store.snapshot.library.recipes.first { it.id == "imp-5" }.servings)
     }
 

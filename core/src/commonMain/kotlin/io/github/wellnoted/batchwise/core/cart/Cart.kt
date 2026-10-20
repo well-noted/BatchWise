@@ -11,7 +11,14 @@ data class CartLine(val sku: String, val quantity: Int, val name: String) {
 
 sealed interface CartHandoff {
     /** Open these URLs in order. The store's app or site finishes the job. */
-    data class OpenUrls(val urls: List<String>, val unmapped: List<String>) : CartHandoff
+    data class OpenUrls(
+        val urls: List<String>,
+        val unmapped: List<String>,
+        /** Exactly what the links add, after any already-sent quantities were subtracted. */
+        val lines: List<CartLine> = emptyList(),
+        /** Things to tell the user, e.g. that unavailable items are dropped silently. */
+        val notes: List<String> = emptyList(),
+    ) : CartHandoff
 
     data class Unsupported(val reason: String) : CartHandoff
 }
@@ -40,37 +47,82 @@ interface CartProvider {
 
 @Serializable
 data class WalmartLinkConfig(
-    /**
-     * Community-documented add-to-cart endpoint. Verify it on a real device;
-     * see the open question on Walmart links in docs/SPEC.md.
-     */
-    val baseUrl: String = "https://affil.walmart.com/cart/addToCart",
-    /** Send `|` as `%7C`. Some link handlers mangle a raw pipe. */
+    /** Send `|` as `%7C`. Both work in testing; some link handlers mangle a raw pipe. */
     val encodePipe: Boolean = false,
-    /** The most items per link. Longer lists are split across several links. */
-    val maxItemsPerLink: Int = 25,
+    /** The most items per link. 26 is the largest list tested, and it worked. Longer lists are split. */
+    val maxItemsPerLink: Int = 26,
 )
+
+/** What was already sent to a store cart for one list, so a re-send can add only the difference. */
+@Serializable
+data class CartPush(
+    val providerId: String,
+    /** Identifies the list, e.g. "2026-10-19..2026-10-25". */
+    val listKey: String,
+    val pushedAt: String,
+    /** sku → quantity sent so far. */
+    val quantities: Map<String, Int>,
+) {
+    fun plus(lines: List<CartLine>, at: String) = copy(
+        pushedAt = at,
+        quantities = (quantities.keys + lines.map { it.sku }).associateWith { sku ->
+            (quantities[sku] ?: 0) + lines.filter { it.sku == sku }.sumOf { it.quantity }
+        },
+    )
+}
+
+object CartPushes {
+    /**
+     * The lines still to send. Store carts keep their contents and add up
+     * quantities, so sending a list twice would double it. Reductions can't be
+     * sent by link and come back in the second list so the UI can say so.
+     */
+    fun delta(wanted: List<CartLine>, previous: CartPush?): Pair<List<CartLine>, List<CartLine>> {
+        if (previous == null) return wanted to emptyList()
+        val merged = wanted.groupBy { it.sku }.map { (sku, ls) -> CartLine(sku, ls.sumOf { it.quantity }, ls.first().name) }
+        val add = merged.mapNotNull { l ->
+            val more = l.quantity - (previous.quantities[l.sku] ?: 0)
+            if (more > 0) l.copy(quantity = more) else null
+        }
+        val tooMany = merged.mapNotNull { l ->
+            val extra = (previous.quantities[l.sku] ?: 0) - l.quantity
+            if (extra > 0) l.copy(quantity = extra) else null
+        } + previous.quantities.filterKeys { k -> merged.none { it.sku == k } }
+            .map { (sku, q) -> CartLine(sku, q, sku) }
+        return add to tooMany
+    }
+}
 
 /**
  * Walmart has no consumer cart API, so we build an add-to-cart deep link of
  * the form `…/addToCart?items=ID|QTY,ID|QTY`. Opening it adds the items to
- * the user's own Walmart cart.
+ * the user's own Walmart cart. Use [CartPushes] to avoid sending a list twice.
  */
 class WalmartLinkCart(private val config: WalmartLinkConfig = WalmartLinkConfig()) : CartProvider {
     override val id = "walmart"
     override val displayName = "Walmart"
 
     override fun handoff(lines: List<CartLine>, unmapped: List<String>): CartHandoff {
-        if (lines.isEmpty()) return CartHandoff.Unsupported("No items have a Walmart product mapped yet")
+        if (lines.isEmpty()) return CartHandoff.Unsupported("Nothing new to add. Items need a mapped Walmart product, and items already sent aren't sent again.")
         val merged = lines.groupBy { it.sku }.map { (sku, ls) -> CartLine(sku, ls.sumOf { it.quantity }, ls.first().name) }
         val sep = if (config.encodePipe) "%7C" else "|"
         val urls = merged.chunked(config.maxItemsPerLink).map { chunk ->
-            config.baseUrl + "?items=" + chunk.joinToString(",") { "${it.sku}$sep${it.quantity}" }
+            BASE_URL + "?items=" + chunk.joinToString(",") { "${it.sku}$sep${it.quantity}" }
         }
-        return CartHandoff.OpenUrls(urls, unmapped)
+        return CartHandoff.OpenUrls(urls, unmapped, merged, listOf(UNAVAILABLE_NOTE, ADDITIVE_NOTE))
     }
 
     companion object {
+        /**
+         * Verified on a real phone: it opens the Walmart app and adds to the
+         * existing cart. Never use `www.walmart.com/cart/addToCart`, which
+         * doesn't work.
+         */
+        const val BASE_URL = "https://affil.walmart.com/cart/addToCart"
+
+        const val UNAVAILABLE_NOTE = "Walmart skips items that are unavailable at your store and only shows a notice. Check your cart against the list."
+        const val ADDITIVE_NOTE = "Walmart adds to what's already in your cart. Opening the same link twice doubles the quantities."
+
         private val ITEM_URL = Regex("""walmart\.com/(?:[^?#\s]*/)?ip/(?:[^/?#\s]+/)?(\d{5,})""")
         private val BARE_ID = Regex("""^\d{5,}$""")
 

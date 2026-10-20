@@ -162,10 +162,14 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Import ${req.url}", result.recipes.map { Change.UpsertRecipe(it) }))
             }
             // Streams another app's recipes.json in the request body, e.g.
-            //   curl -H "Authorization: Bearer …" --data-binary @recipes.json "…/api/import/app-export?dailyKcal=2200"
+            //   curl -H "Authorization: Bearer …" --data-binary @recipes.json "…/api/import/app-export"
             post("/import/app-export") {
                 val q = call.request.queryParameters
-                val importer = AppExportImporter(AppExportOptions(dailyKcal = q["dailyKcal"]?.toDoubleOrNull() ?: 2200.0))
+                // One serving = the household's combined dinner, unless the caller says otherwise.
+                val servingKcal = q["servingKcal"]?.toDoubleOrNull()
+                    ?: service.snapshot.data.household.memberOccasionKcal(today())
+                    ?: 660.0
+                val importer = AppExportImporter(AppExportOptions(servingKcal = servingKcal))
                 val recipes = mutableListOf<Recipe>()
                 withContext(Dispatchers.IO) {
                     call.receiveChannel().toInputStream().reader(Charsets.UTF_8).use { reader ->
@@ -183,6 +187,9 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
                     put("imported", report.recipes)
                     put("failed", report.failed.size)
                     put("truncated", report.truncated)
+                    put("skippedEmpty", report.skippedEmpty)
+                    put("atwaterOutliers", report.atwaterOutliers.size)
+                    put("servingKcal", servingKcal)
                     put("status", result?.status ?: "nothing imported")
                     result?.proposalId?.let { put("proposalId", it) }
                 })
@@ -235,10 +242,13 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
                 val from = q["from"] ?: today()
-                when (val h = service.walmartLinks(from, q["to"] ?: from)) {
+                val to = q["to"] ?: from
+                if (q["reset"] == "true") service.resetCartPushes(from, to)
+                when (val h = service.walmartLinks(call.principal, from, to, onlyNew = q["onlyNew"] != "false", markPushed = q["markPushed"] != "false")) {
                     is CartHandoff.OpenUrls -> call.respondJson(HttpStatusCode.OK, buildJsonObject {
                         put("urls", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.urls))
                         put("unmapped", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.unmapped))
+                        put("notes", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.notes))
                     })
                     is CartHandoff.Unsupported -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(h.reason))
                 }

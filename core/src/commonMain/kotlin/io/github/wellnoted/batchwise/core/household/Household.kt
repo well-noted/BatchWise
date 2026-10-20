@@ -3,6 +3,7 @@ package io.github.wellnoted.batchwise.core.household
 import io.github.wellnoted.batchwise.core.food.MixedBatchSettings
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.CompensationSettings
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import io.github.wellnoted.batchwise.core.shopping.Product
@@ -96,6 +97,17 @@ data class Household(
     val compensation: CompensationSettings = CompensationSettings(),
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
+
+    /**
+     * The combined kcal household members (not guests or friends) get at one
+     * occasion. It's a natural "one serving" size for recipes imported without a
+     * real yield. Returns null when there are no members.
+     */
+    fun memberOccasionKcal(date: IsoDate, occasionId: String = "dinner"): Double? {
+        val members = people.filter { it.kind == PersonKind.MEMBER }
+        if (members.isEmpty()) return null
+        return members.sumOf { p -> templateFor(p.id, date).occasionTargets(p.dailyTarget())[occasionId]?.kcal ?: (p.dailyKcal() * 0.30) }
+    }
 
     fun templateFor(personId: String, date: IsoDate): DayTemplate {
         val id = (schedules[personId] ?: Schedule()).templateIdFor(date)

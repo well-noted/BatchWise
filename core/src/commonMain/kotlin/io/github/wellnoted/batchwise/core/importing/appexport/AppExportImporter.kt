@@ -76,13 +76,17 @@ internal data class ExportRecipe(
 
 data class AppExportOptions(
     /**
-     * The other app scales batches to the user's calories, and the export keeps the
-     * scaled batch but reports servings as 1. We infer the real yield as
-     * batch kcal ÷ (daily kcal × meal share).
+     * The kcal one serving should provide, used to infer a yield. The other app scales
+     * batches to the user's calories, but the export reports servings as 1.
+     * The caller should pass the household's combined kcal for a main meal
+     * (see [io.github.wellnoted.batchwise.core.household.Household.memberOccasionKcal]).
+     * The yield only affects the "as written" view, since planning re-portions
+     * per person anyway.
      */
-    val dailyKcal: Double = 2200.0,
-    val mealShare: Double = 0.30,
+    val servingKcal: Double = 660.0,
     val annotateSteps: Boolean = true,
+    /** Flag records whose declared kcal is off from net-carb Atwater by more than this. */
+    val atwaterTolerance: Double = 0.05,
 )
 
 data class AppExportReport(
@@ -91,6 +95,10 @@ data class AppExportReport(
     val truncated: Boolean,
     /** Distinct macro splits seen in variant names, usable as profile presets. */
     val macroPresets: List<MacroProfile>,
+    /** Records skipped because they have no ingredients (app exports contain a placeholder record like that). */
+    val skippedEmpty: Int = 0,
+    /** Recipe ids whose declared kcal disagrees with their own macros. Their nutrition deserves a second look. */
+    val atwaterOutliers: List<String> = emptyList(),
 )
 
 /** Imports another app's export. Pure: the caller does the I/O and passes text chunks. */
@@ -100,17 +108,20 @@ class AppExportImporter(private val options: AppExportOptions = AppExportOptions
     private val failed = mutableListOf<String>()
     private val presets = linkedMapOf<String, MacroProfile>()
     private var count = 0
+    private var skippedEmpty = 0
+    private val outliers = mutableListOf<String>()
 
     /** Feed a chunk of `recipes.json`. Returns the recipes completed by this chunk. */
     fun feed(chunk: CharSequence): List<Recipe> = scanner.feed(chunk).mapNotNull { text ->
-        runCatching { convert(json.decodeFromString(ExportRecipe.serializer(), text)) }
+        runCatching { json.decodeFromString(ExportRecipe.serializer(), text) }
+            .map { m -> if (m.ingredients.isEmpty()) null.also { skippedEmpty++ } else convert(m) }
             .onFailure { failed += (it.message ?: it::class.simpleName ?: "error").take(200) }
             .getOrNull()
             ?.also { count++ }
     }
 
     fun finish(): AppExportReport =
-        AppExportReport(count, failed.toList(), scanner.finish().truncated, presets.values.toList())
+        AppExportReport(count, failed.toList(), scanner.finish().truncated, presets.values.toList(), skippedEmpty, outliers.toList())
 
     internal fun convert(m: ExportRecipe): Recipe {
         m.variants.forEach { v ->
@@ -121,7 +132,11 @@ class AppExportImporter(private val options: AppExportOptions = AppExportOptions
         val batch = m.batch?.toNutrients()
         val declaredServings = m.servings?.takeIf { it > 0 } ?: 1.0
         val inferred = batch?.kcal?.takeIf { it > 0 && declaredServings == 1.0 }?.let {
-            (it / (options.dailyKcal * options.mealShare)).roundToInt().coerceAtLeast(1).toDouble()
+            // Half-serving resolution, so a 1,275 kcal batch at 1,020 kcal per household meal reads as 1.5, not 1.
+            ((it / options.servingKcal) * 2).roundToInt().coerceAtLeast(1) / 2.0
+        }
+        if (batch != null && batch.kcal > 0 && kotlin.math.abs(batch.atwaterNetKcal / batch.kcal - 1) > options.atwaterTolerance) {
+            outliers += "imp-${m.id}"
         }
         val servings = inferred ?: declaredServings
 

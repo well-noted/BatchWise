@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.server.store
 
+import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.PlanEntry
@@ -24,6 +25,8 @@ data class ServerData(
     val plan: List<PlanEntry> = emptyList(),
     val inventory: List<InventoryItem> = emptyList(),
     val proposals: List<Proposal> = emptyList(),
+    /** What each shopping list has already sent to store carts. */
+    val cartPushes: List<CartPush> = emptyList(),
 )
 
 data class Snapshot(val library: BatchWiseDocument, val data: ServerData)

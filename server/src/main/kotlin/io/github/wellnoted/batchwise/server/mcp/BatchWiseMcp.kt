@@ -413,15 +413,20 @@ object BatchWiseMcp {
             ToolDef(
                 "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",
                 Domain.LISTS, Access.READ, readOnly = true,
-                schema = { prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)") },
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    prop("only_new", "boolean", "Leave out quantities already sent for this date range (default true). Walmart adds to the existing cart, so re-sending doubles items.")
+                    prop("mark_pushed", "boolean", "Record these links as sent (default true)")
+                },
                 required = listOf("from"),
             ) { a ->
                 service.requireRead(p, Domain.PLAN)
                 val from = a.str("from")
-                when (val h = service.walmartLinks(from, a.strOrNull("to") ?: from)) {
+                when (val h = service.walmartLinks(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, markPushed = a.bool("mark_pushed") != false)) {
                     is CartHandoff.OpenUrls -> buildJsonObject {
                         putJsonArray("urls") { h.urls.forEach { add(JsonPrimitive(it)) } }
                         putJsonArray("unmapped") { h.unmapped.forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("notes") { h.notes.forEach { add(JsonPrimitive(it)) } }
                     }
                     is CartHandoff.Unsupported -> throw ToolInputException(h.reason)
                 }

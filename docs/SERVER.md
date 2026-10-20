@@ -133,11 +133,11 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Health | `GET /health` |
 | Household | `GET /household` |
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
-| Import | `POST /import/url {"url": …}` · `POST /import/app-export?dailyKcal=2200` (body: another app's `recipes.json`) |
+| Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` |
 | Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
-| Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=` |
+| Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit | `GET /audit?limit=` |
 
@@ -145,8 +145,21 @@ To import another app's export from the machine that has it:
 
 ```sh
 curl -H "Authorization: Bearer bw_…" --data-binary @recipes.json \
-  "https://nas.tail1234.ts.net/api/import/app-export?dailyKcal=2200"
+  "https://nas.tail1234.ts.net/api/import/app-export"
 ```
+
+Add your household members first. The importer then sizes "one serving" as
+their combined dinner. Placeholder records with no ingredients are skipped,
+and recipes whose stated kcal disagrees with their own macros are counted in
+`atwaterOutliers`.
+
+### Walmart carts
+
+Walmart adds to the cart that's already there, and quantities add up. So
+BatchWise records what each date range has sent, and the next request for the
+same range links only what's new. Pass `reset=true` after you've emptied the
+cart, or `onlyNew=false` to send everything again. Walmart quietly skips
+unavailable items, so check the cart against the list.
 
 ## Security notes
 
