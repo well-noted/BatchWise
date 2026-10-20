@@ -429,6 +429,25 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun resetCartPush(providerId: String, listKey: String) = write { q.deleteCartPush(providerId, listKey) }
 
+    // ---- Personal touches (device-local; TODO(core): Changes so they sync) ----
+
+    /** Emoji per person id. Falls back to [defaultAvatar]. */
+    fun avatars(): Map<String, String> = q.avatars().executeAsList().associate { it.person_id to it.emoji }
+
+    fun setAvatar(personId: String, emoji: String) = write { q.setAvatar(personId, emoji) }
+
+    fun favorites(): Set<String> = q.favorites().executeAsList().toSet()
+
+    fun setFavorite(recipeId: String, on: Boolean) = write { if (on) q.addFavorite(recipeId) else q.removeFavorite(recipeId) }
+
+    /** (entry id, person id) pairs marked eaten in the range. */
+    fun eaten(from: IsoDate, to: IsoDate): Set<Pair<String, String>> =
+        q.eatenBetween(from, to).executeAsList().map { it.entry_id to it.person_id }.toSet()
+
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean) = write {
+        if (on) q.markEaten(entry.id, personId, entry.date) else q.unmarkEaten(entry.id, personId)
+    }
+
     // ---- Meta ----
 
     fun meta(key: String): String? = q.meta(key).executeAsOneOrNull()

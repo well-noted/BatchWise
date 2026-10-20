@@ -3,10 +3,11 @@ package io.github.wellnoted.batchwise.ui
 import android.net.Uri
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ListAlt
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.ShoppingCart
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -32,17 +33,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.github.wellnoted.batchwise.data.UndoRefused
-import io.github.wellnoted.batchwise.core.household.MealSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Top-level destinations shown in the bottom bar. */
 enum class Destination(val route: String, val label: String, val icon: ImageVector) {
+    Day("day", "Day", Icons.Outlined.WbSunny),
     Week("week", "Week", Icons.Outlined.CalendarMonth),
-    Recipes("recipes", "Recipes", Icons.AutoMirrored.Outlined.MenuBook),
-    Lists("list", "List", Icons.AutoMirrored.Outlined.ListAlt),
-    More("more", "More", Icons.Outlined.MoreHoriz),
+    Recipes("recipes", "Recipes", Icons.Outlined.Restaurant),
+    Lists("list", "Shopping", Icons.Outlined.ShoppingCart),
+    More("more", "Profile", Icons.Outlined.AccountCircle),
 }
 
 private object Routes {
@@ -109,18 +110,21 @@ fun BatchWiseApp() {
             }
         },
     ) { padding ->
-        NavHost(nav, startDestination = if (ready) Destination.Week.route else Routes.SETUP, modifier = Modifier.padding(padding)) {
+        NavHost(nav, startDestination = if (ready) Destination.Day.route else Routes.SETUP, modifier = Modifier.padding(padding)) {
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {
                     nav.navigate(Routes.IMPORT) { popUpTo(Routes.SETUP) { inclusive = true } }
                 })
             }
+            composable(Destination.Day.route) {
+                DayScreen(
+                    onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
+                    onPick = { nav.navigate(Routes.pick(it)) },
+                )
+            }
             composable(Destination.Week.route) {
                 WeekScreen(
-                    onOpenEntry = { e ->
-                        val id = (e.source as? MealSource.FromRecipe)?.recipeId ?: return@WeekScreen
-                        nav.navigate(Routes.detail(id, e.date, e.occasionId, e.id))
-                    },
+                    onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
                 )
             }

@@ -177,3 +177,26 @@ object UndoBus {
         if (localId != null) offers.tryEmit(Offer(message, localId))
     }
 }
+
+private val AVATAR_BACKGROUNDS = listOf(0xFFE3F5C8, 0xFFEDE3FA, 0xFFFBE0EC, 0xFFDDEFFB, 0xFFFFF0CC, 0xFFDDF5EE)
+
+/** A person's emoji avatar in a pastel circle. */
+@Composable
+fun Avatar(emoji: String, size: Int = 32, modifier: Modifier = Modifier) {
+    val bg = Color(AVATAR_BACKGROUNDS[(emoji.hashCode() and 0x7fffffff) % AVATAR_BACKGROUNDS.size])
+    Surface(modifier.width(size.dp).height(size.dp), shape = androidx.compose.foundation.shape.CircleShape, color = bg) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(emoji, fontSize = androidx.compose.ui.unit.TextUnit((size * 0.55f), androidx.compose.ui.unit.TextUnitType.Sp))
+        }
+    }
+}
+
+/** Overlapping avatars, like the attendee badges on a meal card. */
+@Composable
+fun AvatarStack(emojis: List<String>, size: Int = 26) {
+    Box {
+        emojis.forEachIndexed { i, e ->
+            Avatar(e, size, Modifier.padding(start = (i * size * 0.7f).dp))
+        }
+    }
+}

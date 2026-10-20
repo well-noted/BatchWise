@@ -1,79 +1,84 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.wellnoted.batchwise.core.household.Household
-import io.github.wellnoted.batchwise.core.household.MealSource
-import io.github.wellnoted.batchwise.core.household.PlanEntry
-import io.github.wellnoted.batchwise.data.LoggedBatch
+import io.github.wellnoted.batchwise.data.EntryView
+import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-private class WeekModel(
-    val household: Household,
-    val entries: List<PlanEntry>,
-    val titles: Map<String, String>,
-    val images: Map<String, String?>,
-    val undoable: LoggedBatch?,
-)
+private val COOK = Color(0xFFEF6F8E)
+private val EAT = Color(0xFF8CC63F)
 
 @Composable
-fun WeekScreen(onOpenEntry: (PlanEntry) -> Unit, onPick: (PickTarget) -> Unit) {
+fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var mondayText by rememberSaveable { mutableStateOf(Dates.monday(Dates.today()).toString()) }
+    var mainsOnly by rememberSaveable { mutableStateOf(false) }
     val monday = LocalDate.parse(mondayText)
     val sunday = monday.plusDays(6)
-    val model by rememberQuery(mondayText) {
-        val entries = store.planEntries(monday.toString(), sunday.toString())
-        val ids = entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct()
-        WeekModel(
-            store.household() ?: Household(), entries,
-            ids.associateWith { store.recipe(it)?.title ?: "Missing recipe" },
-            ids.associateWith { store.imagePath(it) },
-            store.latestUndoable(),
-        )
-    }
+    val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
+    val thisWeek = monday == Dates.monday(Dates.today())
 
     ScreenScaffold(
-        "Week",
+        if (thisWeek) "This week" else Dates.range(monday, sunday),
         actions = {
-            val u = model?.undoable
+            IconButton(onClick = { mondayText = monday.minusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
+            if (!thisWeek) TextButton(onClick = { mondayText = Dates.monday(Dates.today()).toString() }) { Text("Now") }
+            IconButton(onClick = { mondayText = monday.plusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
+            val u = data?.second
             IconButton(enabled = u != null, onClick = {
                 if (u != null) scope.launch {
                     val msg = withContext(Dispatchers.IO) {
@@ -84,68 +89,110 @@ fun WeekScreen(onOpenEntry: (PlanEntry) -> Unit, onPick: (PickTarget) -> Unit) {
             }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${u?.summary ?: ""}") }
         },
     ) { pad ->
-        val m = model ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { mondayText = monday.minusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
-                Text(Dates.range(monday, sunday), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (monday != Dates.monday(Dates.today())) TextButton(onClick = { mondayText = Dates.monday(Dates.today()).toString() }) { Text("Today") }
-                IconButton(onClick = { mondayText = monday.plusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
+        val v = data?.first ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val mains = setOf("lunch", "dinner")
+        val shown = v.entries.filter { !mainsOnly || it.entry.occasionId in mains }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+            item {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp)) {
+                    SegmentedButton(!mainsOnly, { mainsOnly = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("All") }
+                    SegmentedButton(mainsOnly, { mainsOnly = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Lunch & Dinner") }
+                }
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
-                    DayCard(day, m, onOpenEntry, onPick)
+            if (shown.isNotEmpty()) item { CookGrid(shown, monday) }
+            items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
+                DaySection(day, v, shown.filter { it.entry.date == day.toString() }, onOpenEntry, onPick) { e ->
+                    scope.launch {
+                        val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
+                        UndoBus.offer("Removed ${e.title}", id)
+                    }
                 }
             }
         }
     }
 }
 
+/** Recipes down the side, days across: a pink dot where it's cooked, green where leftovers are eaten. */
 @Composable
-private fun DayCard(day: LocalDate, m: WeekModel, onOpenEntry: (PlanEntry) -> Unit, onPick: (PickTarget) -> Unit) {
-    val iso = day.toString()
-    val today = day == Dates.today()
-    Card(
-        colors = if (today) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer) else CardDefaults.cardColors(),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(Dates.day(day) + if (today) " · today" else "", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            val dayEntries = m.entries.filter { it.date == iso }
-            val occasions = m.household.occasionsOn(iso)
-            val extra = dayEntries.map { it.occasionId }.distinct().filter { id -> occasions.none { it.first == id } }.map { it to it }
-            (occasions + extra).forEach { (id, label) ->
-                val here = dayEntries.filter { it.occasionId == id }
+private fun CookGrid(entries: List<EntryView>, monday: LocalDate) {
+    val recipes = entries.filter { it.recipeId != null }.groupBy { it.recipeId!! }.values.sortedBy { es -> es.minOf { it.entry.date } }
+    val prepMinutes = entries.filter { it.cookDay }.distinctBy { it.recipeId to it.entry.date }.sumOf { it.prepMinutes ?: 0 }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f))
+                listOf("M", "T", "W", "T", "F", "S", "S").forEach { Text(it, Modifier.width(26.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium) }
+            }
+            recipes.forEach { es ->
+                val first = es.first()
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(0.28f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(Modifier.weight(0.72f)) {
-                        here.forEach { e ->
-                            val recipeId = (e.source as? MealSource.FromRecipe)?.recipeId
-                            Row(
-                                Modifier.fillMaxWidth().clickable { onOpenEntry(e) }.padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                RecipeThumb(recipeId?.let { m.images[it] }, 36)
-                                Column(Modifier.weight(1f)) {
-                                    Text(recipeId?.let { m.titles[it] } ?: e.source.toString(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        e.attendees.joinToString { a ->
-                                            (m.household.person(a.personId)?.name ?: a.personId) + if (a.servings != 1.0) " ×${a.servings}" else ""
-                                        },
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                        if (here.isEmpty()) {
-                            TextButton(onClick = { onPick(PickTarget(iso, id)) }) {
-                                Icon(Icons.Outlined.Add, null)
-                                Text("Add")
-                            }
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RecipeThumb(first.imagePath, 32)
+                        Text(first.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    }
+                    (0L..6L).forEach { d ->
+                        val date = monday.plusDays(d).toString()
+                        val here = es.filter { it.entry.date == date }
+                        Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                            if (here.isNotEmpty()) Box(Modifier.size(14.dp).background(if (here.any { it.cookDay }) COOK else EAT, CircleShape))
                         }
                     }
                 }
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
+                Text(if (prepMinutes >= 60) "${prepMinutes / 60}h ${prepMinutes % 60}m" else "${prepMinutes}m", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                Box(Modifier.size(10.dp).background(COOK, CircleShape)); Text("Prep & Eat", style = MaterialTheme.typography.labelMedium)
+                Box(Modifier.size(10.dp).background(EAT, CircleShape)); Text("Eat", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DaySection(day: LocalDate, v: PlanView, entries: List<EntryView>, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onRemove: (EntryView) -> Unit) {
+    val iso = day.toString()
+    val occasions = v.household.occasionsOn(iso)
+    val sorted = entries.sortedBy { e -> occasions.indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(dayTitle(day).let { if (it == Dates.day(day)) java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM").format(day) else it },
+                Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = {
+                val taken = entries.map { it.entry.occasionId }.toSet()
+                onPick(PickTarget(iso, occasions.firstOrNull { it.first !in taken }?.first ?: "dinner"))
+            }) { Icon(Icons.Outlined.Add, "Add to ${Dates.day(day)}", tint = MaterialTheme.colorScheme.primary) }
+        }
+        if (sorted.isEmpty()) Text("Nothing planned", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        sorted.forEach { e -> WeekMealRow(e, v, occasions, onOpenEntry, onPick, onRemove) }
+    }
+}
+
+@Composable
+private fun WeekMealRow(e: EntryView, v: PlanView, occasions: List<Pair<String, String>>, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onRemove: (EntryView) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val label = occasions.firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
+    // The first member's portion, as another meal-prep app shows it; the detail screen has everyone's.
+    val kcal = e.entry.attendees.firstNotNullOfOrNull { e.kcalFor(it.personId) }
+    Row(Modifier.fillMaxWidth().clickable { onOpenEntry(e) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(64.dp)) { RecipeThumb(e.imagePath, 64) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "$label · " + (kcal?.let { "$it calories" } ?: "not portioned") + if (!e.cookDay) " · leftovers" else "",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, 20)
+            }
+            Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "More", tint = MaterialTheme.colorScheme.primary) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; onOpenEntry(e) })
+                DropdownMenuItem(text = { Text("Swap") }, onClick = { menu = false; onPick(PickTarget(e.entry.date, e.entry.occasionId, e.entry.id)) })
+                DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onRemove(e) })
             }
         }
     }

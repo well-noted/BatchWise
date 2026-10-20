@@ -1,0 +1,94 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.IsoDate
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanCalculator
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.macros.MacroTarget
+import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.scaling.rounded
+
+/** One planned meal as the Day and Week screens show it. */
+class EntryView(
+    val entry: PlanEntry,
+    val recipeId: String?,
+    val title: String,
+    val imagePath: String?,
+    val prepMinutes: Int?,
+    /** Each attendee's rounded portion, or null when the recipe can't be portioned yet. */
+    val portions: Map<String, Nutrients?>,
+    /**
+     * True on the first day a recipe appears in the range: that's when it's
+     * cooked ("Prep & Eat"). Later days eat the leftovers ("Eat").
+     */
+    val cookDay: Boolean,
+) {
+    fun kcalFor(personId: String): Int? = portions[personId]?.kcal?.let { Math.round(it).toInt() }
+}
+
+class PlanView(
+    val household: Household,
+    val from: IsoDate,
+    val to: IsoDate,
+    val entries: List<EntryView>,
+    val avatars: Map<String, String>,
+    val eaten: Set<Pair<String, String>>,
+    val favorites: Set<String>,
+) {
+    fun on(date: IsoDate) = entries.filter { it.entry.date == date }
+
+    fun avatar(personId: String): String = avatars[personId] ?: defaultAvatar(household, personId)
+
+    /** A person's target for the whole day, from their day template. */
+    fun dayTarget(personId: String, date: IsoDate): MacroTarget? {
+        val p = household.person(personId) ?: return null
+        val t = household.templateFor(personId, date)
+        return p.dailyTarget() * t.kcalMultiplier
+    }
+
+    /** What a person has marked eaten on a date, summed. */
+    fun eatenOn(personId: String, date: IsoDate): Nutrients = Nutrients.sum(
+        on(date).filter { (it.entry.id to personId) in eaten }.mapNotNull { it.portions[personId] },
+    )
+
+    /** What's planned for a person on a date, summed. */
+    fun plannedOn(personId: String, date: IsoDate): Nutrients = Nutrients.sum(on(date).mapNotNull { it.portions[personId] })
+
+    companion object {
+        private val DEFAULT_AVATARS = listOf("🐵", "🐻‍❄️", "🐙", "🦊", "🐼", "🐸", "🦉", "🐯")
+        val AVATAR_CHOICES = DEFAULT_AVATARS + listOf("🐶", "🐱", "🐰", "🐨", "🦁", "🐮", "🐷", "🐧", "🐢", "🦄", "🐝", "🦖")
+
+        fun defaultAvatar(h: Household, personId: String): String {
+            val i = h.people.filter { it.kind == PersonKind.MEMBER }.indexOfFirst { it.id == personId }.takeIf { it >= 0 }
+                ?: h.people.indexOfFirst { it.id == personId }.coerceAtLeast(0)
+            return DEFAULT_AVATARS[i % DEFAULT_AVATARS.size]
+        }
+
+        fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate): PlanView {
+            val household = store.household() ?: Household()
+            val calc = PlanCalculator(household, store::recipe, catalog)
+            val raw = store.planEntries(from, to)
+            val firstDay = raw.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapValues { (_, es) -> es.minOf { it.date } }
+            val views = raw.map { e ->
+                val recipeId = (e.source as? MealSource.FromRecipe)?.recipeId
+                val recipe = recipeId?.let(store::recipe)
+                val ep = runCatching { calc.portions(e, mutableListOf<PlanProblem>()) }.getOrNull()
+                val portions = e.attendees.associate { a ->
+                    a.personId to ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p ->
+                        p.solution.rounded(servings = p.attendee.servings).nutrients
+                    }
+                }
+                EntryView(
+                    e, recipeId,
+                    recipe?.title ?: (e.source as? MealSource.External)?.name ?: "Missing recipe",
+                    recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
+                    cookDay = recipeId != null && firstDay[recipeId] == e.date,
+                )
+            }
+            return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites())
+        }
+    }
+}
