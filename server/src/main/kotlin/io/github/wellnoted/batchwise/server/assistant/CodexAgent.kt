@@ -2,6 +2,8 @@ package io.github.wellnoted.batchwise.server.assistant
 
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -32,11 +34,50 @@ class CodexAgent(
     private val launcher: List<String>,
     private val timeoutSeconds: Long = 240,
     private val extraArgs: List<String> = emptyList(),
+    override val defaultModel: String? = null,
 ) : AssistantAgent {
     override val id = "codex"
     override val displayName = "Codex"
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Volatile private var modelCache: Pair<Long, List<AssistantModel>>? = null
+    private val modelLock = Mutex()
+
+    /** The models the signed-in account can use, from Codex itself (`model/list`), cached for an hour. Empty if it can't say. */
+    override suspend fun models(): List<AssistantModel> = modelLock.withLock {
+        modelCache?.takeIf { System.currentTimeMillis() - it.first < 3_600_000 }?.let { return@withLock it.second }
+        val fetched = runCatching { fetchModels() }.getOrDefault(emptyList())
+        if (fetched.isNotEmpty()) modelCache = System.currentTimeMillis() to fetched
+        fetched
+    }
+
+    private suspend fun fetchModels(): List<AssistantModel> {
+        val proc = CliProcess.start(launcher + "app-server" + extraArgs, CliProcess.tempDir())
+        return proc.use { p ->
+            withTimeout(20_000) {
+                p.send(buildJsonObject { put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize"); putJsonObject("params") { putJsonObject("clientInfo") { put("name", "batchwise"); put("version", "0.1") } } }.toString())
+                awaitResponse(p, 1)
+                p.send("""{"jsonrpc":"2.0","method":"initialized"}""")
+                val models = mutableListOf<AssistantModel>()
+                var cursor: String? = null
+                var id = 2
+                do {
+                    p.send(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("method", "model/list"); putJsonObject("params") { cursor?.let { put("cursor", it) } } }.toString())
+                    val page = awaitResponse(p, id++)
+                    (page["data"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                        .filter { (it["hidden"] as? JsonPrimitive)?.contentOrNull != "true" }
+                        .forEach { m ->
+                            val slug = m.str("model") ?: m.str("id") ?: return@forEach
+                            val images = (m["inputModalities"] as? JsonArray)?.let { a -> a.any { (it as? JsonPrimitive)?.contentOrNull == "image" } } ?: true
+                            models += AssistantModel(slug, m.str("displayName") ?: slug, m.str("description"), images)
+                        }
+                    cursor = page.str("nextCursor")
+                } while (cursor != null && id < 7)
+                models
+            }
+        }
+    }
 
     // Values without TOML quotes: Codex reads them as strings anyway, and Windows would strip the quotes.
     fun command(input: TurnInput): List<String> = buildList {

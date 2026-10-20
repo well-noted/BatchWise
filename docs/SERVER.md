@@ -49,6 +49,8 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ASSISTANT_CODEX` | *(none)* | Path to the `codex` executable, which turns on phone chat with Codex |
 | `BATCHWISE_ASSISTANT_TIMEOUT_SECONDS` | `240` | Longest a chat turn may run before it's stopped |
 | `BATCHWISE_ASSISTANT_CLAUDE_ARGS`, `…_CODEX_ARGS` | *(none)* | Extra space-separated arguments, e.g. `--max-turns 20` |
+| `BATCHWISE_ASSISTANT_CLAUDE_MODEL`, `…_CODEX_MODEL` | *(CLI default)* | Model a chat uses when the phone doesn't pick one, e.g. `sonnet` |
+| `BATCHWISE_ASSISTANT_CLAUDE_MODELS` | `opus,sonnet,haiku` | Models offered in the phone's picker for Claude Code. Codex lists its own. |
 
 ## Food database
 
@@ -133,6 +135,25 @@ The phone syncs the results afterwards.
 
 Turns go through `POST /api/assistant/turn`, and `GET /api/assistant` lists
 the available agents. Only device tokens can use either.
+
+**Models and switching.** `GET /api/assistant` returns each agent's
+`defaultModel` and `models` (`{id, name, description, images}`). Claude Code
+offers its aliases `opus`, `sonnet` and `haiku`, which always mean the latest
+of each. Codex asks the signed-in CLI (`model/list`), so the list matches your
+account. It's cached for an hour, and it's empty if Codex can't answer. Any
+model name the CLI accepts works, listed or not.
+
+In the app, each person picks a default model per agent in settings, and the
+chat header switches agent or model at any point:
+
+- **Another model, same agent:** send the same `sessionId` with the new
+  `model`. The conversation continues.
+- **Another agent:** send `sessionId: null`, the new `agent`, and `history`,
+  the chat so far as `[{role: "user"|"assistant", text, agent?}]`. The new
+  agent gets the most recent messages that fit (about 12,000 characters) as
+  context. Photos aren't carried over.
+
+Each reply includes `agent` and `model`, so the chat can label who answered.
 
 **How it's locked down:**
 

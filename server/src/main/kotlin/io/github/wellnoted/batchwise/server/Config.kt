@@ -84,6 +84,11 @@ data class AssistantConfig(
     val timeoutSeconds: Long = 240,
     val claudeArgs: List<String> = emptyList(),
     val codexArgs: List<String> = emptyList(),
+    /** The model a chat uses when the phone doesn't pick one. Null leaves it to the CLI's own default. */
+    val claudeModel: String? = null,
+    val codexModel: String? = null,
+    /** Models offered in the phone's picker for Claude Code. Empty uses the CLI's aliases (opus, sonnet, haiku). */
+    val claudeModels: List<String> = emptyList(),
 ) {
     companion object {
         fun fromEnv(env: Map<String, String>) = AssistantConfig(
@@ -92,6 +97,9 @@ data class AssistantConfig(
             timeoutSeconds = env["BATCHWISE_ASSISTANT_TIMEOUT_SECONDS"]?.toLongOrNull()?.coerceIn(10, 1800) ?: 240,
             claudeArgs = env["BATCHWISE_ASSISTANT_CLAUDE_ARGS"].orEmpty().split(' ').filter { it.isNotBlank() },
             codexArgs = env["BATCHWISE_ASSISTANT_CODEX_ARGS"].orEmpty().split(' ').filter { it.isNotBlank() },
+            claudeModel = env["BATCHWISE_ASSISTANT_CLAUDE_MODEL"]?.trim()?.takeIf { it.isNotEmpty() },
+            codexModel = env["BATCHWISE_ASSISTANT_CODEX_MODEL"]?.trim()?.takeIf { it.isNotEmpty() },
+            claudeModels = env["BATCHWISE_ASSISTANT_CLAUDE_MODELS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
         )
     }
 }

@@ -82,7 +82,7 @@ private fun serve(config: Config) {
     val assistant = io.github.wellnoted.batchwise.server.web.defaultAssistant(config) { launchers += it }
     println(
         if (assistant == null && launchers.isEmpty()) "Assistant bridge: off (set BATCHWISE_ASSISTANT_CLAUDE and/or BATCHWISE_ASSISTANT_CODEX to enable)"
-        else "Assistant bridge: " + (assistant?.availability()?.agents?.joinToString { it.name } ?: "off"),
+        else "Assistant bridge: " + (assistant?.describe() ?: "off"),
     )
     launchers.forEach { println("  $it") }
     embeddedServer(
