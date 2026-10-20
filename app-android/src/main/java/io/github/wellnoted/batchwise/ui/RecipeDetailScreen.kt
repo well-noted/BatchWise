@@ -50,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -283,13 +284,26 @@ fun RecipeDetailScreen(
                 Text("Days in week", style = MaterialTheme.typography.titleLarge)
                 members.forEach { p ->
                     val w = m.week.firstOrNull { it.personId == p.id }
-                    DaysRow(m.avatar(p.id), m.monday, w?.days.orEmpty())
+                    DaysRow(m.avatar(p.id), m.monday, w?.days.orEmpty()) { day ->
+                        scope.launch {
+                            val d = day.toString()
+                            val on = d in w?.days.orEmpty()
+                            val slots = m.household.occasionsOn(d).map { it.first }
+                            val id = withContext(Dispatchers.IO) {
+                                Planning.toggleDay(
+                                    c.store, m.recipe.id, m.recipe.title, p.id, d, m.monday.toString(), m.monday.plusDays(6).toString(),
+                                    occasion.takeIf { it in slots } ?: slots.firstOrNull() ?: occasion,
+                                )
+                            }
+                            UndoBus.offer("${if (on) "Removed ${p.name} from" else "Planned ${p.name} for"} ${Dates.day(day)}", id)
+                        }
+                    }
                     val kcal = w?.portion?.let { it.solution.rounded().nutrients.kcal.roundToInt() }
                     Text(
                         when {
-                            !m.planned -> "Not planned this week"
+                            !m.planned -> "Not planned this week. Tap a day to add it."
                             w == null -> "${p.name} isn't eating this one"
-                            else -> "${p.name} eats ${kcal?.let { "$it cal" } ?: "a portion"} per portion, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
+                            else -> "${p.name} eats ${kcal?.let { "$it cal a portion" } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
                         },
                         Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -442,9 +456,9 @@ private fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     }
 }
 
-/** An avatar and the week's seven days, filled where this person eats the recipe. */
+/** An avatar and the week's seven days, filled where this person eats the recipe. Tapping a day toggles it. */
 @Composable
-private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>) {
+private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>, onToggle: (LocalDate) -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Avatar(avatar, 40)
@@ -453,7 +467,7 @@ private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>) {
             val day = monday.plusDays(d)
             val on = day.toString() in days
             Box(
-                Modifier.size(34.dp).then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
+                Modifier.size(34.dp).clip(CircleShape).clickable { onToggle(day) }.then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
