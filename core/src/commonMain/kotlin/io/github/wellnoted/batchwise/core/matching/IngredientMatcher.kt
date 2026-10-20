@@ -1,0 +1,174 @@
+package io.github.wellnoted.batchwise.core.matching
+
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.FoodCatalog
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.Role
+import io.github.wellnoted.batchwise.core.units.Quantity
+
+/**
+ * Full-text candidate lookup. The app and server back it with the bundled
+ * `foods.sqlite` FTS index. Return a generous pool (around 200); the matcher
+ * does the ranking.
+ */
+fun interface FoodSearch {
+    fun candidates(tokens: List<String>, limit: Int): List<Food>
+}
+
+data class Candidate(val foodId: String, val name: String, val score: Double)
+
+data class IngredientMatch(
+    val name: String,
+    /** The chosen food: remembered, or picked automatically when confident. Null when a person should choose. */
+    val foodId: String?,
+    val source: MatchSource,
+    val candidates: List<Candidate>,
+)
+
+enum class MatchSource { REMEMBERED, AUTOMATIC, NEEDS_REVIEW, NO_CANDIDATES }
+
+/**
+ * Maps free-text ingredient names ("Greek yogurt, 0% fat") to foods.
+ *
+ * A remembered choice always wins. Otherwise the candidate pool is ranked by how
+ * many of the name's identifying tokens (the part before the first comma,
+ * minus prep words) the food covers, with small preferences for raw,
+ * Foundation, short generic names, and no brand names. A match is taken
+ * automatically only when it covers every identifying token and clearly beats
+ * the runner-up. Everything else goes to review.
+ */
+class IngredientMatcher(
+    private val search: FoodSearch,
+    private val memory: Map<String, String> = emptyMap(),
+    private val autoMargin: Double = 0.25,
+) {
+    fun match(name: String): IngredientMatch {
+        val key = normalizeName(name)
+        memory[key]?.let { return IngredientMatch(name, it, MatchSource.REMEMBERED, emptyList()) }
+
+        val ranked = ranked(name)
+        if (ranked.isEmpty()) return IngredientMatch(name, null, MatchSource.NO_CANDIDATES, emptyList())
+        val top = ranked.take(5).map { (f, s) -> Candidate(f.id, f.name, s) }
+        val best = ranked[0]
+        val coversAll = identifying(name).all { it in tokens(best.first.name).toSet() }
+        val margin = best.second - (ranked.getOrNull(1)?.second ?: Double.NEGATIVE_INFINITY)
+        return if (coversAll && margin >= autoMargin) {
+            IngredientMatch(name, best.first.id, MatchSource.AUTOMATIC, top)
+        } else {
+            IngredientMatch(name, null, MatchSource.NEEDS_REVIEW, top)
+        }
+    }
+
+    /** Ranked candidates for a name, best first. Also used for food search in the UI and by agents. */
+    fun rank(name: String, limit: Int = 10): List<Candidate> =
+        ranked(name).take(limit).map { (f, s) -> Candidate(f.id, f.name, s) }
+
+    /** A stated fat level ("0% fat", "full fat") must match, so it counts as identifying. */
+    private fun identifying(name: String) = (coreTokens(name) + tokens(name).filter { it in FAT_LEVELS }).distinct()
+
+    private fun ranked(name: String): List<Pair<Food, Double>> {
+        val all = tokens(name)
+        if (all.isEmpty()) return emptyList()
+        val core = identifying(name)
+        val pool = (search.candidates(core, 200) + search.candidates(all, 200)).distinctBy { it.id }
+        return pool.map { it to score(core, all, it) }.sortedByDescending { it.second }
+    }
+
+    internal fun score(core: List<String>, all: List<String>, food: Food): Double {
+        val ft = tokens(food.name)
+        val fset = ft.toSet()
+        val coverage = core.count { it in fset }.toDouble() / core.size.coerceAtLeast(1)
+        val extra = all.count { it in fset && it !in core } * 0.1
+        val head = tokens(food.name.substringBefore(',')).toSet()
+        var s = coverage * 3 + extra
+        if (head.any { it in core }) s += 0.6
+        if ("raw" in fset) s += 0.4
+        if (food.source?.dataType == "foundation") s += 0.3
+        s -= 0.04 * ft.size
+        if (Regex("[A-Z]{3,}").containsMatchIn(food.name)) s -= 0.8 // brand names are upper-case in USDA
+        // Category sense checks, for the two misses seen in the data from that app:
+        val category = food.category.orEmpty().lowercase()
+        val wantsMeat = all.any { it in MEAT_WORDS }
+        if (!wantsMeat && MEAT_CATEGORIES.any { it in category }) s -= 1.5 // "ground cinnamon" isn't ground beef
+        // "ground cumin" or "chili powder" means the spice. Plain "garlic" or "onion" means the fresh vegetable.
+        if (all.any { it in SPICE_WORDS } && all.any { it in SPICE_FORMS } && "spice" in category) s += 0.5
+        return s
+    }
+
+    companion object {
+        private val PREP_WORDS = setOf(
+            "fresh", "chopped", "sliced", "diced", "minced", "large", "medium", "small", "finely", "roughly",
+            "peeled", "trimmed", "to", "taste", "optional", "lean", "plain", "organic", "of", "and", "or", "a", "the",
+        )
+        private val SYNONYMS = mapOf(
+            "0%" to "nonfat", "fat-free" to "nonfat", "skim" to "nonfat", "full-fat" to "whole", "low-fat" to "lowfat",
+            "scallion" to "green", "spring" to "green", "garbanzo" to "chickpea", "chilli" to "chili",
+            "courgette" to "zucchini", "aubergine" to "eggplant", "coriander" to "cilantro", "capsicum" to "pepper",
+        )
+        private val SINGULAR = mapOf("tomatoes" to "tomato", "potatoes" to "potato", "leaves" to "leaf", "berries" to "berry", "cherries" to "cherry")
+        private val MEAT_WORDS = setOf("beef", "pork", "chicken", "turkey", "lamb", "veal", "meat", "sausage", "steak", "bacon", "ham", "mince", "duck", "bison")
+        private val MEAT_CATEGORIES = listOf("beef", "pork", "poultry", "lamb, veal", "sausages")
+        private val SPICE_WORDS = setOf(
+            "cinnamon", "cumin", "paprika", "turmeric", "coriander", "cardamom", "nutmeg", "clove", "ginger", "oregano",
+            "thyme", "basil", "rosemary", "chili", "cayenne", "pepper", "allspice", "fennel", "mustard", "garlic", "onion",
+        )
+        private val FAT_LEVELS = setOf("nonfat", "lowfat", "whole", "reduced-fat")
+        private val SPICE_FORMS = setOf("ground", "powder", "dried", "flake", "seed", "smoked")
+
+        fun normalizeName(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
+
+        fun tokens(s: String): List<String> {
+            val raw = s.lowercase().replace("full fat", "full-fat").replace("fat free", "fat-free")
+                .split(Regex("[^a-z0-9%\\-]+")).filter { it.isNotEmpty() }
+            return raw.mapNotNull { t0 ->
+                val t1 = SYNONYMS[t0] ?: t0
+                val t = SINGULAR[t1] ?: if (t1.length > 4 && t1.endsWith("s") && !t1.endsWith("ss")) t1.dropLast(1) else t1
+                t.takeIf { it.length > 1 && !it.all(Char::isDigit) && !it.endsWith("%") }
+            }
+        }
+
+        /** Tokens that identify the food: the text before the first comma or bracket, minus prep words. */
+        fun coreTokens(name: String): List<String> {
+            val head = name.split(Regex("[,(]| or "), limit = 2)[0]
+            return tokens(head).filter { it !in PREP_WORDS }.ifEmpty { tokens(name) }
+        }
+    }
+}
+
+data class RecipeMatchResult(
+    val recipe: Recipe,
+    /** Lines changed in this pass. */
+    val matched: Int,
+    /** Names that still need a person, with candidates, deduplicated. */
+    val review: List<IngredientMatch>,
+    /** Names whose matched food can't convert the line's unit, e.g. "1 can" with no can weight. */
+    val unitProblems: List<String>,
+)
+
+object RecipeMatching {
+    /**
+     * Fills in `foodId` for unmatched lines. A newly matched line takes the
+     * food's default role, so imported recipes become balanceable. Lines that
+     * already have a food are left alone.
+     */
+    fun apply(recipe: Recipe, matcher: IngredientMatcher, catalog: FoodCatalog): RecipeMatchResult {
+        var matched = 0
+        val review = linkedMapOf<String, IngredientMatch>()
+        val unitProblems = mutableListOf<String>()
+        val ingredients = recipe.ingredients.map { ing ->
+            if (ing.foodId != null) return@map ing
+            val m = matcher.match(ing.name)
+            val food = m.foodId?.let(catalog::food)
+            if (food == null) {
+                review.getOrPut(IngredientMatcher.normalizeName(ing.name)) { m }
+                return@map ing
+            }
+            matched++
+            if (ing.quantity != null && ing.unit != null && food.grams(Quantity(ing.quantity, ing.unit)) == null) {
+                unitProblems += "${ing.name} (${ing.unit.symbol})"
+            }
+            ing.copy(foodId = food.id, role = if (ing.role == Role.FLAVOR) food.defaultRole else ing.role)
+        }
+        return RecipeMatchResult(recipe.copy(ingredients = ingredients), matched, review.values.toList(), unitProblems.distinct())
+    }
+}

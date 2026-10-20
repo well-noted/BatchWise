@@ -2,8 +2,23 @@ package io.github.wellnoted.batchwise.core.importing.appexport
 
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 
-/** Recipes sharing a title: one canonical recipe plus its pre-baked diet variants. */
-data class VariantGroup(val canonical: Recipe, val variants: List<Recipe>)
+enum class VariantKind {
+    /** Same ingredients, different quantities. A size or calorie variant, which our scaling makes redundant. */
+    SIZE,
+
+    /** One-to-one ingredient swaps, e.g. dairy-free. Mined for substitutions. */
+    DIET,
+
+    /** Too different to pair up. Keep as its own recipe. */
+    DIFFERENT,
+}
+
+/** Recipes sharing a title: one canonical recipe plus its pre-baked variants, each classified. */
+data class VariantGroup(val canonical: Recipe, val variants: List<Recipe>) {
+    val kinds: Map<String, VariantKind> = variants.associate { it.id to DietVariantGrouper.classify(canonical, it) }
+
+    fun variantsOf(kind: VariantKind) = variants.filter { kinds[it.id] == kind }
+}
 
 /** A swap observed between a canonical recipe and a variant, such as Greek yogurt → coconut yogurt. */
 data class SubstitutionCandidate(
@@ -29,18 +44,28 @@ object DietVariantGrouper {
                 VariantGroup(sorted.first(), sorted.drop(1))
             }
 
+    fun classify(canonical: Recipe, variant: Recipe): VariantKind {
+        val a = canonical.ingredients.map { normalize(it.name) }.toSet()
+        val b = variant.ingredients.map { normalize(it.name) }.toSet()
+        val removed = (a - b).size
+        val added = (b - a).size
+        return when {
+            removed == 0 && added == 0 -> VariantKind.SIZE
+            removed == added -> VariantKind.DIET
+            else -> VariantKind.DIFFERENT
+        }
+    }
+
     fun mineSubstitutions(groups: List<VariantGroup>): List<SubstitutionCandidate> {
         val found = linkedMapOf<Pair<String, String>, MutableList<Double>>()
         val counts = linkedMapOf<Pair<String, String>, Int>()
-        for (g in groups) for (v in g.variants) {
+        for (g in groups) for (v in g.variantsOf(VariantKind.DIET)) {
             val a = g.canonical.ingredients
             val b = v.ingredients
             val aNames = a.map { normalize(it.name) }.toSet()
             val bNames = b.map { normalize(it.name) }.toSet()
             val removed = a.filter { normalize(it.name) !in bNames }
             val added = b.filter { normalize(it.name) !in aNames }
-            // Only trust one-to-one diffs. Anything else is a different recipe, not a swap.
-            if (removed.isEmpty() || removed.size != added.size) continue
             removed.zip(added).forEach { (from, to) ->
                 val key = from.name.trim() to to.name.trim()
                 counts[key] = (counts[key] ?: 0) + 1

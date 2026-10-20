@@ -1,0 +1,42 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
+    application
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+application {
+    mainClass.set("io.github.wellnoted.batchwise.server.MainKt")
+    applicationName = "batchwise-server"
+}
+
+dependencies {
+    implementation(project(":core"))
+    implementation(platform(libs.ktor.bom))
+    implementation(libs.ktor.server.cio)
+    implementation(libs.ktor.server.content.negotiation)
+    implementation(libs.ktor.server.status.pages)
+    implementation(libs.ktor.serialization.kotlinx.json)
+    implementation(libs.ktor.client.cio)
+    implementation(libs.mcp.server)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.sqlite.jdbc)
+    runtimeOnly(libs.slf4j.simple)
+
+    testImplementation(libs.ktor.server.test.host)
+    testImplementation(kotlin("test"))
+}
+
+tasks.test {
+    useJUnitPlatform()
+}

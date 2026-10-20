@@ -2,6 +2,8 @@ package io.github.wellnoted.batchwise.core.importing
 
 import io.github.wellnoted.batchwise.core.importing.appexport.DietVariantGrouper
 import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
+import io.github.wellnoted.batchwise.core.importing.appexport.AppExportOptions
+import io.github.wellnoted.batchwise.core.importing.appexport.VariantKind
 import io.github.wellnoted.batchwise.core.steps.Equipment
 import io.github.wellnoted.batchwise.core.steps.Phase
 import io.github.wellnoted.batchwise.core.steps.StepAnnotator
@@ -63,12 +65,25 @@ private val EXPORT_FIXTURE = """
   },
   {
     "id": 11, "title": "Test Yogurt Bowl", "servings": 1, "image": "images/recipe_11.png",
-    "nutrition_batch": {"calories": 1900.0, "protein_g": 120.0, "fat_g": 70.0, "total_carbs_g": 200.0, "fiber_g": 18.0},
+    "nutrition_batch": {"calories": 2100.0, "protein_g": 120.0, "fat_g": 70.0, "total_carbs_g": 200.0, "fiber_g": 18.0},
     "macro_variants": [],
     "ingredients": [
       {"ingredient_id": 4, "ingredient": "Coconut yogurt, dairy-free", "quantity": 540.0, "unit": "g", "prep": null},
       {"ingredient_id": 5, "ingredient": "Banana", "quantity": 3.0, "unit": "items", "prep": "sliced"},
       {"ingredient_id": 6, "ingredient": "Cinnamon", "quantity": null, "unit": null, "prep": "to taste"}
+    ],
+    "steps": []
+  },
+  {"id": 1000000, "title": "Placeholder", "servings": 1, "image": null,
+   "nutrition_batch": {"calories": 100, "protein_g": 10, "fat_g": 10, "total_carbs_g": 10, "fiber_g": 10},
+   "ingredients": [], "steps": []},
+  {
+    "id": 13, "title": "Test Yogurt Bowl", "servings": 1,
+    "nutrition_batch": {"calories": 1320.0, "protein_g": 100.0, "fat_g": 40.0, "total_carbs_g": 140.0, "fiber_g": 14.0},
+    "ingredients": [
+      {"ingredient_id": 7, "ingredient": "Greek yogurt, nonfat", "quantity": 400.0, "unit": "g", "prep": null},
+      {"ingredient_id": 8, "ingredient": "Banana", "quantity": 2.0, "unit": "items", "prep": "sliced"},
+      {"ingredient_id": 9, "ingredient": "Cinnamon", "quantity": null, "unit": null, "prep": "to taste"}
     ],
     "steps": []
   },
@@ -83,13 +98,21 @@ class AppExportImporterTest {
         val recipes = EXPORT_FIXTURE.chunked(64).flatMap { importer.feed(it) }
         val report = importer.finish()
 
-        assertEquals(2, recipes.size)
+        assertEquals(3, recipes.size)
         assertTrue(report.truncated)
+        assertEquals(1, report.skippedEmpty)
+        // Net-carb Atwater for imp-11 is 120×4 + 182×4 + 70×9 = 1838, 12% under its declared 2100.
+        assertEquals(listOf("imp-11"), report.atwaterOutliers)
         assertEquals(listOf("p40-c30-f30"), report.macroPresets.map { it.id })
 
         val r = recipes[0]
         assertEquals("imp-10", r.id)
-        assertEquals(3.0, r.servings) // 1980 ÷ (2200 × 0.30) ≈ 3
+        assertEquals(3.0, r.servings) // 1980 ÷ 660 = 3
+        assertEquals(2.0, recipes[2].servings) // 1320 ÷ 660
+
+        // With the household's combined dinner (Thomas 660 + Ande 360 = 1020), 1320 kcal reads as 1.5 servings.
+        val household = AppExportImporter(AppExportOptions(servingKcal = 1020.0)).feed(EXPORT_FIXTURE)
+        assertEquals(1.5, household.first { it.id == "imp-13" }.servings)
         assertTrue(r.servingsInferred)
         assertEquals(660.0, r.declaredNutritionPerServing!!.kcal, 1e-9)
         assertEquals("images/recipe_10.jpg", r.imageRef)
@@ -106,6 +129,7 @@ class AppExportImporterTest {
         val groups = DietVariantGrouper.group(recipes)
         assertEquals(1, groups.size)
         assertEquals("imp-10", groups.single().canonical.id)
+        assertEquals(mapOf("imp-11" to VariantKind.DIET, "imp-13" to VariantKind.SIZE), groups.single().kinds)
 
         val swap = DietVariantGrouper.mineSubstitutions(groups).single()
         assertEquals("Greek yogurt, nonfat", swap.from)

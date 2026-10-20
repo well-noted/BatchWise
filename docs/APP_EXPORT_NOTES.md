@@ -36,6 +36,29 @@ recipe-export/
 }
 ```
 
+## Full-export findings
+
+The full export has 4,596 recipes (66 MB).
+
+- **Ingredients:** 348 distinct ingredient names, across 47,178 ingredient rows.
+- **Same-title groups:** 1,111 groups, covering 4,131 recipes. They come in
+  three kinds:
+  - **size variants:** the same ingredients with different quantities
+  - **diet variants:** one-to-one ingredient swaps
+  - **different recipes:** unequal adds and removes
+
+  `DietVariantGrouper` classifies each member and mines substitutions only from
+  diet variants.
+- **Energy check:** The other app's kcal matches net-carb Atwater within ±5% for 84.6% of
+  recipes, against 68.8% for total carbs. The importer flags outliers against
+  net carbs.
+- **Placeholder record:** id `1000000` has no ingredients and dummy nutrition.
+  The importer skips records like it.
+- **Yield:** The other app portions per person per day, not by containers. One serving
+  is sized as the household members' combined kcal for a main meal, and the
+  result is marked as inferred. It only affects the "as written" view, since
+  planning re-portions per person.
+
 ## Observations (from 1,759 fully parsed records)
 
 - **`servings` is always 1**, and `nutrition_batch` equals

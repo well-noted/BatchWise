@@ -16,4 +16,5 @@ dependencyResolutionManagement {
 }
 
 include(":core")
+include(":server")
 include(":app-android")

@@ -37,7 +37,7 @@ object SmartRounding {
         TBSP -> 0.5
         CUP -> if (amount < 1) 0.125 else 0.25
         FL_OZ -> 0.5
-        ITEM -> if (amount < 3) 0.5 else 1.0
+        ITEM, PIECE -> if (amount < 3) 0.5 else 1.0
         CLOVE, SLICE, LEAF, CAN, PINCH -> 1.0
     }
 
@@ -86,7 +86,7 @@ object AmountFormat {
         0.625 to "⅝", 2.0 / 3 to "⅔", 0.75 to "¾", 0.875 to "⅞",
     )
 
-    private val FRACTION_UNITS = setOf(TSP, TBSP, CUP, ITEM, OZ, LB, CLOVE, SLICE, CAN, FL_OZ)
+    private val FRACTION_UNITS = setOf(TSP, TBSP, CUP, ITEM, PIECE, OZ, LB, CLOVE, SLICE, CAN, FL_OZ)
 
     /** Formats "1½ tsp", "250 g" or "0.4 g". Uses fractions for kitchen units and decimals for metric. */
     fun format(q: Quantity): String {
@@ -101,7 +101,7 @@ object AmountFormat {
             ITEM -> ""
             LEAF -> if (many) "leaves" else "leaf"
             PINCH -> if (many) "pinches" else "pinch"
-            CLOVE, SLICE, CAN, CUP -> u.symbol + if (many) "s" else ""
+            CLOVE, SLICE, CAN, CUP, PIECE -> u.symbol + if (many) "s" else ""
             else -> u.symbol
         }
     }

@@ -29,7 +29,10 @@ enum class MeasureUnit(
     CUP("cup", Dimension.VOLUME, 236.5882365, listOf("cup", "cups")),
     FL_OZ("fl oz", Dimension.VOLUME, 29.5735295625, listOf("fl oz", "floz", "fluid ounce", "fluid ounces")),
 
-    ITEM("item", Dimension.COUNT, 1.0, listOf("item", "items", "whole", "piece", "pieces", "pc", "pcs", "each", "ea")),
+    ITEM("item", Dimension.COUNT, 1.0, listOf("item", "items", "whole", "each", "ea")),
+
+    /** A cut piece. USDA weighs these separately from whole items. */
+    PIECE("piece", Dimension.COUNT, 1.0, listOf("piece", "pieces", "pc", "pcs")),
     CLOVE("clove", Dimension.COUNT, 1.0, listOf("clove", "cloves")),
     SLICE("slice", Dimension.COUNT, 1.0, listOf("slice", "slices")),
     LEAF("leaf", Dimension.COUNT, 1.0, listOf("leaf", "leaves")),

@@ -35,12 +35,21 @@ data class Food(
     val freezerDays: Int? = null,
     val thawHours: Int? = null,
     val aliases: List<String> = emptyList(),
+    val category: String? = null,
+    val source: FoodSource? = null,
+    /**
+     * False when [traits] were inferred from the name and category (e.g. USDA
+     * imports). The app must show such allergen info as unconfirmed until a
+     * person reviews it.
+     */
+    val traitsVerified: Boolean = true,
 ) {
     /** Converts a quantity of this food to grams, or returns null if it can't be converted. */
     fun grams(q: Quantity): Double? = when (q.unit.dimension) {
         Dimension.MASS -> q.amount * q.unit.toBase
         Dimension.VOLUME -> densityGPerMl?.let { q.amount * q.unit.toBase * it }
-        Dimension.COUNT -> (unitWeightsG[q.unit.key] ?: unitWeightsG[MeasureUnit.ITEM.key])?.let { q.amount * it }
+        // No fallback between count units: a clove, a slice and a whole item weigh different amounts.
+        Dimension.COUNT -> unitWeightsG[q.unit.key]?.let { q.amount * it }
     }
 
     /** Converts grams back to [unit], the inverse of [grams]. */
@@ -51,6 +60,16 @@ data class Food(
 
     fun nutrientsFor(grams: Double): Nutrients = per100g * (grams / 100.0)
 }
+
+@Serializable
+data class FoodSource(
+    /** "usda", "off" (Open Food Facts), "user" or "import". */
+    val kind: String,
+    val usdaFdcId: Long? = null,
+    /** USDA data type, e.g. "foundation" or "sr_legacy". */
+    val dataType: String? = null,
+    val barcode: String? = null,
+)
 
 /** Looks up foods by id. Backed by SQLite in the app and server, and by a map in tests. */
 fun interface FoodCatalog {

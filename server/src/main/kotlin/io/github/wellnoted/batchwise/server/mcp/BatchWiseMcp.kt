@@ -1,0 +1,528 @@
+package io.github.wellnoted.batchwise.server.mcp
+
+import io.github.wellnoted.batchwise.core.cart.CartHandoff
+import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
+import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.importing.web.SchemaOrgRecipeParser
+import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
+import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.people.ActivityLevel
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.people.Sex
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.recipe.Step
+import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
+import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
+import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.server.BatchWiseService
+import io.github.wellnoted.batchwise.server.Config
+import io.github.wellnoted.batchwise.server.MatchReport
+import io.github.wellnoted.batchwise.server.PortionView
+import io.github.wellnoted.batchwise.server.SubmitResult
+import io.github.wellnoted.batchwise.server.auth.Access
+import io.github.wellnoted.batchwise.server.auth.Domain
+import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.server.web.ApiJson
+import io.github.wellnoted.batchwise.server.web.PageFetcher
+import io.github.wellnoted.batchwise.server.web.ShoppingListView
+import io.github.wellnoted.batchwise.server.web.principal
+import io.github.wellnoted.batchwise.server.web.today
+import io.ktor.server.application.Application
+import io.modelcontextprotocol.kotlin.sdk.server.Server
+import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
+import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
+import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+import io.modelcontextprotocol.kotlin.sdk.types.ToolAnnotations
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.UUID
+
+private const val INSTRUCTIONS = """
+BatchWise is a household meal-prep planner. Use these tools to read and change its recipes, meal plan, inventory and shopping lists.
+- Dates are ISO yyyy-MM-dd. Occasions are ids from the person's day template (get_household lists them), such as breakfast, lunch, dinner, snack1. You can also use a new id for an extra meal.
+- Portions are computed per person from their calorie and macro targets. Never hand-scale recipes; ask get_recipe with people=… instead.
+- Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending.
+- Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
+- Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
+- Before planning a week, check get_inventory for items expiring soon and prefer recipes that use them.
+"""
+
+/** Thrown for bad tool arguments. Becomes an error result, not a protocol failure. */
+private class ToolInputException(message: String) : RuntimeException(message)
+
+private class ToolDef(
+    val name: String,
+    val description: String,
+    val domain: Domain?,
+    val access: Access,
+    val readOnly: Boolean,
+    val schema: JsonObjectBuilder.() -> Unit,
+    val required: List<String> = emptyList(),
+    val handler: suspend (Args) -> JsonElement,
+)
+
+private class Args(private val o: JsonObject) {
+    fun str(k: String): String = strOrNull(k) ?: throw ToolInputException("'$k' is required")
+    fun strOrNull(k: String): String? = (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    fun num(k: String): Double? = (o[k] as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
+    fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.intOrNull
+    fun bool(k: String): Boolean? = (o[k] as? JsonPrimitive)?.booleanOrNull
+    fun strings(k: String): List<String> = when (val v = o[k]) {
+        is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        is JsonPrimitive -> v.contentOrNull?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        else -> emptyList()
+    }
+    fun obj(k: String): JsonObject? = o[k] as? JsonObject
+    fun array(k: String): JsonArray? = o[k] as? JsonArray
+}
+
+private fun JsonObjectBuilder.prop(name: String, type: String, description: String) =
+    putJsonObject(name) { put("type", type); put("description", description) }
+
+private fun JsonObjectBuilder.stringArray(name: String, description: String) =
+    putJsonObject(name) { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", description) }
+
+object BatchWiseMcp {
+
+    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config) {
+        app.mcpStatelessStreamableHttp(
+            path = "/mcp",
+            enableDnsRebindingProtection = config.dnsRebindingProtection,
+            allowedHosts = config.allowedHosts,
+        ) {
+            // The /mcp intercept has already authenticated this call.
+            server(call.principal, service, fetcher)
+        }
+    }
+
+    /** Builds an MCP server exposing only the tools this principal's scopes allow. */
+    fun server(principal: Principal, service: BatchWiseService, fetcher: PageFetcher): Server {
+        val server = Server(
+            Implementation(name = "batchwise", version = "0.1.0"),
+            ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
+            instructionsProvider = { INSTRUCTIONS.trim() },
+        )
+        for (t in tools(principal, service, fetcher)) {
+            if (t.domain != null && !principal.can(t.domain, t.access)) continue
+            server.addTool(
+                name = t.name,
+                description = t.description,
+                inputSchema = ToolSchema(properties = buildJsonObject(t.schema), required = t.required),
+                toolAnnotations = ToolAnnotations(readOnlyHint = t.readOnly),
+            ) { request ->
+                try {
+                    val out = t.handler(Args(request.arguments ?: JsonObject(emptyMap())))
+                    CallToolResult(content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))))
+                } catch (e: Exception) {
+                    CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
+                }
+            }
+        }
+        return server
+    }
+
+    private fun tools(p: Principal, service: BatchWiseService, fetcher: PageFetcher): List<ToolDef> {
+        suspend fun submit(summary: String, vararg changes: Change) =
+            ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
+
+        return listOf(
+            ToolDef(
+                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, day templates (occasion ids), and stores.",
+                Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
+            ) {
+                val h = service.snapshot.data.household
+                buildJsonObject {
+                    putJsonArray("people") {
+                        h.people.forEach { person ->
+                            val t = person.dailyTarget()
+                            addJsonObject {
+                                put("id", person.id); put("name", person.name); put("kind", person.kind.name.lowercase())
+                                put("dailyKcal", t.kcal.round()); put("proteinG", t.proteinG.round()); put("carbsG", t.carbsG.round()); put("fatG", t.fatG.round())
+                                put("macroProfile", person.macroProfile.name)
+                                put("restrictions", person.restrictions.joinToString { "${it.rule.name} (${it.severity.name.lowercase()})" })
+                                put("defaultDayTemplate", h.schedules[person.id]?.defaultTemplateId ?: "standard")
+                            }
+                        }
+                    }
+                    putJsonArray("dayTemplates") {
+                        h.dayTemplates.forEach { d ->
+                            addJsonObject { put("id", d.id); put("name", d.name); put("occasions", d.occasions.joinToString { it.id }) }
+                        }
+                    }
+                    putJsonArray("stores") { h.stores.forEach { s -> addJsonObject { put("id", s.id); put("name", s.name) } } }
+                }
+            },
+            ToolDef(
+                "add_guest", "Quick-add a guest or friend so they can be included in meals with a properly sized portion. No account is needed.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("name", "string", "Display name")
+                    prop("sex", "string", "male, female or unspecified")
+                    prop("height_cm", "number", "Height in centimetres")
+                    prop("weight_kg", "number", "Weight in kilograms")
+                    prop("age", "integer", "Age in years (default 35)")
+                    prop("activity", "string", "sedentary, light, moderate, active or very_active (default light)")
+                    prop("save_as_friend", "boolean", "Keep them for future meals (default true)")
+                },
+                required = listOf("name", "sex", "height_cm", "weight_kg"),
+            ) { a ->
+                val guest = Person.quickGuest(
+                    id = "guest-" + UUID.randomUUID().toString().take(8), name = a.str("name"),
+                    sex = Sex.valueOf(a.str("sex").uppercase()),
+                    heightCm = a.num("height_cm") ?: throw ToolInputException("height_cm is required"),
+                    weightKg = a.num("weight_kg") ?: throw ToolInputException("weight_kg is required"),
+                    ageYears = a.int("age") ?: 35,
+                    activity = a.strOrNull("activity")?.let { ActivityLevel.valueOf(it.uppercase()) } ?: ActivityLevel.LIGHT,
+                ).let { if (a.bool("save_as_friend") != false) it.copy(kind = PersonKind.FRIEND) else it }
+                buildJsonObject {
+                    put("personId", guest.id)
+                    put("dailyKcal", guest.dailyKcal().round())
+                    put("result", submit("Add ${guest.name}", Change.UpsertPerson(guest)))
+                }
+            },
+            ToolDef(
+                "search_recipes", "Search the recipe library by words in the title, tags or ingredients.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = {
+                    prop("query", "string", "Words to match, e.g. 'chicken rice'")
+                    prop("tag", "string", "Only recipes with this tag")
+                    prop("limit", "integer", "Max results (default 20)")
+                },
+            ) { a ->
+                buildJsonArray {
+                    service.searchRecipes(a.strOrNull("query"), a.strOrNull("tag"), a.int("limit") ?: 20).forEach { r ->
+                        addJsonObject {
+                            put("id", r.id); put("title", r.title); put("servings", r.servings)
+                            put("tags", r.tags.joinToString()); r.prepMinutes?.let { put("prepMinutes", it) }
+                            r.parentId?.let { put("forkOf", it) }
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "get_recipe", "Full recipe. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = {
+                    prop("id", "string", "Recipe id")
+                    stringArray("people", "Person ids to compute portions for")
+                    prop("date", "string", "yyyy-MM-dd (default today)")
+                    prop("occasion", "string", "Occasion id (default dinner)")
+                },
+                required = listOf("id"),
+            ) { a ->
+                val recipe = service.recipe(a.str("id"))
+                buildJsonObject {
+                    put("recipe", ApiJson.encodeToJsonElement(Recipe.serializer(), recipe))
+                    val people = a.strings("people")
+                    if (people.isNotEmpty()) {
+                        val (ep, problems) = service.portions(recipe.id, people, a.strOrNull("date") ?: today(), a.strOrNull("occasion") ?: "dinner")
+                        put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
+                        if (problems.isNotEmpty()) put("problems", problems.joinToString("; "))
+                    }
+                }
+            },
+            ToolDef(
+                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = { putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}], tags") } },
+                required = listOf("recipe"),
+            ) { a ->
+                val recipe = decodeRecipe(a.obj("recipe") ?: throw ToolInputException("recipe object is required"))
+                submit("Save recipe ${recipe.title}", Change.UpsertRecipe(recipe))
+            },
+            ToolDef(
+                "fork_recipe", "Make a modified copy of a recipe (a versioned fork that keeps a link to the original). Lists you pass replace the original's.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("id", "string", "Recipe to fork")
+                    prop("title", "string", "Title of the fork, e.g. 'Chili (lower carb)'")
+                    putJsonObject("ingredients") { put("type", "array"); put("description", "Replacement ingredient list in BatchWise format"); putJsonObject("items") { put("type", "object") } }
+                    stringArray("steps", "Replacement steps as plain text")
+                    prop("intro", "string", "Replacement intro or a note on what changed")
+                },
+                required = listOf("id", "title"),
+            ) { a ->
+                val base = service.recipe(a.str("id"))
+                val ingredients = a.array("ingredients")?.map { ApiJson.decodeFromJsonElement(RecipeIngredient.serializer(), it) }
+                val steps = a.strings("steps").takeIf { it.isNotEmpty() }?.map { Step(it) }
+                val fork = base.fork(base.id + "-" + UUID.randomUUID().toString().take(6), a.str("title")) { r ->
+                    r.copy(
+                        ingredients = ingredients ?: r.ingredients,
+                        steps = steps ?: r.steps,
+                        intro = a.strOrNull("intro") ?: r.intro,
+                        source = r.source.copy(kind = "agent"),
+                    )
+                }
+                buildJsonObject { put("recipeId", fork.id); put("result", submit("Fork ${base.title} → ${fork.title}", Change.UpsertRecipe(fork))) }
+            },
+            ToolDef(
+                "import_recipe_url", "Import a recipe from a web page that publishes schema.org Recipe data (most recipe sites do).",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = { prop("url", "string", "http(s) URL of the recipe page") },
+                required = listOf("url"),
+            ) { a ->
+                val url = a.str("url")
+                when (val r = SchemaOrgRecipeParser.parse(fetcher.fetch(url), url)) {
+                    is WebImportResult.Found -> buildJsonObject {
+                        put("recipeIds", r.recipes.joinToString { it.id })
+                        put("titles", r.recipes.joinToString { it.title })
+                        put("note", "Ingredients still need matching to foods before nutrition and balancing work.")
+                        put("result", submit("Import $url", *r.recipes.map { Change.UpsertRecipe(it) }.toTypedArray()))
+                    }
+                    WebImportResult.NoStructuredData -> throw ToolInputException("that page has no schema.org recipe data; read it yourself and use save_recipe")
+                }
+            },
+            ToolDef(
+                "search_foods", "Search the food database (USDA plus household foods) by name. Use it to find a food_id for an ingredient.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = { prop("query", "string", "e.g. 'greek yogurt nonfat'"); prop("limit", "integer", "Max results (default 10)") },
+                required = listOf("query"),
+            ) { a ->
+                buildJsonArray {
+                    service.searchFoods(a.str("query"), a.int("limit") ?: 10).forEach { c ->
+                        val food = service.catalog().food(c.foodId)
+                        addJsonObject {
+                            put("foodId", c.foodId); put("name", c.name)
+                            food?.let { f ->
+                                put("kcalPer100g", f.per100g.kcal); put("proteinPer100g", f.per100g.proteinG)
+                                put("category", f.category ?: ""); put("defaultRole", f.defaultRole.name)
+                            }
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "match_ingredients",
+                "Link recipe ingredients to foods so they can be portioned. Confident matches are applied; ambiguous names come back with candidates. Resolve those with confirm_ingredient_match.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("recipe_id", "string", "Only this recipe (default: all recipes)")
+                    prop("apply", "boolean", "Save confident matches (default true); false previews")
+                },
+            ) { a ->
+                val report = service.matchRecipes(p, a.strOrNull("recipe_id")?.let(::listOf), apply = a.bool("apply") != false)
+                ApiJson.encodeToJsonElement(MatchReport.serializer(), report.copy(needsReview = report.needsReview.take(50)))
+            },
+            ToolDef(
+                "confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe using that name and is remembered for future imports.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = { prop("name", "string", "Ingredient name exactly as in the recipe"); prop("food_id", "string", "Food id from search_foods or match_ingredients") },
+                required = listOf("name", "food_id"),
+            ) { a -> ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatch(p, a.str("name"), a.str("food_id"))) },
+            ToolDef(
+                "get_plan", "Planned meals between two dates (inclusive), including past days.",
+                Domain.PLAN, Access.READ, readOnly = true,
+                schema = { prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)") },
+                required = listOf("from"),
+            ) { a ->
+                val from = a.str("from")
+                ApiJson.encodeToJsonElement(ListSerializer(PlanEntry.serializer()), service.plan(from, a.strOrNull("to") ?: from))
+            },
+            ToolDef(
+                "set_meal",
+                "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. It replaces any existing entry for the same date, occasion and people.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("date", "string", "yyyy-MM-dd")
+                    prop("occasion", "string", "Occasion id, e.g. lunch")
+                    stringArray("people", "Person ids eating this")
+                    prop("recipe_id", "string", "Cook this recipe")
+                    prop("external_name", "string", "Or: an outside meal")
+                    prop("kcal", "number", "Estimated kcal for external_name")
+                    prop("protein_g", "number", "Estimated protein")
+                    prop("carbs_g", "number", "Estimated carbs")
+                    prop("fat_g", "number", "Estimated fat")
+                    prop("skip", "boolean", "Or: nobody eats at this occasion")
+                    prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
+                    prop("note", "string", "Optional note")
+                },
+                required = listOf("date", "occasion", "people"),
+            ) { a ->
+                val people = a.strings("people").sorted().ifEmpty { throw ToolInputException("people is required") }
+                val chosen = listOfNotNull(a.strOrNull("recipe_id"), a.strOrNull("external_name"), a.bool("skip")?.takeIf { it }?.toString())
+                if (chosen.size != 1) throw ToolInputException("give exactly one of recipe_id, external_name, skip")
+                val source = when {
+                    a.strOrNull("recipe_id") != null -> MealSource.FromRecipe(service.recipe(a.str("recipe_id")).id)
+                    a.strOrNull("external_name") != null -> MealSource.External(
+                        a.str("external_name"),
+                        a.num("kcal")?.let { Nutrients(kcal = it, proteinG = a.num("protein_g") ?: 0.0, carbsTotalG = a.num("carbs_g") ?: 0.0, fatG = a.num("fat_g") ?: 0.0) },
+                    )
+                    else -> MealSource.Skip
+                }
+                val date = a.str("date")
+                val occasion = a.str("occasion")
+                val entry = PlanEntry(
+                    id = "$date:$occasion:${people.joinToString("+")}", date = date, occasionId = occasion, source = source,
+                    attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
+                )
+                buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", Change.UpsertPlanEntry(entry))) }
+            },
+            ToolDef(
+                "remove_meal", "Remove a plan entry by id.", Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = { prop("entry_id", "string", "Plan entry id from get_plan") }, required = listOf("entry_id"),
+            ) { a -> submit("Remove meal", Change.DeletePlanEntry(a.str("entry_id"))) },
+            ToolDef(
+                "get_inventory", "What's in the fridge, freezer and pantry, including leftovers from batch cooking.",
+                Domain.INVENTORY, Access.READ, readOnly = true,
+                schema = {
+                    prop("location", "string", "fridge, freezer, pantry or other")
+                    prop("expiring_within_days", "integer", "Only items expiring within this many days")
+                },
+            ) { a ->
+                val loc = a.strOrNull("location")?.let { StorageLocation.valueOf(it.uppercase()) }
+                val cutoff = a.int("expiring_within_days")?.let { java.time.LocalDate.now().plusDays(it.toLong()).toString() }
+                val items = service.snapshot.data.inventory
+                    .filter { loc == null || it.location == loc }
+                    .filter { cutoff == null || (it.expires != null && it.expires!! <= cutoff) }
+                    .sortedWith(compareBy(nullsLast()) { it.expires })
+                ApiJson.encodeToJsonElement(ListSerializer(InventoryItem.serializer()), items)
+            },
+            ToolDef(
+                "update_inventory", "Add or update inventory items (e.g. after shopping), and remove used-up items.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("items") {
+                        put("type", "array")
+                        put("description", "Items to add or update: {id?, name, food_id?, amount?, unit? (G, ML, ITEM, …), location? (fridge|freezer|pantry), expires? (yyyy-MM-dd), note?}. Reuse an id to update.")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                    stringArray("remove_ids", "Inventory item ids to remove")
+                },
+            ) { a ->
+                val upserts = a.array("items").orEmpty().map { el ->
+                    val o = Args(el.jsonObject)
+                    val unit = o.strOrNull("unit")?.let { MeasureUnit.parse(it) ?: MeasureUnit.valueOf(it.uppercase()) }
+                    Change.UpsertInventoryItem(
+                        InventoryItem(
+                            id = o.strOrNull("id") ?: UUID.randomUUID().toString(), name = o.str("name"), foodId = o.strOrNull("food_id"),
+                            quantity = o.num("amount")?.let { amt -> Quantity(amt, unit ?: MeasureUnit.ITEM) },
+                            location = o.strOrNull("location")?.let { StorageLocation.valueOf(it.uppercase()) } ?: StorageLocation.PANTRY,
+                            expires = o.strOrNull("expires"), note = o.strOrNull("note"),
+                        ),
+                    )
+                }
+                val removals = a.strings("remove_ids").map { Change.DeleteInventoryItem(it) }
+                val all = upserts + removals
+                if (all.isEmpty()) throw ToolInputException("nothing to update")
+                submit("Update inventory (${all.size} changes)", *all.toTypedArray())
+            },
+            ToolDef(
+                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, grouped by store and aisle.",
+                Domain.LISTS, Access.READ, readOnly = true,
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    prop("subtract_inventory", "boolean", "Subtract what's already at home (default true)")
+                },
+                required = listOf("from"),
+            ) { a ->
+                service.requireRead(p, Domain.PLAN)
+                val from = a.str("from")
+                ApiJson.encodeToJsonElement(ShoppingListView.serializer(), ShoppingListView.of(service.shoppingList(from, a.strOrNull("to") ?: from, a.bool("subtract_inventory") != false)))
+            },
+            ToolDef(
+                "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",
+                Domain.LISTS, Access.READ, readOnly = true,
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    prop("only_new", "boolean", "Leave out quantities already sent for this date range (default true). Walmart adds to the existing cart, so re-sending doubles items.")
+                    prop("mark_pushed", "boolean", "Record these links as sent (default true)")
+                },
+                required = listOf("from"),
+            ) { a ->
+                service.requireRead(p, Domain.PLAN)
+                val from = a.str("from")
+                when (val h = service.walmartLinks(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, markPushed = a.bool("mark_pushed") != false)) {
+                    is CartHandoff.OpenUrls -> buildJsonObject {
+                        putJsonArray("urls") { h.urls.forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("unmapped") { h.unmapped.forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("notes") { h.notes.forEach { add(JsonPrimitive(it)) } }
+                    }
+                    is CartHandoff.Unsupported -> throw ToolInputException(h.reason)
+                }
+            },
+            ToolDef(
+                "map_product", "Remember which store product to buy for a food, e.g. a Walmart item (paste its walmart.com link). Used for package rounding and cart links.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("food_id", "string", "Food id (from a recipe ingredient's foodId)")
+                    prop("store_id", "string", "Store id (default walmart)")
+                    prop("product", "string", "A walmart.com product URL, an item id, or another store's SKU")
+                    prop("name", "string", "Product name as sold")
+                    prop("package_amount", "number", "Package size amount, e.g. 2.5")
+                    prop("package_unit", "string", "Package size unit, e.g. LB, G, ITEM")
+                },
+                required = listOf("food_id", "product", "name", "package_amount", "package_unit"),
+            ) { a ->
+                val store = a.strOrNull("store_id") ?: "walmart"
+                val raw = a.str("product")
+                val sku = if (store == "walmart") WalmartLinkCart.itemIdFrom(raw) ?: throw ToolInputException("couldn't find a Walmart item id in '$raw'") else raw
+                val unit = a.str("package_unit").let { MeasureUnit.parse(it) ?: MeasureUnit.valueOf(it.uppercase()) }
+                val product = Product(a.str("food_id"), store, a.str("name"), Quantity(a.num("package_amount")!!, unit), sku = sku)
+                submit("Map ${product.foodId} to ${product.name}", Change.UpsertProduct(product))
+            },
+            ToolDef(
+                "rate_substitution", "Record how a substitution worked out, so future suggestions improve.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("substitution_id", "string", "Substitution id")
+                    prop("rating", "string", "worked, meh or failed")
+                    prop("recipe_id", "string", "Recipe it was used in")
+                    prop("note", "string", "What happened")
+                },
+                required = listOf("substitution_id", "rating"),
+            ) { a ->
+                val fb = SubstitutionFeedback(
+                    a.str("substitution_id"), SubstitutionRating.valueOf(a.str("rating").uppercase()),
+                    a.strOrNull("recipe_id"), by = "agent:${p.name}", note = a.strOrNull("note"),
+                )
+                submit("Rate substitution", Change.AddSubstitutionFeedback(fb))
+            },
+            ToolDef(
+                "list_my_proposals", "Status of changes this agent proposed (pending, approved or rejected).",
+                null, Access.NONE, readOnly = true, schema = {},
+            ) {
+                buildJsonArray {
+                    service.snapshot.data.proposals.filter { it.actorId == p.id }.takeLast(50).forEach { pr ->
+                        addJsonObject { put("id", pr.id); put("summary", pr.summary); put("status", pr.status.name.lowercase()); put("createdAt", pr.createdAt) }
+                    }
+                }
+            },
+        )
+    }
+
+    private fun decodeRecipe(o: JsonObject): Recipe =
+        runCatching { ApiJson.decodeFromJsonElement(Recipe.serializer(), o) }
+            .getOrElse { throw ToolInputException("recipe is not valid BatchWise JSON: ${it.message?.take(300)}") }
+
+    private fun Double.round(): Double = kotlin.math.round(this * 10) / 10
+}

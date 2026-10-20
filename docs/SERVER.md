@@ -1,0 +1,201 @@
+# BatchWise server
+
+The server is **optional**. The app works fully on its own. Run the server
+when you want AI agents (over MCP or REST) to plan meals, manage inventory,
+write recipes and build carts, or, later, to sync between phones.
+
+It's a single process that stores plain JSON files in one data directory.
+
+## Run it
+
+### Docker (NAS, Raspberry Pi, VPS)
+
+```sh
+git clone https://github.com/well-noted/BatchWise && cd BatchWise
+# edit docker-compose.yml: set BATCHWISE_ALLOWED_HOSTS to the name you'll use (see Tailscale below)
+docker compose up -d --build
+```
+
+The image runs as uid `10001`. If your NAS volume isn't writable by that
+user, set `user:` in `docker-compose.yml` to your NAS user's `uid:gid`.
+
+### Without Docker
+
+You need JDK 17 or newer.
+
+```sh
+./gradlew :server:installDist
+BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-server serve
+```
+
+## Configuration (environment variables)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. Back up this folder. |
+| `BATCHWISE_PORT` | `8484` | HTTP port |
+| `BATCHWISE_HOST` | `0.0.0.0` | Bind address |
+| `BATCHWISE_ALLOWED_HOSTS` | *(none)* | Comma-separated host names clients use, e.g. `nas.tail1234.ts.net`. MCP rejects other `Host` headers to block DNS-rebinding attacks. `localhost` is always allowed. `*` disables the check. |
+| `BATCHWISE_ADMIN_TOKEN` | *(none)* | Optional bootstrap admin token. Prefer `token create --admin`. |
+| `BATCHWISE_ALLOW_PRIVATE_FETCH` | `false` | Let URL import fetch LAN/tailnet addresses. Leave it off. |
+| `BATCHWISE_FOODS_DB` | `<data dir>/foods.sqlite` | The USDA food database (see below) |
+
+## Food database
+
+Recipes can only be portioned once their ingredients are linked to foods with
+nutrition data. Build the USDA database once with `tools/usda-builder` (about
+2 MB), then put `foods.sqlite` in the data directory and restart. The server
+logs how many foods it loaded.
+
+With the database in place:
+
+1. Run `POST /api/match`, or ask an agent to run `match_ingredients`. This
+   links every confident match across all recipes.
+2. Each remaining name comes back once, with candidates. Confirm it with
+   `POST /api/match/confirm`, or the agent's `confirm_ingredient_match`.
+3. Confirmed choices apply everywhere that name appears and are remembered for
+   future imports.
+
+Allergen traits on USDA foods are inferred from names and categories. They're
+marked unconfirmed until a person reviews them.
+
+## Tokens and permissions
+
+Every request needs `Authorization: Bearer <token>`. The only exception is
+`GET /api/health`. Tokens are stored hashed, and each one is shown once.
+
+```sh
+# Docker: prefix with  docker compose exec batchwise /opt/batchwise/bin/batchwise-server
+batchwise-server token create --name phone --admin            # your own devices
+batchwise-server token create --name claude                   # agent: all=propose (default)
+batchwise-server token create --name claude --scope all=propose --scope inventory=direct
+batchwise-server token list
+batchwise-server token revoke <id>
+```
+
+**Domains**:
+
+| Domain | Covers |
+| --- | --- |
+| `recipes` | Recipes, foods and substitution ratings |
+| `plan` | The meal plan |
+| `inventory` | Fridge, freezer and pantry |
+| `household` | People, guests and schedules |
+| `lists` | Product mappings and store routing |
+
+**Access levels**:
+
+| Level | What it allows |
+| --- | --- |
+| `none` | Nothing |
+| `read` | Read only |
+| `propose` | Writes become proposals that a person approves |
+| `direct` | Writes apply immediately |
+
+Every write, direct or approved, is recorded in `audit.jsonl`. Only `--admin`
+tokens can approve proposals, export the library or read the audit log.
+
+## Reach it over Tailscale
+
+On the NAS:
+
+```sh
+tailscale serve --bg 8484
+```
+
+That publishes `https://<machine>.<tailnet>.ts.net` to your tailnet only.
+Put that host name in `BATCHWISE_ALLOWED_HOSTS` and restart.
+
+## Connect an agent
+
+**Claude Code** (on any machine in your tailnet):
+
+```sh
+claude mcp add --transport http batchwise https://nas.tail1234.ts.net/mcp \
+  --header "Authorization: Bearer bw_…"
+```
+
+**Other MCP clients**: the endpoint is Streamable HTTP (stateless) at `/mcp`,
+with the bearer token in the `Authorization` header. Clients that only speak
+stdio can use a bridge such as `mcp-remote` that forwards to the URL with that
+header.
+
+Cloud-hosted connectors (claude.ai and the mobile apps) connect from the
+provider's servers, so they can't reach a tailnet-only server. Supporting them
+needs a public HTTPS endpoint and OAuth, which isn't implemented yet.
+
+### MCP tools
+
+The server lists only the tools a token's scopes allow.
+
+| Tool | Does |
+| --- | --- |
+| `get_household` | People, daily targets, diets, day templates (occasion ids), stores |
+| `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
+| `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
+| `search_recipes`, `get_recipe` | Find recipes. `get_recipe` with `people` returns each person's scaled portion. |
+| `save_recipe`, `fork_recipe` | Create recipes or versioned modifications |
+| `import_recipe_url` | Import from any page with schema.org Recipe data |
+| `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
+| `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
+| `build_shopping_list` | Any date range, past days included, minus inventory, grouped by store and aisle |
+| `walmart_cart_links` | Add-to-cart links for the Walmart part of the list |
+| `map_product` | Remember a product (e.g. paste a walmart.com link) for a food |
+| `rate_substitution` | Feedback that ranks future substitutions |
+| `list_my_proposals` | Status of this agent's pending changes |
+
+## REST API
+
+The API is under `/api`, uses JSON throughout, and reuses the shapes from
+[FORMAT.md](FORMAT.md).
+
+| Area | Endpoints |
+| --- | --- |
+| Health | `GET /health` |
+| Household | `GET /household` |
+| Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
+| Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's `recipes.json`. One serving defaults to the household members' combined dinner.) |
+| Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
+| Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
+| Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` |
+| Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
+| Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
+| Proposals | `GET /proposals` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
+| Audit | `GET /audit?limit=` |
+
+To import another app's export from the machine that has it:
+
+```sh
+curl -H "Authorization: Bearer bw_…" --data-binary @recipes.json \
+  "https://nas.tail1234.ts.net/api/import/app-export"
+```
+
+Add your household members first. The importer then sizes "one serving" as
+their combined dinner. Placeholder records with no ingredients are skipped,
+and recipes whose stated kcal disagrees with their own macros are counted in
+`atwaterOutliers`.
+
+### Walmart carts
+
+Walmart adds to the cart that's already there, and quantities add up. So
+BatchWise records what each date range has sent, and the next request for the
+same range links only what's new. Pass `reset=true` after you've emptied the
+cart, or `onlyNew=false` to send everything again. Walmart quietly skips
+unavailable items, so check the cart against the list.
+
+## Security notes
+
+- Keep the server on your tailnet or LAN. Don't port-forward it to the
+  internet.
+- URL import refuses private, loopback, link-local and CGNAT (Tailscale)
+  addresses on every redirect hop. That stops an agent from probing your
+  network through it.
+- Tokens are long random secrets stored as SHA-256 hashes. Revoke any token
+  you think has leaked.
+
+## Current limits
+
+- Storage is JSON files, which is fine for one household. Multi-device sync
+  with SQLite and a change log comes with the app's sync (milestone M3).
+- Undo of audited changes and an approval UI are app-side work, still to come.
+  For now, approve with `POST /api/proposals/{id}/approve`.

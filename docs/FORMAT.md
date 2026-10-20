@@ -80,7 +80,7 @@ personal data and move through sync, not shared files.
 | --- | --- |
 | Mass | `G`, `KG`, `MG`, `OZ`, `LB` |
 | Volume | `ML`, `L`, `TSP`, `TBSP`, `CUP`, `FL_OZ` |
-| Count | `ITEM`, `CLOVE`, `SLICE`, `LEAF`, `CAN`, `PINCH` |
+| Count | `ITEM`, `PIECE`, `CLOVE`, `SLICE`, `LEAF`, `CAN`, `PINCH` |
 
 **Step phases**: `PREP`, `COOK`, `PACK`, `SERVE`.
 
@@ -91,14 +91,18 @@ personal data and move through sync, not shared files.
   "id": "usda:171077",
   "name": "Chicken breast, raw",
   "per100g": { "kcal": 120, "proteinG": 22.5, "fatG": 2.6, "carbsTotalG": 0, "fiberG": 0,
-               "sugarG": 0, "sodiumMg": 45, "satFatG": 0.6 },
+               "sugarG": 0, "sodiumMg": 45, "satFatG": 0.6,
+               "missing": ["SUGAR"] },     // unknown values: stored as 0, but only a lower bound
   "densityGPerMl": null,               // needed for volume ↔ weight
   "unitWeightsG": { "item": 174 },     // grams per count unit
   "traits": ["POULTRY"],               // what diets and allergens are checked against
   "defaultRole": "PROTEIN",
   "storeSection": "Meat",
   "fridgeDays": 2, "freezerDays": 270, "thawHours": 24,
-  "aliases": ["chicken breast"]
+  "aliases": ["chicken breast"],
+  "category": "Poultry Products",
+  "source": { "kind": "usda", "usdaFdcId": 171077, "dataType": "sr_legacy" },
+  "traitsVerified": false              // traits were inferred; show allergen flags as unconfirmed
 }
 ```
 

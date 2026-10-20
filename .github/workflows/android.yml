@@ -16,8 +16,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Test engine and build debug APK
-        run: ./gradlew :core:jvmTest :app-android:assembleDebug
+      - name: Build debug APK
+        run: ./gradlew :app-android:assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:

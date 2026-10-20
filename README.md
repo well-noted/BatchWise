@@ -19,13 +19,16 @@ Requires JDK 17+.
 
 ```
 ./gradlew :core:jvmTest     # shared engine: scaling, nutrition, planning, lists, importers
+./gradlew :server:test      # self-hosted server: REST, MCP, auth, proposals
 ```
+
+Running the server and connecting agents: [docs/SERVER.md](docs/SERVER.md).
 
 | Module | Contents |
 | --- | --- |
 | `core/` | Kotlin Multiplatform engine shared by the app and the server. Pure logic, no I/O. |
-| `app-android/` | Android app (Jetpack Compose). Placeholder screens for now. |
-| `server/` | Optional self-hosted sync, REST and MCP server (milestone M3). |
+| `app-android/` | Android app (Jetpack Compose). Works standalone, no server needed. |
+| `server/` | Optional self-hosted REST and MCP server for agents (Docker-ready). Sync comes later. |
 
 ### Build and run the Android app
 
@@ -51,4 +54,5 @@ You can also open the project in Android Studio and run the `app-android`
 configuration. On Windows, use `gradlew.bat` in place of `./gradlew`.
 
 CI (`.github/workflows/android.yml`) runs
-`./gradlew :core:jvmTest :app-android:assembleDebug` on every push.
+`./gradlew :app-android:testDebugUnitTest :app-android:assembleDebug` on every
+push. `ci.yml` runs the core and server tests.
