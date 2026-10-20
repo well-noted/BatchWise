@@ -23,13 +23,17 @@ import java.util.Base64
  * plus `--resume <id>` to continue. The message (with images as base64 blocks)
  * goes in on stdin, and the run is parsed from the stream-json events.
  *
- * It's locked down to the BatchWise tools: `--tools ""` removes every built-in
+ * It's locked down to the BatchWise tools: `--tools=` removes every built-in
  * tool (shell, files, web), `--strict-mcp-config` ignores the user's other MCP
  * servers, and `--permission-mode dontAsk` with `--allowedTools mcp__batchwise`
  * denies anything else without prompting.
+ *
+ * Arguments avoid quotes, spaces and newlines (the system prompt goes in a
+ * file), because Windows passes them through a single command-line string.
  */
 class ClaudeCodeAgent(
-    private val executable: String,
+    /** The program and any leading arguments, from [Launcher.resolve]. */
+    private val launcher: List<String>,
     private val timeoutSeconds: Long = 240,
     private val extraArgs: List<String> = emptyList(),
 ) : AssistantAgent {
@@ -38,15 +42,15 @@ class ClaudeCodeAgent(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun command(input: TurnInput, mcpConfigPath: String): List<String> = buildList {
-        add(executable); add("-p")
+    fun command(input: TurnInput, mcpConfigPath: String, systemPromptPath: String): List<String> = buildList {
+        addAll(launcher); add("-p")
         add("--input-format"); add("stream-json")
         add("--output-format"); add("stream-json"); add("--verbose")
-        add("--tools"); add("")
+        add("--tools=")
         add("--strict-mcp-config"); add("--mcp-config"); add(mcpConfigPath)
         add("--allowedTools"); add("mcp__batchwise")
         add("--permission-mode"); add("dontAsk")
-        add("--append-system-prompt"); add(input.systemPrompt)
+        add("--append-system-prompt-file"); add(systemPromptPath)
         input.model?.let { add("--model"); add(it) }
         input.sessionId?.let { add("--resume"); add(it) }
         addAll(extraArgs)
@@ -85,7 +89,8 @@ class ClaudeCodeAgent(
         val dir = CliProcess.tempDir()
         // The token sits in an owner-only file, not on the command line where `ps` would show it.
         val config = CliProcess.writePrivate(dir.resolve("mcp.json"), mcpConfig(input).toByteArray())
-        val proc = CliProcess.start(command(input, config.toString()), dir)
+        val prompt = CliProcess.writePrivate(dir.resolve("system-prompt.md"), input.systemPrompt.toByteArray())
+        val proc = CliProcess.start(command(input, config.toString(), prompt.toString()), dir)
         proc.use { p ->
             p.send(userMessage(input))
             p.closeInput()

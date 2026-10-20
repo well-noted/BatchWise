@@ -78,11 +78,13 @@ private fun serve(config: Config) {
     }
     println("BatchWise server on http://${config.host}:${config.port}  (data: ${config.dataDir.toAbsolutePath()})")
     println("MCP endpoint: /mcp   REST: /api   Allowed hosts: ${config.allowedHosts.joinToString()}")
-    val assistant = io.github.wellnoted.batchwise.server.web.defaultAssistant(config)
+    val launchers = mutableListOf<String>()
+    val assistant = io.github.wellnoted.batchwise.server.web.defaultAssistant(config) { launchers += it }
     println(
-        if (assistant == null) "Assistant bridge: off (set BATCHWISE_ASSISTANT_CLAUDE and/or BATCHWISE_ASSISTANT_CODEX to enable)"
-        else "Assistant bridge: " + assistant.availability().agents.joinToString { it.name },
+        if (assistant == null && launchers.isEmpty()) "Assistant bridge: off (set BATCHWISE_ASSISTANT_CLAUDE and/or BATCHWISE_ASSISTANT_CODEX to enable)"
+        else "Assistant bridge: " + (assistant?.availability()?.agents?.joinToString { it.name } ?: "off"),
     )
+    launchers.forEach { println("  $it") }
     embeddedServer(
         CIO,
         configure = {

@@ -118,11 +118,15 @@ The phone syncs the results afterwards.
    BATCHWISE_ASSISTANT_CLAUDE=/home/me/.local/bin/claude
    BATCHWISE_ASSISTANT_CODEX=/usr/local/bin/codex
    ```
-   On Windows, use the real `.exe`, not npm's `.cmd` wrapper, which drops
-   empty arguments. For example, `C:\Users\me\.local\bin\claude.exe`, or
-   for Codex the `codex.exe` under
-   `node_modules\@openai\codex-win32-x64\vendor\…`.
-   The log shows `Assistant bridge: Claude Code, Codex`.
+   On Windows, any of these work: the `.exe`, npm's `claude.ps1` or
+   `claude.cmd` wrapper, or just `claude` / `codex` if it's on PATH. The
+   server reads npm's wrappers to find the real program (`claude.exe`, or
+   node plus `codex.js`). The log shows what it will run:
+   ```
+   Assistant bridge: Claude Code, Codex
+     Claude Code: C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe
+     Codex: node C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js
+   ```
 3. **Docker caveat:** the CLIs need their sign-in inside the container, so the
    bridge is easiest when the server runs directly on your PC. Running it in
    Docker means installing and signing in the CLI inside the image.

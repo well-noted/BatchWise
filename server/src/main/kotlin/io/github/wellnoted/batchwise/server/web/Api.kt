@@ -20,6 +20,7 @@ import io.github.wellnoted.batchwise.server.assistant.AssistantService
 import io.github.wellnoted.batchwise.server.assistant.AssistantTurnRequest
 import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
 import io.github.wellnoted.batchwise.server.assistant.CodexAgent
+import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
@@ -119,11 +120,17 @@ data class RenameDevice(val name: String)
 private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
 
 /** Builds the assistant from config, or null when no agent CLI is configured. */
-fun defaultAssistant(config: Config): AssistantService? {
+fun defaultAssistant(config: Config, log: (String) -> Unit = {}): AssistantService? {
     val a = config.assistant
+    fun launcher(name: String, executable: String?): List<String>? = executable?.let {
+        runCatching { Launcher.resolve(it) }
+            .onSuccess { cmd -> log("$name: ${cmd.joinToString(" ")}") }
+            .onFailure { e -> log("$name: off. ${e.message}") }
+            .getOrNull()
+    }
     val agents = buildMap<String, AssistantAgent> {
-        a.claude?.let { put("claude-code", ClaudeCodeAgent(it, a.timeoutSeconds, a.claudeArgs)) }
-        a.codex?.let { put("codex", CodexAgent(it, a.timeoutSeconds, a.codexArgs)) }
+        launcher("Claude Code", a.claude)?.let { put("claude-code", ClaudeCodeAgent(it, a.timeoutSeconds, a.claudeArgs)) }
+        launcher("Codex", a.codex)?.let { put("codex", CodexAgent(it, a.timeoutSeconds, a.codexArgs)) }
     }
     if (agents.isEmpty()) return null
     // The agents run on this machine, so they reach MCP over loopback, which DNS-rebinding protection allows.

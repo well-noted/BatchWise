@@ -8,6 +8,7 @@ import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
 import io.github.wellnoted.batchwise.server.assistant.AssistantService
 import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
 import io.github.wellnoted.batchwise.server.assistant.CodexAgent
+import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import io.github.wellnoted.batchwise.server.auth.Tokens
@@ -36,6 +37,7 @@ import java.nio.file.Path
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -51,8 +53,10 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else None
 if os.environ.get("FAKE_FAIL"):
     print("simulated failure: not signed in", file=sys.stderr); sys.exit(1)
-assert opt("--tools") == "" and "--strict-mcp-config" in args and opt("--permission-mode") == "dontAsk", args
+assert "--tools=" in args and "--strict-mcp-config" in args and opt("--permission-mode") == "dontAsk", args
 assert opt("--allowedTools") == "mcp__batchwise", args
+assert "BatchWise" in open(opt("--append-system-prompt-file")).read(), args
+assert not any('"' in a or "\n" in a for a in args), "arguments must survive Windows quoting: %r" % args
 cfg = json.load(open(opt("--mcp-config")))["mcpServers"]["batchwise"]
 msg = json.loads(sys.stdin.readline())
 content = msg["message"]["content"]
@@ -87,8 +91,8 @@ import json, sys, urllib.request, uuid, os
 args = sys.argv[1:]
 assert args[0] == "app-server", args
 conf = dict(a.split("=", 1) for a in args[1:] if "=" in a)
-url = json.loads(conf["mcp_servers.batchwise.url"])
-token = os.environ[json.loads(conf["mcp_servers.batchwise.bearer_token_env_var"])]
+url = conf["mcp_servers.batchwise.url"]
+token = os.environ[conf["mcp_servers.batchwise.bearer_token_env_var"]]
 def send(o): print(json.dumps(o), flush=True)
 def recv():
     return json.loads(sys.stdin.readline())
@@ -160,8 +164,8 @@ class AssistantTest {
         }
     }
 
-    private fun claude(dir: Path, timeout: Long = 60) = mapOf("claude-code" to ClaudeCodeAgent(script(dir, "claude", FAKE_CLAUDE), timeout))
-    private fun both(dir: Path) = claude(dir) + mapOf("codex" to CodexAgent(script(dir, "codex", FAKE_CODEX), 60))
+    private fun claude(dir: Path, timeout: Long = 60) = mapOf("claude-code" to ClaudeCodeAgent(listOf(script(dir, "claude", FAKE_CLAUDE)), timeout))
+    private fun both(dir: Path) = claude(dir) + mapOf("codex" to CodexAgent(listOf(script(dir, "codex", FAKE_CODEX)), 60))
 
     private suspend fun Running.turn(body: String, token: String = "bw_phone"): HttpResponse =
         client.post("$base/api/assistant/turn") { bearerAuth(token); setBody(body) }
@@ -234,7 +238,7 @@ class AssistantTest {
 
     @Test
     fun cliFailureAndTimeout() {
-        withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(failingClaude(d), 60)) }) { s ->
+        withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(listOf(failingClaude(d)), 60)) }) { s ->
             val r = s.turn("""{"agent":"claude-code","text":"hi"}""")
             assertEquals(502, r.status.value, r.bodyAsText())
             assertTrue(r.bodyAsText().contains("not signed in"), r.bodyAsText())
@@ -253,6 +257,28 @@ class AssistantTest {
         Files.writeString(f, "#!/bin/sh\necho 'simulated failure: not signed in' >&2\nexit 1\n")
         f.toFile().setExecutable(true)
         return f.toString()
+    }
+
+    @Test
+    fun windowsNpmShimsResolveToTheRealProgram() {
+        val npm = Files.createTempDirectory("bw-npm")
+        Files.writeString(npm.resolve("claude.ps1"), "#!/usr/bin/env pwsh\n\$basedir=Split-Path \$MyInvocation.MyCommand.Definition -Parent\n" +
+            "& \"\$basedir/node_modules/@anthropic-ai/claude-code/bin/claude.exe\"   \$args\nexit \$LASTEXITCODE\n")
+        Files.writeString(npm.resolve("claude.cmd"), "@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n")
+        Files.writeString(npm.resolve("codex.cmd"), "IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n" +
+            "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n")
+        Files.writeString(npm.resolve("broken.ps1"), "Write-Host hi")
+        val exe = npm.resolve("node_modules/@anthropic-ai/claude-code/bin/claude.exe").toString()
+        val js = npm.resolve("node_modules/@openai/codex/bin/codex.js").toString()
+
+        assertEquals(listOf(exe), Launcher.resolve(npm.resolve("claude.ps1").toString(), windows = true))
+        assertEquals(listOf(exe), Launcher.resolve(npm.resolve("claude.cmd").toString(), windows = true))
+        assertEquals(listOf(exe), Launcher.resolve("claude", windows = true, path = npm.toString()), "found on PATH")
+        assertEquals(listOf("node", js), Launcher.resolve("codex", windows = true, path = npm.toString()))
+        Files.writeString(npm.resolve("node.exe"), "")
+        assertEquals(listOf(npm.resolve("node.exe").toString(), js), Launcher.resolve(npm.resolve("codex.cmd").toString(), windows = true))
+        assertFailsWith<IllegalArgumentException> { Launcher.resolve(npm.resolve("broken.ps1").toString(), windows = true) }
+        assertEquals(listOf("/usr/local/bin/claude"), Launcher.resolve("/usr/local/bin/claude", windows = false))
     }
 
     @Test

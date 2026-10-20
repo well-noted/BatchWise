@@ -28,7 +28,8 @@ import kotlinx.serialization.json.putJsonObject
  * declined, so Codex can't run commands or edit files.
  */
 class CodexAgent(
-    private val executable: String,
+    /** The program and any leading arguments, from [Launcher.resolve]. */
+    private val launcher: List<String>,
     private val timeoutSeconds: Long = 240,
     private val extraArgs: List<String> = emptyList(),
 ) : AssistantAgent {
@@ -37,11 +38,12 @@ class CodexAgent(
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    // Values without TOML quotes: Codex reads them as strings anyway, and Windows would strip the quotes.
     fun command(input: TurnInput): List<String> = buildList {
-        add(executable); add("app-server")
-        add("-c"); add("mcp_servers.batchwise.url=\"${input.mcpUrl}\"")
-        add("-c"); add("mcp_servers.batchwise.bearer_token_env_var=\"$TOKEN_ENV\"")
-        add("-c"); add("mcp_servers.batchwise.default_tools_approval_mode=\"approve\"")
+        addAll(launcher); add("app-server")
+        add("-c"); add("mcp_servers.batchwise.url=${input.mcpUrl}")
+        add("-c"); add("mcp_servers.batchwise.bearer_token_env_var=$TOKEN_ENV")
+        add("-c"); add("mcp_servers.batchwise.default_tools_approval_mode=approve")
         addAll(extraArgs)
     }
 
