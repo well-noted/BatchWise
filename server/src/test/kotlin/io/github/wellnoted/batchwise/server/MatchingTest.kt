@@ -97,7 +97,7 @@ class MatchingTest {
     }
 
     @Test
-    fun matchesConfirmsAndThenPortions() = runBlocking {
+    fun matchesConfirmsAndThenPortions() = runBlocking<Unit> {
         val s = service()
         // Before matching, the recipe has no resolvable energy.
         assertTrue(runCatching { s.portions("imp-1", listOf("thomas"), "2026-10-19", "dinner") }.isFailure ||

@@ -31,7 +31,7 @@ import io.github.wellnoted.batchwise.core.shopping.Stock
 import io.github.wellnoted.batchwise.server.auth.Access
 import io.github.wellnoted.batchwise.server.auth.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
-import io.github.wellnoted.batchwise.server.store.AuditEvent
+import io.github.wellnoted.batchwise.server.store.ServerData
 import io.github.wellnoted.batchwise.server.store.Change
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.store.Proposal
@@ -44,13 +44,46 @@ import java.util.UUID
 class ForbiddenException(message: String) : RuntimeException(message)
 class NotFoundException(message: String) : RuntimeException(message)
 
+class ConflictException(message: String) : RuntimeException(message)
+
 @Serializable
 data class SubmitResult(
     /** "applied" or "proposed". */
     val status: String,
     val proposalId: String? = null,
     val changes: List<String>,
+    /** The audit event of an applied change, for undo. */
+    val auditId: String? = null,
+    val seq: Long? = null,
 )
+
+@Serializable
+data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data: ServerData)
+
+@Serializable
+data class SyncEvent(val seq: Long, val id: String, val at: String, val actorName: String, val deviceId: String?, val summary: String, val changes: List<Change>)
+
+@Serializable
+data class SyncChanges(val events: List<SyncEvent>, val lastSeq: Long)
+
+@Serializable
+data class SyncBatch(val summary: String, val at: String, val changes: List<Change>)
+
+@Serializable
+data class SyncPush(val deviceId: String, val baseSeq: Long, val batches: List<SyncBatch>)
+
+@Serializable
+data class SyncConflict(
+    val batch: Int,
+    val summary: String,
+    val keys: List<String>,
+    /** "server" means the device's batch was skipped. "device" means it applied over the newer-looking server change. */
+    val winner: String,
+    val serverEvents: List<String>,
+)
+
+@Serializable
+data class SyncPushResult(val applied: List<Long>, val conflicts: List<SyncConflict>, val lastSeq: Long)
 
 @Serializable
 data class PortionView(
@@ -114,10 +147,8 @@ class BatchWiseService(
         }
         val described = changes.map { it.describe() }
         return if (changes.all { principal.can(it.domain, Access.DIRECT) }) {
-            store.update(AuditEvent(now(), principal.id, principal.name, summary, described)) { s ->
-                changes.fold(s) { acc, c -> c.apply(acc) } to Unit
-            }
-            SubmitResult("applied", changes = described)
+            val e = store.commit(principal.id, principal.name, summary, changes, now())
+            SubmitResult("applied", changes = described, auditId = e.id, seq = e.seq)
         } else {
             val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now())
             store.update { s -> s.copy(data = s.data.copy(proposals = s.data.proposals + p)) to Unit }
@@ -133,12 +164,86 @@ class BatchWiseService(
             status = if (approve) ProposalStatus.APPROVED else ProposalStatus.REJECTED,
             decidedAt = now(), decidedBy = principal.name,
         )
-        val audit = if (approve) AuditEvent(now(), p.actorId, p.actorName, p.summary, p.changes.map { it.describe() }, p.id) else null
-        store.update(audit) { s ->
-            val applied = if (approve) p.changes.fold(s) { acc, c -> c.apply(acc) } else s
-            applied.copy(data = applied.data.copy(proposals = applied.data.proposals.map { if (it.id == p.id) decided else it })) to Unit
+        fun mark(s: Snapshot) = s.copy(data = s.data.copy(proposals = s.data.proposals.map { if (it.id == p.id) decided else it }))
+        if (approve) {
+            // Audited under the agent's name, since it authored the change, with the approver recorded on the proposal.
+            store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id, then = ::mark)
+        } else {
+            store.update { s -> mark(s) to Unit }
         }
         return decided
+    }
+
+    /**
+     * Reverses an applied event by committing its recorded inverse as a new
+     * event, so the undo itself is audited and can be undone. It refuses when
+     * a later event touched the same records, since undoing would silently
+     * clobber that later work, unless [force] is set.
+     */
+    suspend fun undo(principal: Principal, auditId: String, force: Boolean = false): SubmitResult {
+        if (!principal.admin) throw ForbiddenException("only household devices can undo changes")
+        val event = store.auditEvent(auditId) ?: throw NotFoundException("audit event $auditId")
+        if (event.inverse.isEmpty() && event.applied.isNotEmpty()) throw ConflictException("this change was recorded before undo existed and can't be reversed")
+        require(event.applied.isNotEmpty()) { "nothing to undo" }
+        val index = store.auditIndex
+        if (index.any { it.undoOf == auditId }) throw ConflictException("already undone")
+        val undone = index.mapNotNull { it.undoOf }.toSet()
+        val keys = event.keys.toSet()
+        val touching = index.filter { it.seq > event.seq && it.keys.any(keys::contains) }
+        // A later change and its own undo cancel out, so neither blocks.
+        val later = touching.filter { l -> l.id !in undone && touching.none { it.id == l.undoOf } }
+        if (later.isNotEmpty() && !force) {
+            throw ConflictException(
+                "later changes touched the same records: " + later.joinToString("; ") { "${it.summary} (${it.actorName}, ${it.at})" } +
+                    ". Undo those first, or pass force=true.",
+            )
+        }
+        val e = store.commit(principal.id, principal.name, "Undo: ${event.summary}", event.inverse, now(), undoOf = auditId)
+        return SubmitResult("applied", changes = e.changes, auditId = e.id, seq = e.seq)
+    }
+
+    // ---- Sync (see docs/SYNC.md) ----
+
+    suspend fun syncSnapshot(principal: Principal): SyncSnapshot {
+        requireDevice(principal)
+        val (seq, s) = store.versioned()
+        return SyncSnapshot(seq, s.library, s.data.copy(proposals = emptyList(), cartPushes = s.data.cartPushes))
+    }
+
+    fun syncChanges(principal: Principal, after: Long, limit: Int): SyncChanges {
+        requireDevice(principal)
+        val events = store.auditAfter(after, limit.coerceIn(1, 500))
+        return SyncChanges(events.map { SyncEvent(it.seq, it.id, it.at, it.actorName, it.deviceId, it.summary, it.applied) }, store.lastSeq)
+    }
+
+    /**
+     * Applies batches a device made offline. Each batch is checked against
+     * events after the device's [baseSeq] that came from elsewhere and touched
+     * the same records. Then the last writer wins by timestamp: a newer device
+     * batch applies, and an older one is skipped and reported, so the device
+     * can show it and re-pull.
+     */
+    suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
+        requireDevice(principal)
+        val applied = mutableListOf<Long>()
+        val conflicts = mutableListOf<SyncConflict>()
+        push.batches.forEachIndexed { i, batch ->
+            require(batch.changes.isNotEmpty()) { "batch $i is empty" }
+            val keys = batch.changes.flatMap { it.keys(snapshot) }.toSet()
+            val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId && it.keys.any(keys::contains) }
+            val newest = others.maxByOrNull { it.at }
+            if (newest != null && newest.at > batch.at) {
+                conflicts += SyncConflict(i, batch.summary, others.flatMap { it.keys.filter(keys::contains) }.distinct(), "server", others.map { it.id })
+                return@forEachIndexed
+            }
+            if (newest != null) conflicts += SyncConflict(i, batch.summary, others.flatMap { it.keys.filter(keys::contains) }.distinct(), "device", others.map { it.id })
+            applied += store.commit(principal.id, principal.name, batch.summary, batch.changes, batch.at, deviceId = push.deviceId).seq
+        }
+        return SyncPushResult(applied, conflicts, store.lastSeq)
+    }
+
+    private fun requireDevice(p: Principal) {
+        if (!p.admin) throw ForbiddenException("sync needs a household device token")
     }
 
     suspend fun importLibrary(principal: Principal, doc: BatchWiseDocument): SubmitResult {
