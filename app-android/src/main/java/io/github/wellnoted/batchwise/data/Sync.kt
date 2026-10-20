@@ -27,7 +27,7 @@ interface SyncTransport {
 class SyncHttpException(val code: Int, message: String) : IOException(message)
 
 /** HTTP with a bearer token. No extra libraries: the payloads are plain JSON. */
-class HttpTransport(baseUrl: String, private val token: String) : SyncTransport {
+class HttpTransport(baseUrl: String, private val token: String, private val readTimeoutMs: Int = 120_000) : SyncTransport {
     private val base = baseUrl.trim().trimEnd('/').let { if (it.endsWith("/api")) it else "$it/api" }
 
     override fun get(path: String) = request("GET", path, null)
@@ -38,7 +38,7 @@ class HttpTransport(baseUrl: String, private val token: String) : SyncTransport 
         try {
             c.requestMethod = method
             c.connectTimeout = 15_000
-            c.readTimeout = 120_000
+            c.readTimeout = readTimeoutMs
             c.setRequestProperty("Authorization", "Bearer $token")
             c.setRequestProperty("Accept", "application/json")
             if (body != null) {

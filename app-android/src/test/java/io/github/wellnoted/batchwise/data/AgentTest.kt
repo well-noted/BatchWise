@@ -68,7 +68,7 @@ class AgentTest {
                 listOf(Part.Text("Logged lunch: about 440 kcal (P 39 g, C 57 g, F 5 g), and saved the recipe.")),
             ),
         )
-        val session = AgentSession(store, catalog, Matching(store, catalog)) { Result.success(provider) }
+        val session = AgentSession(store, catalog, Matching(store, catalog)) { _, _ -> Result.success(provider) }
         session.send("Log this as my lunch", listOf(Part.Image("aGVsbG8=")), listOf("thumb.jpg"))
 
         // The model saw the photo, then its own tool calls and every result in one user turn.
@@ -102,7 +102,7 @@ class AgentTest {
                 listOf(Part.Text("That food id doesn't exist; I'll search first.")),
             ),
         )
-        val session = AgentSession(store, catalog, Matching(store, catalog)) { Result.success(provider) }
+        val session = AgentSession(store, catalog, Matching(store, catalog)) { _, _ -> Result.success(provider) }
         session.send("Save it", emptyList(), emptyList())
         val result = provider.seen[1].last().parts.single() as Part.ToolResult
         assertTrue(result.isError)

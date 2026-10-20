@@ -48,17 +48,20 @@ class AgentSettings(private val store: Store) {
         get() = store.meta("agent_server_agent") ?: "claude-code"
         set(v) { store.setMeta("agent_server_agent", v) }
 
-    var serverModel: String
-        get() = store.meta("agent_server_model").orEmpty()
-        set(v) { store.setMeta("agent_server_model", v.trim()) }
+    /** This phone's default model for a server agent; empty means the server's default. Each phone keeps its own. */
+    fun serverModel(agent: String): String =
+        store.meta("agent_server_model_$agent") ?: if (agent == "claude-code") store.meta("agent_server_model").orEmpty() else ""
+    fun setServerModel(agent: String, model: String) = store.setMeta("agent_server_model_$agent", model.trim())
 
     fun hasKey(kind: ProviderKind) = !store.meta("agent_key_${kind.name}").isNullOrBlank()
     fun key(kind: ProviderKind): String? = store.meta("agent_key_${kind.name}")?.takeIf { it.isNotBlank() }?.let { runCatching { Secrets.decrypt(it) }.getOrNull() }
+    /** API providers usable now: a key is saved, or none is needed. */
+    fun readyProviders() = ProviderKind.entries.filter { !it.needsKey || hasKey(it) }
+
     fun setKey(kind: ProviderKind, key: String?) = store.setMeta("agent_key_${kind.name}", key?.trim()?.takeIf { it.isNotEmpty() }?.let(Secrets::encrypt) ?: "")
 
     /** A provider for the current settings, or an explanation of what's missing. */
-    fun provider(): Result<ChatProvider> = runCatching {
-        val kind = provider
+    fun provider(kind: ProviderKind = provider): Result<ChatProvider> = runCatching {
         val key = if (kind.needsKey) key(kind) ?: error("Add your ${kind.label} API key in Assistant settings.") else null
         when (kind) {
             ProviderKind.CLAUDE -> ClaudeProvider(key!!)
@@ -100,14 +103,29 @@ object Secrets {
 /** What the chat screen shows. */
 sealed interface ChatItem {
     data class User(val text: String, val images: List<String>) : ChatItem
-    data class Assistant(val text: String) : ChatItem
+    /** [by] labels who answered, e.g. "Claude Code · sonnet"; [agent] is the provider or agent id, for handing the chat to another one. */
+    data class Assistant(val text: String, val by: String? = null, val agent: String? = null) : ChatItem
     /** A tool the assistant used, with an undo when it changed data. */
     data class Action(val summary: String, val undoId: Long?, val isError: Boolean) : ChatItem
     data class Notice(val text: String) : ChatItem
 }
 
-// ---- The server bridge (subscription mode) ----
-// TODO(server): POST /api/assistant/turn is specified in BatchWise-notes/CLOUD_HANDOFF_assistant-bridge.md and not built yet.
+/**
+ * Who answers the next message: an API provider on this phone ([AgentMode.API], [provider] is a
+ * [ProviderKind] name) or an agent on the server ([AgentMode.SERVER], [provider] is "claude-code"
+ * or "codex"). A null [model] means that provider's default.
+ */
+data class Choice(val mode: AgentMode, val provider: String, val model: String?) {
+    val providerLabel: String get() = if (mode == AgentMode.API) runCatching { ProviderKind.valueOf(provider).label }.getOrDefault(provider) else agentLabel(provider)
+    val label: String get() = providerLabel + (model?.let { " · $it" } ?: "")
+    fun sameProvider(o: Choice) = mode == o.mode && provider == o.provider
+
+    companion object {
+        fun agentLabel(id: String) = when (id) { "claude-code" -> "Claude Code"; "codex" -> "Codex"; else -> id }
+    }
+}
+
+// ---- The server bridge (subscription mode): POST /api/assistant/turn, GET /api/assistant ----
 
 @Serializable
 data class BridgeImage(val mimeType: String, val base64: String)
@@ -122,13 +140,31 @@ data class BridgeTurnRequest(
     val images: List<BridgeImage> = emptyList(),
     val today: String,
     val timezone: String,
+    /** The chat so far, only when it continues with a different agent ([sessionId] null). */
+    val history: List<BridgeHistoryMessage> = emptyList(),
 )
+
+@Serializable
+data class BridgeHistoryMessage(val role: String, val text: String, val agent: String? = null)
+
+@Serializable
+data class BridgeModel(val id: String, val name: String, val description: String? = null, val images: Boolean = true)
+
+@Serializable
+data class BridgeAgent(val id: String, val name: String, val defaultModel: String? = null, val models: List<BridgeModel> = emptyList())
+
+@Serializable
+data class BridgeAvailability(val agents: List<BridgeAgent> = emptyList())
 
 @Serializable
 data class BridgeAction(val summary: String, val tool: String? = null, val isError: Boolean = false)
 
 @Serializable
-data class BridgeTurnResponse(val sessionId: String, val text: String, val actions: List<BridgeAction> = emptyList())
+data class BridgeTurnResponse(
+    val sessionId: String, val text: String, val actions: List<BridgeAction> = emptyList(),
+    /** Who answered, for the label. Older servers leave these out. */
+    val agent: String? = null, val model: String? = null,
+)
 
 /**
  * One conversation with the assistant, kept for the life of the app process.
@@ -140,7 +176,7 @@ class AgentSession(
     catalog: io.github.wellnoted.batchwise.data.AppCatalog,
     matching: io.github.wellnoted.batchwise.data.Matching,
     /** Which provider to use; tests pass a scripted one. */
-    private val providerFor: (AgentSettings) -> Result<ChatProvider> = { it.provider() },
+    private val providerFor: (AgentSettings, ProviderKind) -> Result<ChatProvider> = { s, k -> s.provider(k) },
 ) {
     val settings = AgentSettings(store)
     private val tools = AgentTools(store, catalog, matching)
@@ -149,6 +185,14 @@ class AgentSession(
 
     private val _items = MutableStateFlow<List<ChatItem>>(emptyList())
     val items: StateFlow<List<ChatItem>> = _items.asStateFlow()
+
+    private val _choice = MutableStateFlow(defaultChoice())
+    /** Who answers next. Starts at this phone's defaults; the chat header changes it. */
+    val choice: StateFlow<Choice> = _choice.asStateFlow()
+
+    private val _serverAgents = MutableStateFlow<List<BridgeAgent>?>(null)
+    /** What the server's bridge offers, once [refreshServerAgents] has asked. Empty when it has none. */
+    val serverAgents: StateFlow<List<BridgeAgent>?> = _serverAgents.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -161,15 +205,77 @@ class AgentSession(
         history.clear()
         bridgeSession = null
         _items.value = emptyList()
+        _choice.value = defaultChoice()
+    }
+
+    /** The settings' mode, provider or agent, and that one's default model. */
+    fun defaultChoice(): Choice = if (settings.mode == AgentMode.SERVER) {
+        val a = settings.serverAgent
+        Choice(AgentMode.SERVER, a, settings.serverModel(a).ifBlank { null })
+    } else {
+        val k = settings.provider
+        Choice(AgentMode.API, k.name, settings.model(k).ifBlank { null })
+    }
+
+    /** This phone's default model for a provider or agent, for the picker. */
+    fun defaultModelFor(mode: AgentMode, provider: String): String? =
+        if (mode == AgentMode.SERVER) settings.serverModel(provider).ifBlank { null }
+        else settings.model(ProviderKind.valueOf(provider)).ifBlank { null }
+
+    /**
+     * Switches who answers, mid-chat. Another model of the same provider continues the same
+     * conversation. Another provider or agent starts its own, and gets the chat so far as context.
+     */
+    fun choose(next: Choice) {
+        if (_busy.value) return
+        val prev = _choice.value
+        _choice.value = next
+        if (next.sameProvider(prev)) return
+        bridgeSession = null
+        // Tool calls from one provider mean nothing to another: carry the conversation over as plain text.
+        history.clear()
+        transcript().forEach { (role, text, _) -> history += Turn(if (role == "user") Role.USER else Role.ASSISTANT, listOf(Part.Text(text))) }
+        if (_items.value.isNotEmpty()) emit(ChatItem.Notice("Switched to ${next.label}. It has the chat so far, without photos."))
+    }
+
+    /** Asks the server which agents and models its bridge offers. Blocking. */
+    fun refreshServerAgents(): Result<List<BridgeAgent>> = runCatching {
+        val (url, token) = server()
+        val list = try {
+            AppJson.decodeFromString(BridgeAvailability.serializer(), HttpTransport(url, token).get("/assistant")).agents
+        } catch (e: io.github.wellnoted.batchwise.data.SyncHttpException) {
+            if (e.code == 404) emptyList() else throw e
+        }
+        list.also { _serverAgents.value = it }
+    }
+
+    /** API models for a provider, for the picker. Blocking. */
+    fun apiModels(kind: ProviderKind): Result<List<ModelInfo>> = providerFor(settings, kind).mapCatching { it.models() }
+
+    /** The visible chat as (role, text, agent), oldest first. */
+    private fun transcript(): List<Triple<String, String, String?>> = _items.value.mapNotNull {
+        when (it) {
+            is ChatItem.User -> Triple("user", it.text, null)
+            is ChatItem.Assistant -> Triple("assistant", it.text, it.agent)
+            else -> null
+        }
+    }
+
+    private fun server(): Pair<String, String> {
+        val url = store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Profile → Server sync).")
+        val token = store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Profile → Server sync).")
+        return url to token
     }
 
     /** Sends a message (and photos) and runs until the assistant has answered. Blocking: call off the main thread. */
     fun send(text: String, images: List<Part.Image>, thumbnails: List<String>) {
         if (_busy.value) return
         _busy.value = true
+        val prior = transcript()
         emit(ChatItem.User(text, thumbnails))
         try {
-            if (settings.mode == AgentMode.SERVER) sendViaServer(text, images) else sendViaApi(text, images)
+            val c = _choice.value
+            if (c.mode == AgentMode.SERVER) sendViaServer(c, text, images, prior) else sendViaApi(c, text, images)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -181,14 +287,15 @@ class AgentSession(
         }
     }
 
-    private fun sendViaApi(text: String, images: List<Part.Image>) {
-        val provider = providerFor(settings).getOrElse { emit(ChatItem.Notice(it.message ?: "Set up the assistant first.")); return }
-        val model = settings.model(provider.kind).ifBlank { emit(ChatItem.Notice("Pick a ${provider.kind.label} model in Assistant settings.")); return }
+    private fun sendViaApi(c: Choice, text: String, images: List<Part.Image>) {
+        val kind = ProviderKind.valueOf(c.provider)
+        val provider = providerFor(settings, kind).getOrElse { emit(ChatItem.Notice(it.message ?: "Set up the assistant first.")); return }
+        val model = c.model ?: run { emit(ChatItem.Notice("Pick a ${kind.label} model in Assistant settings or the chat header.")); return }
         history += Turn(Role.USER, images + listOfNotNull(text.takeIf { it.isNotBlank() }?.let { Part.Text(it) }))
         repeat(MAX_STEPS) {
             val reply = provider.send(model, systemPrompt(), history, tools.specs)
             history += reply.turn
-            reply.turn.parts.filterIsInstance<Part.Text>().map { it.text.trim() }.filter { it.isNotEmpty() }.forEach { emit(ChatItem.Assistant(it)) }
+            reply.turn.parts.filterIsInstance<Part.Text>().map { it.text.trim() }.filter { it.isNotEmpty() }.forEach { emit(ChatItem.Assistant(it, "${kind.label} · $model", kind.name)) }
             when (reply.stop) {
                 Stop.TOOL_USE -> {
                     val calls = reply.turn.parts.filterIsInstance<Part.ToolCall>()
@@ -209,21 +316,24 @@ class AgentSession(
         emit(ChatItem.Notice("Stopped after $MAX_STEPS steps. Ask it to carry on if it wasn't finished."))
     }
 
-    private fun sendViaServer(text: String, images: List<Part.Image>) {
-        val url = store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Profile → Server sync).")
-        val token = store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Profile → Server sync).")
+    private fun sendViaServer(c: Choice, text: String, images: List<Part.Image>, prior: List<Triple<String, String, String?>>) {
+        val (url, token) = server()
         val req = BridgeTurnRequest(
-            bridgeSession, settings.serverAgent, settings.serverModel.ifBlank { null }, text,
+            bridgeSession, c.provider, c.model, text,
             images.map { BridgeImage(it.mimeType, it.base64) }, java.time.LocalDate.now().toString(), java.time.ZoneId.systemDefault().id,
+            // A new session for a chat that already has messages: another agent, or the app was restarted.
+            history = if (bridgeSession == null) prior.map { (role, t, agent) -> BridgeHistoryMessage(role, t, agent) } else emptyList(),
         )
         val res = try {
-            AppJson.decodeFromString(BridgeTurnResponse.serializer(), HttpTransport(url, token).post("/assistant/turn", AppJson.encodeToString(BridgeTurnRequest.serializer(), req)))
+            AppJson.decodeFromString(BridgeTurnResponse.serializer(), HttpTransport(url, token, readTimeoutMs = 300_000).post("/assistant/turn", AppJson.encodeToString(BridgeTurnRequest.serializer(), req)))
         } catch (e: io.github.wellnoted.batchwise.data.SyncHttpException) {
             throw IllegalStateException(if (e.code == 404) "Your server doesn't have the assistant bridge yet. Use an API key for now." else e.message)
         }
         bridgeSession = res.sessionId
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
-        if (res.text.isNotBlank()) emit(ChatItem.Assistant(res.text))
+        val agent = res.agent ?: c.provider
+        val label = Choice.agentLabel(agent) + ((res.model ?: c.model)?.let { " · $it" } ?: "")
+        if (res.text.isNotBlank()) emit(ChatItem.Assistant(res.text, label, agent))
         // The agent changed data on the server; bring it here.
         runCatching { SyncClient.configured(store)?.sync() }
     }

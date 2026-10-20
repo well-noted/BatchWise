@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,10 +30,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -115,14 +119,24 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) cameraUri?.let { add(it) } }
 
-    val setup by rememberQuery { agent.settings.let { s -> s.mode to (s.mode == AgentMode.SERVER || !s.provider.needsKey || s.hasKey(s.provider)) } }
-    val title = setup?.let { (mode, _) -> if (mode == AgentMode.SERVER) "Assistant · ${agent.settings.serverAgent}" else "Assistant · ${agent.settings.provider.label}" } ?: "Assistant"
+    val setup by rememberQuery { agent.settings.let { s -> s.mode to (s.mode == AgentMode.SERVER || s.readyProviders().isNotEmpty()) } }
+    val choice by agent.choice.collectAsState()
+    var picking by remember { mutableStateOf(false) }
 
-    ScreenScaffold(title, onBack, actions = {
+    ScreenScaffold("Assistant", onBack, actions = {
         TextButton(enabled = !busy && items.isNotEmpty(), onClick = { agent.clear() }) { Text("New chat") }
         IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Assistant settings") }
     }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().clickable(enabled = !busy) { picking = true }) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Answering", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(choice.providerLabel + " · " + (choice.model ?: "default model"), style = MaterialTheme.typography.titleSmall)
+                    }
+                    Icon(Icons.Outlined.ArrowDropDown, "Switch provider or model")
+                }
+            }
             if (setup?.second == false) {
                 Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -168,6 +182,93 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
             }
         }
     }
+    if (picking) ChoiceDialog(choice, onDismiss = { picking = false }) { agent.choose(it); picking = false }
+}
+
+/**
+ * Switch who answers at any point: another model keeps the conversation, another provider or
+ * agent picks it up from the chat so far.
+ */
+@Composable
+private fun ChoiceDialog(current: io.github.wellnoted.batchwise.agent.Choice, onDismiss: () -> Unit, onPick: (io.github.wellnoted.batchwise.agent.Choice) -> Unit) {
+    val agent = appContainer().agent
+    val scope = rememberCoroutineScope()
+    val serverAgents by agent.serverAgents.collectAsState()
+    var ready by remember { mutableStateOf<List<ProviderKind>>(emptyList()) }
+    var serverProblem by remember { mutableStateOf<String?>(null) }
+    var mode by remember { mutableStateOf(current.mode) }
+    var provider by remember { mutableStateOf(current.provider) }
+    var apiModels by remember { mutableStateOf<Map<String, Result<List<ModelInfo>>>>(emptyMap()) }
+    var other by remember { mutableStateOf("") }
+    var defaultModel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            ready = agent.settings.readyProviders()
+            agent.refreshServerAgents().onFailure { serverProblem = it.message }
+        }
+    }
+    LaunchedEffect(mode, provider) {
+        other = ""
+        defaultModel = withContext(Dispatchers.IO) { runCatching { agent.defaultModelFor(mode, provider) }.getOrNull() }
+        if (mode == AgentMode.API && provider !in apiModels) {
+            val kind = ProviderKind.valueOf(provider)
+            val r = withContext(Dispatchers.IO) { agent.apiModels(kind) }
+            apiModels = apiModels + (provider to r)
+        }
+    }
+    fun pick(model: String?) = onPick(io.github.wellnoted.batchwise.agent.Choice(mode, provider, model))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Who answers") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val options = serverAgents.orEmpty().map { Triple(AgentMode.SERVER, it.id, it.name + " (computer)") } +
+                    ready.map { Triple(AgentMode.API, it.name, it.label + " (API)") }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    options.forEach { (m, id, label) -> FilterChip(mode == m && provider == id, { mode = m; provider = id }, label = { Text(label) }) }
+                }
+                if (serverAgents == null && serverProblem == null) Text("Checking your computer…", style = MaterialTheme.typography.bodySmall)
+                if (serverAgents?.isEmpty() == true || serverProblem != null) Text(
+                    "Claude Code and Codex aren't available" + (serverProblem?.let { ": $it" } ?: " on your server."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                val models: List<Pair<String, String>> = if (mode == AgentMode.SERVER) {
+                    serverAgents.orEmpty().firstOrNull { it.id == provider }?.models.orEmpty().map { it.id to (it.name + (it.description?.let { d -> " · $d" } ?: "")) }
+                } else apiModels[provider]?.getOrNull().orEmpty().map { it.id to (if (it.name != it.id) "${it.name} (${it.id})" else it.id) }
+                val serverDefault = serverAgents.orEmpty().firstOrNull { it.id == provider }?.defaultModel
+                ModelRow(
+                    "Your default" + ((defaultModel ?: serverDefault)?.let { " ($it)" } ?: ""),
+                    selected = current.sameProvider(io.github.wellnoted.batchwise.agent.Choice(mode, provider, null)) && current.model == defaultModel,
+                ) { pick(defaultModel) }
+                models.take(60).forEach { (id, label) ->
+                    ModelRow(label, current.mode == mode && current.provider == provider && current.model == id) { pick(id) }
+                }
+                if (mode == AgentMode.API && apiModels[provider] == null) Text("Loading models…", style = MaterialTheme.typography.bodySmall)
+                apiModels[provider]?.exceptionOrNull()?.let { Text(it.message ?: "Couldn't list models", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(other, { other = it }, Modifier.weight(1f), label = { Text("Another model") }, singleLine = true)
+                    TextButton(enabled = other.isNotBlank(), onClick = { pick(other.trim()) }) { Text("Use") }
+                }
+                Text(
+                    if (current.mode == mode && current.provider == provider) "Same conversation, new model."
+                    else "Starts with ${options.firstOrNull { it.first == mode && it.second == provider }?.third ?: provider} and passes along the chat so far (not photos).",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun ModelRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        if (selected) Icon(Icons.Outlined.Check, "Current", tint = MaterialTheme.colorScheme.primary)
+    }
 }
 
 @Composable
@@ -184,8 +285,11 @@ private fun ChatRow(item: ChatItem) {
                 }
             }
         }
-        is ChatItem.Assistant -> Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 340.dp)) {
-            Text(item.text, Modifier.padding(12.dp))
+        is ChatItem.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            item.by?.let { Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 340.dp)) {
+                Text(item.text, Modifier.padding(12.dp))
+            }
         }
         is ChatItem.Action -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -220,6 +324,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
     var ollama by remember { mutableStateOf("") }
     var serverAgent by remember { mutableStateOf("claude-code") }
     var serverModel by remember { mutableStateOf("") }
+    val serverAgents by c.agent.serverAgents.collectAsState()
+    var serverMenu by remember { mutableStateOf(false) }
     var hasKey by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<ModelInfo>>(emptyList()) }
     var modelMenu by remember { mutableStateOf(false) }
@@ -228,15 +334,17 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             mode = s.mode; kind = s.provider; model = s.model(s.provider); ollama = s.ollamaUrl
-            serverAgent = s.serverAgent; serverModel = s.serverModel; hasKey = s.hasKey(s.provider)
+            serverAgent = s.serverAgent; serverModel = s.serverModel(s.serverAgent); hasKey = s.hasKey(s.provider)
         }
     }
     val m = mode ?: return Loading()
     val k = kind ?: return Loading()
 
     fun save() = scope.launch(Dispatchers.IO) {
-        s.mode = m; s.provider = k; s.setModel(k, model); s.ollamaUrl = ollama; s.serverAgent = serverAgent; s.serverModel = serverModel
+        s.mode = m; s.provider = k; s.setModel(k, model); s.ollamaUrl = ollama; s.serverAgent = serverAgent; s.setServerModel(serverAgent, serverModel)
         if (key.isNotBlank()) { s.setKey(k, key); hasKey = true }
+        // A new or empty chat picks up the new defaults; an ongoing one keeps what's in its header.
+        if (c.agent.items.value.isEmpty()) c.agent.clear()
         withContext(Dispatchers.Main) { key = ""; context.toast("Saved") }
     }
 
@@ -289,11 +397,34 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
             } else {
                 Text("Uses the Claude or ChatGPT subscription you're already signed in to on your computer. Your BatchWise server runs Claude Code or Codex there with the BatchWise tools, and this phone syncs the results. Needs the server connected (Profile → Server sync) and the bridge enabled on it.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LaunchedEffect(Unit) { withContext(Dispatchers.IO) { c.agent.refreshServerAgents() } }
+                Text("Default agent", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("claude-code" to "Claude Code", "codex" to "Codex").forEach { (id, label) -> FilterChip(serverAgent == id, { serverAgent = id }, label = { Text(label) }) }
+                    val agents = serverAgents?.takeIf { it.isNotEmpty() }?.map { it.id to it.name } ?: listOf("claude-code" to "Claude Code", "codex" to "Codex")
+                    agents.forEach { (id, label) ->
+                        FilterChip(serverAgent == id, {
+                            // Save the model typed for the agent being left, then show the next one's.
+                            val leaving = serverAgent; val typed = serverModel
+                            serverAgent = id
+                            scope.launch(Dispatchers.IO) { s.setServerModel(leaving, typed); val next = s.serverModel(id); withContext(Dispatchers.Main) { serverModel = next } }
+                        }, label = { Text(label) })
+                    }
                 }
-                OutlinedTextField(serverModel, { serverModel = it }, label = { Text("Model (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    supportingText = { Text(if (serverAgent == "claude-code") "e.g. opus, sonnet or haiku. Empty uses the CLI's default." else "Empty uses Codex's default.") })
+                val info = serverAgents?.firstOrNull { it.id == serverAgent }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(serverModel, { serverModel = it }, label = { Text("Default model on this phone") }, singleLine = true, modifier = Modifier.weight(1f),
+                        supportingText = { Text("Empty uses the server's default" + (info?.defaultModel?.let { " ($it)" } ?: "") + ". Each phone keeps its own.") })
+                    Box {
+                        OutlinedButton(enabled = !info?.models.isNullOrEmpty(), onClick = { serverMenu = true }) { Text("Pick") }
+                        DropdownMenu(serverMenu, { serverMenu = false }) {
+                            info?.models.orEmpty().forEach { mi ->
+                                DropdownMenuItem(text = { Text(mi.name + (mi.description?.let { " · $it" } ?: "")) }, onClick = { serverModel = mi.id; serverMenu = false })
+                            }
+                        }
+                    }
+                }
+                if (serverAgents?.isEmpty() == true) Text("Your server doesn't offer Claude Code or Codex yet. Set BATCHWISE_ASSISTANT_CLAUDE or BATCHWISE_ASSISTANT_CODEX on it.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             Button(onClick = { save() }, modifier = Modifier.fillMaxWidth()) { Text("Save") }
