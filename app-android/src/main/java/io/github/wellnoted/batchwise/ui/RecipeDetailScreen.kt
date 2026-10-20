@@ -1,6 +1,10 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -9,28 +13,35 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,11 +50,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.AppContainer
 import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.AttendeePortion
 import io.github.wellnoted.batchwise.core.household.EntryPortions
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
@@ -59,11 +74,14 @@ import io.github.wellnoted.batchwise.core.scaling.PersonPortions
 import io.github.wellnoted.batchwise.core.scaling.ScalingMode
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.Planning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -74,42 +92,81 @@ data class DetailArgs(
     val occasionId: String? = null,
     /** Opened from a plan entry: portions match that entry's people and servings. */
     val entryId: String? = null,
-    /** Opened to pick a recipe for a slot: shows the Add dialog straight away. */
+    /** Opened to pick a recipe for a slot: shows the Add sheet straight away. */
     val pick: PickTarget? = null,
 )
+
+/** One person's share of this recipe across the week. */
+private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?)
 
 private class DetailModel(
     val recipe: Recipe,
     val household: Household,
     val imagePath: String?,
+    val favorite: Boolean,
+    val avatars: Map<String, String>,
     val resolved: ResolvedRecipe,
     val entry: PlanEntry?,
     val portions: EntryPortions?,
     val problems: List<PlanProblem>,
     val allergens: Set<FoodTrait>,
     val allergensUnconfirmed: Boolean,
+    val monday: LocalDate,
+    /** Members who eat this recipe this week, or everyone with one portion each when it isn't planned. */
+    val week: List<PersonWeek>,
+    val planned: Boolean,
+    val units: WeightUnits,
+    /** "Ande (Milk allergy): Greek yogurt" for each person whose restrictions this recipe breaks. */
+    val conflicts: List<String>,
 ) {
     val portionable get() = resolved.perServing.kcal > 0
     val unmatched get() = resolved.warnings.count { it.issue == ResolveIssue.UNMATCHED_FOOD }
     val unconvertible get() = resolved.warnings.count { it.issue == ResolveIssue.UNCONVERTIBLE_UNIT }
+    fun avatar(id: String) = avatars[id] ?: PlanView.defaultAvatar(household, id)
 }
+
+private const val META_UNITS = "weight_units"
 
 private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String): DetailModel? {
     val recipe = store.recipe(args.recipeId) ?: return null
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
+    val calc = PlanCalculator(household, store::recipe, catalog)
     val problems = mutableListOf<PlanProblem>()
-    val portions = if (resolved.perServing.kcal > 0) {
+    val portionable = resolved.perServing.kcal > 0
+    val portions = if (portionable) {
         val attendees = entry?.attendees ?: household.members().map { Attendee(it.id) }
-        val preview = PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees)
-        // The solver refuses recipes with no energy; PlanCalculator turns that into a problem, but guard anyway.
-        runCatching { PlanCalculator(household, store::recipe, catalog).portions(preview, problems) }.getOrNull()
+        runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
     } else null
+
+    val monday = Dates.monday(Dates.parse(date))
+    val planned = store.planEntries(monday.toString(), monday.plusDays(6).toString())
+        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id }
+    val week = if (planned.isNotEmpty()) {
+        household.members().mapNotNull { p ->
+            val mine = planned.filter { e -> e.attendees.any { it.personId == p.id } }.sortedBy { it.date }
+            if (mine.isEmpty()) return@mapNotNull null
+            val servings = mine.sumOf { e -> e.attendees.first { it.personId == p.id }.servings }
+            val portion = if (portionable) runCatching { calc.portions(mine.first().copy(attendees = listOf(Attendee(p.id))))?.portions?.firstOrNull() }.getOrNull() else null
+            PersonWeek(p.id, mine.map { it.date }.distinct(), servings.roundToInt().coerceAtLeast(1), portion)
+        }
+    } else {
+        portions?.portions.orEmpty().map { PersonWeek(it.attendee.personId, emptyList(), 1, it) }
+    }
     val foods = resolved.lines.mapNotNull { it.food }
     return DetailModel(
-        recipe, household, store.imagePath(recipe.id), resolved, entry, portions, problems,
+        recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
+        monday, week, planned.isNotEmpty(),
+        if (store.meta(META_UNITS) == WeightUnits.OUNCES.name) WeightUnits.OUNCES else WeightUnits.GRAMS,
+        household.members().flatMap { p ->
+            p.restrictions.mapNotNull { r ->
+                val hits = resolved.lines.filter { l -> l.food?.let { !r.rule.allows(it) } == true }.map { it.ingredient.name }.distinct()
+                if (hits.isEmpty()) null
+                else "${p.name} (${r.rule.name}${if (r.severity == io.github.wellnoted.batchwise.core.food.Severity.ALLERGY) " allergy" else ""}): ${hits.joinToString()}"
+            }
+        },
     )
 }
 
@@ -129,12 +186,11 @@ fun RecipeDetailScreen(
     var precise by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(0) }
     var adding by rememberSaveable { mutableStateOf(args.pick != null) }
-    val containers = remember { mutableStateMapOf<String, Int>() }
+    val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
+    val struck = remember(args.recipeId) { mutableStateListOf<Int>() }
 
     val model by rememberQuery(args, date, occasion) { loadDetail(args, date, occasion) }
     val m = model
-
-    fun undoable(message: String, id: Long?) = UndoBus.offer(message, id)
 
     ScreenScaffold(m?.recipe?.title ?: "Recipe", onBack) { pad ->
         if (m == null) return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -143,8 +199,31 @@ fun RecipeDetailScreen(
             m.imagePath?.let {
                 AsyncImage(File(it), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f))
             }
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(m.recipe.title, style = MaterialTheme.typography.headlineSmall)
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(m.recipe.title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+
+                // Action row: favorite, calories, plan.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    ActionTile(if (m.favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite") {
+                        scope.launch(Dispatchers.IO) { c.store.setFavorite(m.recipe.id, !m.favorite) }
+                    }
+                    val kcal = m.portions?.portions?.firstOrNull()?.let { it.solution.rounded(servings = it.attendee.servings).nutrients.kcal.roundToInt() }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(kcal?.toString() ?: "—", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text("Calories", style = MaterialTheme.typography.labelMedium)
+                    }
+                    ActionTile(Icons.Outlined.CalendarMonth, if (m.entry != null) "Edit plan" else "Add to plan") { adding = true }
+                    if (m.entry != null) {
+                        ActionTile(Icons.Outlined.SwapHoriz, "Swap") { onSwap(PickTarget(m.entry.date, m.entry.occasionId, m.entry.id)) }
+                        ActionTile(Icons.Outlined.Delete, "Remove") {
+                            scope.launch {
+                                val id = withContext(Dispatchers.IO) { Planning.remove(c.store, m.entry, m.recipe.title) }
+                                UndoBus.offer("Removed from ${Dates.day(Dates.parse(m.entry.date))}", id)
+                                onBack()
+                            }
+                        }
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     m.recipe.prepMinutes?.let { Chip("$it min") }
                     if (m.recipe.storage.freezable) Chip("freezable")
@@ -156,41 +235,25 @@ fun RecipeDetailScreen(
                         )
                     }
                 }
-                if (m.allergens.isNotEmpty() && m.allergensUnconfirmed) {
-                    Text(
-                        "Allergen flags are inferred from USDA food names and haven't been checked by a person.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                m.recipe.intro?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-
-                // Plan actions.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { adding = true }) { Text(if (m.entry != null) "Edit entry" else "Add to week") }
-                    if (m.entry != null) {
-                        OutlinedButton(onClick = { onSwap(PickTarget(m.entry.date, m.entry.occasionId, m.entry.id)) }) { Text("Swap") }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val id = withContext(Dispatchers.IO) { Planning.remove(c.store, m.entry, m.recipe.title) }
-                                undoable("Removed from ${Dates.day(Dates.parse(m.entry.date))}", id)
-                            }
-                        }) { Text("Remove") }
-                    }
-                }
-
-                HorizontalDivider()
-                Text("Portions", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (m.entry != null) "As planned for ${Dates.day(Dates.parse(date))}." else "Preview for ${Dates.day(Dates.parse(date))}.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (m.entry == null) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        m.household.occasionsOn(date).forEach { (id, label) ->
-                            FilterChip(occasion == id, { occasion = id }, label = { Text(label) })
+                if (m.conflicts.isNotEmpty()) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Check before serving", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                            m.conflicts.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer) }
+                            if (m.allergensUnconfirmed) Text("Based on inferred USDA traits; ingredient labels win.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer)
                         }
                     }
                 }
+                if (m.allergens.isNotEmpty() && m.allergensUnconfirmed) {
+                    Text("Allergen flags are inferred from USDA food names and haven't been checked by a person.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                m.recipe.intro?.let {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                        Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+
                 if (!m.portionable) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -199,47 +262,136 @@ fun RecipeDetailScreen(
                             TextButton(onClick = onReview) { Text("Open the review queue") }
                         }
                     }
+                }
+
+                // Days in week.
+                Text("Days in week", style = MaterialTheme.typography.titleLarge)
+                members.forEach { p ->
+                    val w = m.week.firstOrNull { it.personId == p.id }
+                    DaysRow(m.avatar(p.id), m.monday, w?.days.orEmpty())
+                    val kcal = w?.portion?.let { it.solution.rounded().nutrients.kcal.roundToInt() }
+                    Text(
+                        when {
+                            !m.planned -> "Not planned this week"
+                            w == null -> "${p.name} isn't eating this one"
+                            else -> "${p.name} eats ${kcal?.let { "$it cal" } ?: "a portion"} per portion, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
+                        },
+                        Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Ingredients for everyone's portions.
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ingredients", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    SingleChoiceSegmentedButtonRow {
+                        WeightUnits.entries.forEachIndexed { i, u ->
+                            SegmentedButton(m.units == u, { scope.launch(Dispatchers.IO) { c.store.setMeta(META_UNITS, u.name) } }, SegmentedButtonDefaults.itemShape(i, 2)) {
+                                Text(if (u == WeightUnits.GRAMS) "Grams" else "Ounces")
+                            }
+                        }
+                    }
+                }
+                val withPortions = m.week.filter { it.portion != null }
+                if (withPortions.isNotEmpty()) {
+                    val plan = BatchPlan.of(withPortions.map { PersonPortions(it.personId, it.portion!!.solution, it.containers) }, precise)
+                    val days = m.week.maxOfOrNull { it.days.size }?.coerceAtLeast(1) ?: 1
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
+                        AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
+                        Text("  ${withPortions.size} ${if (withPortions.size == 1) "person" else "people"} · $days day${if (days == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    plan.lines.forEachIndexed { i, l ->
+                        val food = m.resolved.lines[i].food
+                        TickRow(i in ticked, { if (i in ticked) ticked.remove(i) else ticked.add(i) }) {
+                            Column {
+                                Text((l.total?.let { Measures.format(it, food, m.units) + " " } ?: "") + l.name, style = MaterialTheme.typography.bodyLarge,
+                                    textDecoration = if (i in ticked) TextDecoration.LineThrough else null)
+                                l.prep?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                        }
+                    }
+                    Text(
+                        plan.portions.joinToString("  ·  ") { pp ->
+                            val g = pp.solution.rounded(precise).lines.sumOf { it.grams ?: 0.0 }
+                            "${m.household.person(pp.personId)?.name ?: pp.personId}: ${pp.containers} × ${Measures.weight(g, m.units)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
-                    if (m.unmatched > 0 || m.unconvertible > 0) {
-                        Text(
-                            listOfNotNull(
-                                if (m.unmatched > 0) "${m.unmatched} unmatched" else null,
-                                if (m.unconvertible > 0) "${m.unconvertible} with a unit the food can't convert" else null,
-                            ).joinToString(" and ") + " ingredient line(s) don't count toward nutrition.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary,
-                        )
-                        TextButton(onClick = onReview) { Text("Review matches") }
+                    Text("As written (${AmountFormat.decimal(m.recipe.servings)} servings${if (m.recipe.servingsInferred) ", estimated" else ""})",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    m.recipe.ingredients.forEachIndexed { i, ing ->
+                        val q = if (ing.quantity != null && ing.unit != null) Measures.format(Quantity(ing.quantity!!, ing.unit!!), m.resolved.lines[i].food, m.units) + " " else ""
+                        TickRow(i in ticked, { if (i in ticked) ticked.remove(i) else ticked.add(i) }) {
+                            Text("$q${ing.name}${ing.prep?.let { ", $it" } ?: ""}" + if (ing.foodId == null) "  (unmatched)" else "",
+                                style = MaterialTheme.typography.bodyLarge, textDecoration = if (i in ticked) TextDecoration.LineThrough else null)
+                        }
+                    }
+                }
+                if (m.portionable && (m.unmatched > 0 || m.unconvertible > 0)) {
+                    Text(
+                        listOfNotNull(
+                            if (m.unmatched > 0) "${m.unmatched} unmatched" else null,
+                            if (m.unconvertible > 0) "${m.unconvertible} with a unit the food can't convert" else null,
+                        ).joinToString(" and ") + " ingredient line(s) don't count toward nutrition or scale.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    TextButton(onClick = onReview) { Text("Review matches") }
+                }
+
+                // How to portion: each person's own portion against their target.
+                if (m.portionable) {
+                    HorizontalDivider()
+                    Text("How to portion", style = MaterialTheme.typography.titleLarge)
+                    if (m.entry == null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Precise (raw grams, no rounding)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text("Precise (raw amounts, no rounding)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         Switch(precise, { precise = it })
                     }
                     val portions = m.portions?.portions.orEmpty()
-                    val names = portions.map { p -> m.household.person(p.attendee.personId)?.name ?: p.attendee.personId }
-                    val tabs = names + "All servings"
-                    val selected = tab.coerceIn(0, tabs.lastIndex)
-                    PrimaryTabRow(selectedTabIndex = selected) {
-                        tabs.forEachIndexed { i, t -> Tab(selected == i, { tab = i }, text = { Text(t) }) }
+                    if (portions.isNotEmpty()) {
+                        val selected = tab.coerceIn(0, portions.lastIndex)
+                        PrimaryTabRow(selectedTabIndex = selected) {
+                            portions.forEachIndexed { i, p ->
+                                Tab(selected == i, { tab = i }, text = { Text(m.household.person(p.attendee.personId)?.name ?: p.attendee.personId) })
+                            }
+                        }
+                        PortionView(portions[selected], precise, m)
                     }
                     m.problems.forEach { Text(describe(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    if (selected < portions.size) {
-                        PortionView(portions[selected], precise)
-                    } else if (portions.isNotEmpty()) {
-                        val plan = BatchPlan.of(portions.map { p -> PersonPortions(p.attendee.personId, p.solution, containers[p.attendee.personId] ?: defaultContainers(p.attendee.servings)) }, precise)
-                        AllServings(plan, m.household, precise) { id, n -> containers[id] = n }
+                }
+
+                if (m.recipe.steps.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("Steps", style = MaterialTheme.typography.titleLarge)
+                    Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    m.recipe.steps.forEachIndexed { i, s ->
+                        val done = i in struck
+                        Row(
+                            Modifier.fillMaxWidth().clickable { if (done) struck.remove(i) else struck.add(i) }.padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(Modifier.size(26.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
+                                Text("${i + 1}", style = MaterialTheme.typography.labelMedium)
+                            }
+                            Text(s.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                                textDecoration = if (done) TextDecoration.LineThrough else null,
+                                color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                        }
+                        HorizontalDivider()
                     }
                 }
 
-                HorizontalDivider()
-                Text("Ingredients as written (${AmountFormat.decimal(m.recipe.servings)} servings${if (m.recipe.servingsInferred) ", estimated" else ""})", style = MaterialTheme.typography.titleMedium)
-                m.recipe.ingredients.forEach { ing ->
-                    val q = if (ing.quantity != null && ing.unit != null) AmountFormat.format(io.github.wellnoted.batchwise.core.units.Quantity(ing.quantity!!, ing.unit!!)) + " " else ""
-                    Text("• $q${ing.name}${ing.prep?.let { ", $it" } ?: ""}" + if (ing.foodId == null) "  (unmatched)" else "", style = MaterialTheme.typography.bodyMedium)
-                }
-                if (m.recipe.steps.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text("Steps", style = MaterialTheme.typography.titleMedium)
-                    m.recipe.steps.forEachIndexed { i, s -> Text("${i + 1}. ${s.text}", style = MaterialTheme.typography.bodyMedium) }
+                // Nutrients for each person's portion.
+                val portions = m.portions?.portions.orEmpty()
+                if (portions.isNotEmpty()) {
+                    Text("Nutrients", style = MaterialTheme.typography.titleLarge)
+                    portions.forEach { p -> NutrientGrid(m.household.person(p.attendee.personId)?.name ?: p.attendee.personId, p, precise) }
                 }
             }
         }
@@ -260,14 +412,51 @@ fun RecipeDetailScreen(
                     val entry = entries.first()
                     val label = m.household.occasionsOn(entry.date).firstOrNull { it.first == entry.occasionId }?.second ?: entry.occasionId
                     if (args.pick != null) onPlanned()
-                    undoable(if (entries.size == 1) "Planned for ${Dates.day(Dates.parse(entry.date))} · $label" else "Planned $label on ${entries.size} days", id)
+                    UndoBus.offer(if (entries.size == 1) "Planned for ${Dates.day(Dates.parse(entry.date))} · $label" else "Planned $label on ${entries.size} days", id)
                 }
             }
         }
     }
 }
 
-private fun defaultContainers(servings: Double) = servings.roundToInt().coerceAtLeast(1)
+@Composable
+private fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Column(Modifier.clickable(onClick = onClick).padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/** An avatar and the week's seven days, filled where this person eats the recipe. */
+@Composable
+private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>) {
+    val primary = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Avatar(avatar, 40)
+        Box(Modifier.size(4.dp))
+        (0L..6L).forEach { d ->
+            val day = monday.plusDays(d)
+            val on = day.toString() in days
+            Box(
+                Modifier.size(34.dp).then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TickRow(ticked: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(
+            if (ticked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (ticked) "Got it" else "Not yet",
+            tint = if (ticked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        )
+        Box(Modifier.weight(1f)) { content() }
+    }
+}
 
 private fun describe(p: PlanProblem) = when (p) {
     is PlanProblem.MissingPerson -> "Unknown person ${p.personId}"
@@ -276,7 +465,7 @@ private fun describe(p: PlanProblem) = when (p) {
 }
 
 @Composable
-private fun PortionView(p: io.github.wellnoted.batchwise.core.household.AttendeePortion, precise: Boolean) {
+private fun PortionView(p: AttendeePortion, precise: Boolean, m: DetailModel) {
     val r = p.solution.rounded(precise = precise, servings = p.attendee.servings)
     val target = p.target * p.attendee.servings
     val n = r.nutrients
@@ -298,39 +487,45 @@ private fun PortionView(p: io.github.wellnoted.batchwise.core.household.Attendee
         MacroBar("Protein", n.proteinG, target.proteinG, "g", MaterialTheme.colorScheme.primary)
         MacroBar("Carbs", n.carbsTotalG, target.carbsG, "g", MaterialTheme.colorScheme.secondary)
         MacroBar("Fat", n.fatG, target.fatG, "g", MaterialTheme.colorScheme.tertiary)
-        r.lines.forEach { l ->
+        r.lines.forEachIndexed { i, l ->
             Row(Modifier.fillMaxWidth()) {
-                Text(l.quantity?.let { lineAmount(it, l.grams, precise) } ?: "—", Modifier.weight(0.38f), style = MaterialTheme.typography.bodyMedium)
-                Text(l.name + (l.prep?.let { ", $it" } ?: ""), Modifier.weight(0.62f), style = MaterialTheme.typography.bodyMedium)
+                Text(l.quantity?.let { lineAmount(it, l.grams, precise, m.resolved.lines[i].food, m.units) } ?: "—", Modifier.weight(0.42f), style = MaterialTheme.typography.bodyMedium)
+                Text(l.name + (l.prep?.let { ", $it" } ?: ""), Modifier.weight(0.58f), style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
 }
 
-private fun lineAmount(q: io.github.wellnoted.batchwise.core.units.Quantity, grams: Double?, precise: Boolean): String {
-    if (!precise) return AmountFormat.format(q)
+private fun lineAmount(q: Quantity, grams: Double?, precise: Boolean, food: io.github.wellnoted.batchwise.core.food.Food?, units: WeightUnits): String {
+    if (!precise) return Measures.format(q, food, units)
     if (q.unit == MeasureUnit.G) return "${"%.1f".format(q.amount)} g"
     return "${"%.2f".format(q.amount)} ${q.unit.symbol}" + (grams?.let { " (${"%.1f".format(it)} g)" } ?: "")
 }
 
 @Composable
-private fun AllServings(plan: BatchPlan, household: Household, precise: Boolean, setContainers: (String, Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Cook ${plan.containerCount} portion(s) in total:", style = MaterialTheme.typography.titleSmall)
-        plan.portions.forEach { pp ->
-            val name = household.person(pp.personId)?.name ?: pp.personId
-            val grams = pp.solution.rounded(precise).lines.sumOf { it.grams ?: 0.0 }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("$name: ${pp.containers} × ${grams.roundToInt()} g", Modifier.weight(1f))
-                IconButton(onClick = { setContainers(pp.personId, (pp.containers - 1).coerceAtLeast(0)) }) { Icon(Icons.Outlined.Remove, "Fewer") }
-                IconButton(onClick = { setContainers(pp.personId, pp.containers + 1) }) { Icon(Icons.Outlined.Add, "More") }
+private fun NutrientGrid(name: String, p: AttendeePortion, precise: Boolean) {
+    val n = p.solution.rounded(precise, p.attendee.servings).nutrients
+    fun g(x: Double) = "${x.roundToInt()}g"
+    val cells = listOf(
+        "Calories" to "${n.kcal.roundToInt()}", "Fiber" to g(n.fiberG), "Protein" to g(n.proteinG),
+        "Sugar" to g(n.sugarG), "Fat" to g(n.fatG), "Carbs" to g(n.carbsTotalG),
+        "Sodium" to "${n.sodiumMg.roundToInt()}mg", "Sat. fat" to g(n.satFatG), "Net carbs" to g(n.netCarbsG),
+    )
+    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("$name - nutrition per serving", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        cells.chunked(3).forEach { row ->
+            Row(Modifier.fillMaxWidth()) {
+                row.forEach { (label, value) ->
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium)
+                        Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
-        plan.lines.forEach { l ->
-            Row(Modifier.fillMaxWidth()) {
-                Text(l.total?.let { lineAmount(it, l.totalGrams, precise) } ?: "to taste", Modifier.weight(0.38f), style = MaterialTheme.typography.bodyMedium)
-                Text(l.name + (l.prep?.let { ", $it" } ?: ""), Modifier.weight(0.62f), style = MaterialTheme.typography.bodyMedium)
-            }
+        if (n.missing.isNotEmpty()) {
+            Text("Some foods don't report " + n.missing.joinToString { it.name.lowercase().replace('_', ' ') } + ", so those are at least the values shown.",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

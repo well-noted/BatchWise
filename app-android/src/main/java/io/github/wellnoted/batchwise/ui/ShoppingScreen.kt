@@ -3,6 +3,9 @@ package io.github.wellnoted.batchwise.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -95,6 +98,7 @@ fun ShoppingScreen() {
     var mapping by remember { mutableStateOf<ListItem?>(null) }
     var cart by remember { mutableStateOf<CartResult?>(null) }
     var shareMenu by remember { mutableStateOf(false) }
+    var recipeFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
     val built by rememberQuery(fromText, toText) {
         val l = RangeList.build(store, catalog, fromText, toText)
@@ -166,9 +170,25 @@ fun ShoppingScreen() {
                     Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week")
                 }
             }
-            val (l, checked) = built ?: return@Column Loading()
-            if (l.entryCount == 0) return@Column EmptyState("Nothing planned", "Add recipes to the week, then their ingredients show up here.")
+            val (full, checked) = built ?: return@Column Loading()
+            if (full.entryCount == 0) return@Column EmptyState("Nothing planned", "Add recipes to the week, then their ingredients show up here.")
+            val l = full.only(recipeFilter)
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+                item {
+                    Card(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Column {
+                            ByRecipeRow(null, "View all ingredients", "${full.list.items.size}", recipeFilter == null) { recipeFilter = null }
+                            full.recipes.forEach { r ->
+                                androidx.compose.material3.HorizontalDivider()
+                                ByRecipeRow(r.imagePath, r.title, null, recipeFilter == r.id) { recipeFilter = if (recipeFilter == r.id) null else r.id }
+                            }
+                        }
+                    }
+                }
+                if (recipeFilter != null) item {
+                    Text("Showing what ${full.recipes.firstOrNull { it.id == recipeFilter }?.title} needs. Amounts are totals for the dates, shared with other recipes that use them.",
+                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (l.problems.isNotEmpty()) item {
                     Card(Modifier.fillMaxWidth().padding(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -261,6 +281,24 @@ fun ShoppingScreen() {
                 } else TextButton(onClick = { cart = null }) { Text("Done") }
             },
         )
+    }
+}
+
+@Composable
+private fun ByRecipeRow(image: String?, title: String, count: String?, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (count != null) {
+            androidx.compose.material3.Surface(Modifier.size(48.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primary) {
+                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ShoppingCart, null, tint = MaterialTheme.colorScheme.onPrimary) }
+            }
+        } else RecipeThumb(image, 48)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2)
+        count?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

@@ -11,7 +11,11 @@ import io.github.wellnoted.batchwise.core.shopping.ShoppingList
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 
 /** A built shopping list for a date range, with what the UI shows around it. */
+/** A recipe planned in the range, for the "by recipe" view. */
+class RangeRecipe(val id: String, val title: String, val imagePath: String?, val entryIds: Set<String>)
+
 class RangeList(
+    val recipes: List<RangeRecipe>,
     val from: IsoDate,
     val to: IsoDate,
     val list: ShoppingList,
@@ -23,6 +27,13 @@ class RangeList(
     val key: String get() = listKey(from, to)
 
     val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck }.sortedBy { it.name.lowercase() }
+
+    /** The same list narrowed to the items one recipe needs. Amounts stay the totals for the range. */
+    fun only(recipeId: String?): RangeList {
+        val r = recipes.firstOrNull { it.id == recipeId } ?: return this
+        val items = list.items.filter { i -> i.sources.any { it in r.entryIds } }
+        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount)
+    }
 
     /** Store name → section → items, without the pantry checks. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
@@ -82,7 +93,11 @@ class RangeList(
                     }
                 }
             }
-            return RangeList(from, to, list, notes.distinct(), household, entries.size)
+            val recipes = entries.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapNotNull { (id, es) ->
+                val r = id?.let(store::recipe) ?: return@mapNotNull null
+                RangeRecipe(r.id, r.title, store.imagePath(r.id), es.map { it.id }.toSet())
+            }.sortedBy { it.title.lowercase() }
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size)
         }
     }
 }

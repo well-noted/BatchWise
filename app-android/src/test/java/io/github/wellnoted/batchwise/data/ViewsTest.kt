@@ -1,0 +1,76 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.recipe.Role
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.ui.MealKind
+import io.github.wellnoted.batchwise.ui.Measures
+import io.github.wellnoted.batchwise.ui.WeightUnits
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ViewsTest {
+    private val foods = testFoods()
+
+    @Test
+    fun measuresShowWeightThenKitchenMeasure() {
+        val rice = foods.food("usda:2")!! // 158 g per cup
+        assertEquals("316 g (2 cups)", Measures.format(Quantity(316.0, MeasureUnit.G), rice, WeightUnits.GRAMS))
+        assertEquals("11.1 oz (2 cups)", Measures.format(Quantity(316.0, MeasureUnit.G), rice, WeightUnits.OUNCES))
+        assertEquals("1.0 lb", Measures.weight(453.6, WeightUnits.OUNCES))
+        val banana = foods.food("usda:7")!! // 118 g each
+        assertEquals("236 g (2)", Measures.format(Quantity(236.0, MeasureUnit.G), banana, WeightUnits.GRAMS))
+        val oil = foods.food("usda:3")!!
+        assertEquals("1 tbsp (13.5 g)", Measures.format(Quantity(1.0, MeasureUnit.TBSP), oil, WeightUnits.GRAMS))
+        assertEquals("100 g", Measures.format(Quantity(100.0, MeasureUnit.G), null, WeightUnits.GRAMS))
+    }
+
+    @Test
+    fun mealKindsAreGuessedFromTitles() {
+        assertEquals(MealKind.BREAKFAST, MealKind.of("Blueberry Overnight Oats"))
+        assertEquals(MealKind.SNACK, MealKind.of("Peanut Butter Energy Bites"))
+        assertNull(MealKind.of("Chicken Cacciatore"))
+        assertTrue(MealKind.fits(MealKind.DINNER, "Chicken Cacciatore"))
+        assertTrue(MealKind.fits(MealKind.LUNCH, "Chicken Cacciatore"))
+        assertFalse(MealKind.fits(MealKind.DINNER, "Protein Pancakes"))
+    }
+
+    @Test
+    fun weekMarksCookAndLeftoverDaysAndCountsEaten() {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, foods)
+        store.commit("People", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        val bowl = Recipe(
+            "r1", "Bowl", 2.0,
+            listOf(
+                RecipeIngredient("Chicken", "usda:1", 400.0, MeasureUnit.G, role = Role.PROTEIN),
+                RecipeIngredient("Rice", "usda:2", 500.0, MeasureUnit.G, role = Role.CARB),
+            ),
+        )
+        store.commit("Recipe", listOf(Change.UpsertRecipe(bowl)))
+        val people = listOf(Attendee("thomas"), Attendee("ande"))
+        Planning.saveAll(store, listOf("2026-10-19", "2026-10-20").map { Planning.entry(it, "lunch", "r1", people) }, "Bowl")
+
+        val view = PlanView.build(store, catalog, "2026-10-19", "2026-10-25")
+        assertEquals(listOf(true, false), view.entries.sortedBy { it.entry.date }.map { it.cookDay })
+        val monday = view.on("2026-10-19").single()
+        assertEquals(660.0, monday.portions.getValue("thomas")!!.kcal, 660 * 0.06)
+        assertEquals(360.0, monday.portions.getValue("ande")!!.kcal, 360 * 0.06)
+        assertEquals(0.0, view.eatenOn("thomas", "2026-10-19").kcal)
+
+        store.setEaten(monday.entry, "thomas", true)
+        val after = PlanView.build(store, catalog, "2026-10-19", "2026-10-25")
+        assertEquals(after.on("2026-10-19").single().portions.getValue("thomas")!!.kcal, after.eatenOn("thomas", "2026-10-19").kcal)
+        assertEquals(0.0, after.eatenOn("ande", "2026-10-19").kcal)
+        assertEquals(2200.0, after.dayTarget("thomas", "2026-10-19")!!.kcal)
+        assertEquals("🐵", after.avatar("thomas"))
+    }
+}

@@ -1,0 +1,151 @@
+package io.github.wellnoted.batchwise.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import io.github.wellnoted.batchwise.core.food.DietRule
+import io.github.wellnoted.batchwise.core.food.Restriction
+import io.github.wellnoted.batchwise.core.food.Severity
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.Schedule
+import io.github.wellnoted.batchwise.core.macros.MacroProfile
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.planning.DayTemplate
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.data.PlanView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val ALLERGENS = DietRule.PRESETS.filter { it.id.startsWith("allergen_") }
+private val DIETS = DietRule.PRESETS.filterNot { it.id.startsWith("allergen_") }
+
+/**
+ * One person's settings: calorie goal, macro profile, plan type (day
+ * template), allergies and diets, and avatar. Saving is one undoable change.
+ * [personId] null adds a new household member.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PersonScreen(personId: String?, onBack: () -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val loaded by rememberQuery(personId) { (store.household() ?: Household()) to store.avatars() }
+    val (h, avatars) = loaded ?: return Loading()
+    val existing = personId?.let(h::person)
+
+    var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
+    var kcal by remember(existing) { mutableStateOf((existing?.let { it.kcalOverride ?: it.dailyKcal() } ?: 2000.0).roundToInt().toString()) }
+    var profile by remember(existing) { mutableStateOf(existing?.macroProfile ?: MacroProfile.BALANCED) }
+    var template by remember(existing) { mutableStateOf(existing?.let { (h.schedules[it.id] ?: Schedule()).defaultTemplateId } ?: DayTemplate.STANDARD.id) }
+    val restrictions = remember(existing) { mutableStateListOf<Restriction>().apply { addAll(existing?.restrictions.orEmpty()) } }
+    var avatar by remember(existing) {
+        mutableStateOf(
+            existing?.let { avatars[it.id] ?: PlanView.defaultAvatar(h, it.id) }
+                ?: PlanView.AVATAR_CHOICES.first { e -> h.people.none { (avatars[it.id] ?: PlanView.defaultAvatar(h, it.id)) == e } },
+        )
+    }
+
+    ScreenScaffold(existing?.name ?: "Add a person", onBack) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Avatar(avatar, 72)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.clickable { avatar = e }) }
+            }
+            OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(kcal, { kcal = it.filter { ch -> ch.isDigit() } }, label = { Text("Daily calorie goal") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+            ProfilePicker(profile) { profile = it }
+
+            HorizontalDivider()
+            Text("Plan type", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                h.dayTemplates.filter { it.occasions.isNotEmpty() && it.kcalMultiplier == 1.0 }.forEach { t ->
+                    FilterChip(template == t.id, { template = t.id }, label = { Text(t.name) })
+                }
+            }
+            h.dayTemplates.firstOrNull { it.id == template }?.let { t ->
+                Text(t.occasions.joinToString(" · ") { "${it.label} ${(it.kcalShare / t.occasions.sumOf { o -> o.kcalShare } * 100).roundToInt()}%" },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            HorizontalDivider()
+            Text("Allergies", style = MaterialTheme.typography.titleMedium)
+            RuleChips(ALLERGENS, Severity.ALLERGY, restrictions)
+            Text("Diets and dislikes", style = MaterialTheme.typography.titleMedium)
+            RuleChips(DIETS, Severity.PREFERENCE, restrictions)
+            Text("Recipes flag ingredients that conflict. Allergen info from USDA foods is inferred, so treat flags as a prompt to check.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            Button(
+                enabled = name.isNotBlank() && (kcal.toDoubleOrNull() ?: 0.0) > 0,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val id = existing?.id ?: newId(name.trim(), h)
+                            val person = (existing ?: Person(id, name.trim(), PersonKind.MEMBER, kcalOverride = kcal.toDouble()))
+                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList())
+                            val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
+                            val changes = listOfNotNull(
+                                Change.UpsertPerson(person).takeIf { person != existing },
+                                Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
+                            )
+                            c.store.setAvatar(id, avatar)
+                            c.store.commit(if (existing == null) "Add ${person.name}" else "Edit ${person.name}", changes)
+                        }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
+                        onBack()
+                    }
+                },
+            ) { Text("Save") }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RuleChips(rules: List<DietRule>, severity: Severity, restrictions: MutableList<Restriction>) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        rules.forEach { r ->
+            val on = restrictions.any { it.rule.id == r.id }
+            FilterChip(on, {
+                if (on) restrictions.removeAll { it.rule.id == r.id } else restrictions += Restriction(r, severity)
+            }, label = { Text(r.name) })
+        }
+    }
+}
+
+private fun newId(name: String, h: Household): String {
+    val base = name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "person" }
+    var id = base
+    var n = 2
+    while (h.person(id) != null) id = "$base-${n++}"
+    return id
+}

@@ -48,20 +48,21 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
 
 private object Routes {
     const val SETUP = "setup"
-    const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}"
+    const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&quick={quick}"
+    const val ALL = "recipes/all"
     const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}"
     const val IMPORT = "import"
     const val REVIEW = "review"
-    const val HOUSEHOLD = "household"
+    const val PERSON = "person/{id}"
     const val HISTORY = "history"
     const val SYNC = "sync"
     const val PROPOSALS = "proposals"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
-    fun detail(id: String, date: String? = null, occasion: String? = null, entry: String? = null, pick: PickTarget? = null) =
+    fun detail(id: String, date: String? = null, occasion: String? = null, entry: String? = null, pick: PickTarget? = null, quick: Boolean = false) =
         "recipe/${q(id)}?date=${q(date)}&occasion=${q(occasion)}&entry=${q(entry)}" +
-            "&pickDate=${q(pick?.date)}&pickOccasion=${q(pick?.occasionId)}&replacing=${q(pick?.replacing)}"
+            "&pickDate=${q(pick?.date)}&pickOccasion=${q(pick?.occasionId)}&replacing=${q(pick?.replacing)}&quick=${if (quick) "1" else ""}"
 
     fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}"
 }
@@ -129,7 +130,18 @@ fun BatchWiseApp() {
                 )
             }
             composable(Destination.Recipes.route) {
-                RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) })
+                RecipesHome(
+                    onOpen = { nav.navigate(Routes.detail(it)) },
+                    onQuickAdd = { id, occasion ->
+                        val today = Dates.today().toString()
+                        nav.navigate(Routes.detail(id, today, occasion, pick = PickTarget(today, occasion), quick = true))
+                    },
+                    onSearch = { nav.navigate(Routes.ALL) },
+                    onImport = { nav.navigate(Routes.IMPORT) },
+                )
+            }
+            composable(Routes.ALL) {
+                RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() })
             }
             composable(Routes.PICK) { e ->
                 val t = PickTarget(e.arg("date")!!, e.arg("occasion")!!, e.arg("replacing"))
@@ -146,13 +158,13 @@ fun BatchWiseApp() {
                     onBack = { nav.popBackStack() },
                     onReview = { nav.navigate(Routes.REVIEW) },
                     onSwap = { nav.navigate(Routes.pick(it)) },
-                    onPlanned = { nav.goTop(Destination.Week.route) },
+                    onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
                 )
             }
             composable(Destination.Lists.route) { ShoppingScreen() }
             composable(Destination.More.route) {
                 MoreScreen(
-                    onHousehold = { nav.navigate(Routes.HOUSEHOLD) },
+                    onPerson = { nav.navigate(if (it == null) "person/new" else "person/${Uri.encode(it)}") },
                     onImport = { nav.navigate(Routes.IMPORT) },
                     onReview = { nav.navigate(Routes.REVIEW) },
                     onHistory = { nav.navigate(Routes.HISTORY) },
@@ -168,7 +180,7 @@ fun BatchWiseApp() {
                 )
             }
             composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }) }
-            composable(Routes.HOUSEHOLD) { HouseholdScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.PERSON) { e -> PersonScreen(e.arg("id")?.takeIf { it != "new" }, onBack = { nav.popBackStack() }) }
             composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.SYNC) { SyncScreen(onBack = { nav.popBackStack() }, onProposals = { nav.navigate(Routes.PROPOSALS) }) }
             composable(Routes.PROPOSALS) { ProposalsScreen(onBack = { nav.popBackStack() }) }

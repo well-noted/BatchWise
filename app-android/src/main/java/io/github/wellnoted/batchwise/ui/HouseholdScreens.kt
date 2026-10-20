@@ -133,31 +133,3 @@ private fun describe(p: MacroProfile): String {
     return if (s is io.github.wellnoted.batchwise.core.macros.MacroSplit.Percent)
         "${p.name} (P${s.protein.roundToInt()} / C${s.carbs.roundToInt()} / F${s.fat.roundToInt()})" else p.name
 }
-
-/** Edit the household's people later. Each save is one logged change. */
-@Composable
-fun HouseholdScreen(onBack: () -> Unit) {
-    val c = appContainer()
-    val scope = rememberCoroutineScope()
-    val household by rememberQuery { store.household() }
-    val h = household ?: return Loading()
-    val drafts = remember(h) {
-        h.members().map { PersonDraft(it.id, it.name, (it.kcalOverride ?: it.dailyKcal()).roundToInt().toString(), it.macroProfile, it) }
-    }
-    ScreenScaffold("Household", onBack) { pad ->
-        Column(
-            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            drafts.forEach { d ->
-                PersonCard(d)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(
-                        enabled = d.valid() && d.toPerson() != d.existing,
-                        onClick = { scope.launch(Dispatchers.IO) { c.store.commit("Edit ${d.name.trim()}", listOf(Change.UpsertPerson(d.toPerson()))) } },
-                    ) { Text("Save ${d.name}") }
-                }
-            }
-        }
-    }
-}

@@ -31,22 +31,41 @@ import kotlin.math.roundToInt
 
 private val WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
+private data class ProfileInfo(
+    val household: io.github.wellnoted.batchwise.core.household.Household?,
+    val recipes: Long,
+    val review: Int,
+    val server: String?,
+    val avatars: Map<String, String>,
+)
+
 @Composable
-fun MoreScreen(onHousehold: () -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit) {
+fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit) {
     val info by rememberQuery {
-        Triple(store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped }) to
-            (store.meta(io.github.wellnoted.batchwise.data.SyncClient.META_URL).takeIf { syncConfigured() })
+        ProfileInfo(
+            store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
+            store.meta(io.github.wellnoted.batchwise.data.SyncClient.META_URL).takeIf { syncConfigured() }, store.avatars(),
+        )
     }
-    ScreenScaffold("More") { pad ->
-        val (counts, server) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        val (h, recipes, review) = counts
+    ScreenScaffold("Profile") { pad ->
+        val (h, recipes, review, server, avatars) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item {
+            item { Text("Household", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge) }
+            items(h?.members().orEmpty(), key = { it.id }) { p ->
                 ListItem(
-                    headlineContent = { Text("Household") },
-                    supportingContent = { Text(h?.members()?.joinToString { "${it.name} ${it.dailyKcal().roundToInt()} kcal" } ?: "Not set up") },
-                    modifier = Modifier.clickable(onClick = onHousehold),
+                    leadingContent = { Avatar(avatars[p.id] ?: io.github.wellnoted.batchwise.data.PlanView.defaultAvatar(h!!, p.id), 40) },
+                    headlineContent = { Text(p.name) },
+                    supportingContent = {
+                        Text(
+                            "${p.dailyKcal().roundToInt()} kcal · ${p.macroProfile.name} · ${h!!.dayTemplates.firstOrNull { it.id == (h.schedules[p.id]?.defaultTemplateId ?: "standard") }?.name ?: "Standard"}" +
+                                if (p.restrictions.isNotEmpty()) " · " + p.restrictions.joinToString { it.rule.name } else "",
+                        )
+                    },
+                    modifier = Modifier.clickable { onPerson(p.id) },
                 )
+            }
+            item {
+                ListItem(headlineContent = { Text("Add a person", color = MaterialTheme.colorScheme.primary) }, modifier = Modifier.clickable { onPerson(null) })
                 HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("Import another app's export") },
