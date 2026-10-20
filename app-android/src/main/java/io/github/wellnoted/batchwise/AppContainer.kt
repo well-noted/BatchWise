@@ -6,19 +6,19 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wellnoted.batchwise.data.AppCatalog
+import io.github.wellnoted.batchwise.data.AppSchema
 import io.github.wellnoted.batchwise.data.Matching
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.data.SyncClient
 import io.github.wellnoted.batchwise.data.SyncWorker
 import io.github.wellnoted.batchwise.data.UsdaDatabase
-import io.github.wellnoted.batchwise.db.AppDatabase
 import java.io.File
 
 /** The app's singletons, built once per process. */
 class AppContainer(context: Context) {
     private val app = context.applicationContext
 
-    val store = Store(AndroidSqliteDriver(AppDatabase.Schema, app, "batchwise.db"))
+    val store = Store(AndroidSqliteDriver(AppSchema, app, "batchwise.db"))
 
     val usda: UsdaDatabase? = runCatching { openFoods(app) }.getOrNull()
 
@@ -72,7 +72,8 @@ class BatchWiseApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Thread { container.onStart() }.start()
+        CrashLog.install(this)
+        Thread { runCatching { container.onStart() } }.start()
     }
 }
 

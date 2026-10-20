@@ -113,6 +113,23 @@ class StoreTest {
     }
 
     @Test
+    fun earlyDatabasesAreRepairedOnUpgrade() {
+        // An early build's database: no avatar/favorite/eaten tables, and change_log without server_seq.
+        val driver = app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver(app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver.IN_MEMORY)
+        io.github.wellnoted.batchwise.db.AppDatabase.Schema.create(driver)
+        listOf("DROP TABLE avatar", "DROP TABLE favorite", "DROP TABLE eaten", "DROP TABLE change_log",
+            "CREATE TABLE change_log (local_id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, summary TEXT NOT NULL, changes_json TEXT NOT NULL, inverse_json TEXT NOT NULL, keys TEXT NOT NULL, pushed INTEGER NOT NULL DEFAULT 0, undo_of INTEGER)",
+        ).forEach { driver.execute(null, it, 0) }
+        AppSchema.migrate(driver, 1, AppSchema.VERSION)
+        AppSchema.migrate(driver, 1, AppSchema.VERSION) // safe to run twice
+        val s = Store(driver)
+        assertTrue(s.avatars().isEmpty())
+        val id = s.commit("Plan", listOf(Change.UpsertPlanEntry(entry("2026-10-20"))))!!
+        s.markPushed(listOf(id to 7L))
+        assertEquals(setOf("plan:2026-10-20:dinner:ande+thomas"), s.keysForServerSeq(7L))
+    }
+
+    @Test
     fun deviceBookkeepingIsNotLogged() {
         val s = memoryStore()
         s.setChecked("2026-10-19..2026-10-25", "usda:1", true)
