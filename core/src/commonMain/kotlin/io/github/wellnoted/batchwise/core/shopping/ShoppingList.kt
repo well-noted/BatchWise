@@ -23,7 +23,12 @@ data class Demand(
 data class Stock(val foodId: String, val grams: Double)
 
 @Serializable
-data class Store(val id: String, val name: String, val cartProviderId: String? = null)
+data class Store(val id: String, val name: String, val cartProviderId: String? = null) {
+    companion object {
+        /** A store id from its name, the same on every device: "H Mart" → "h-mart". */
+        fun idFor(name: String) = name.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "store" }
+    }
+}
 
 /** A specific product that satisfies a food at a store. Used for package rounding and carts. */
 @Serializable

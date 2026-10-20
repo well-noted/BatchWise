@@ -41,7 +41,7 @@ data class ShoppingListView(
                 }
             },
             coveredByInventory = result.list.coveredByInventory,
-            problems = result.problems.map { it.toString() },
+            problems = result.problems.map { it.describe() },
             onHand = result.list.onHand,
         )
     }

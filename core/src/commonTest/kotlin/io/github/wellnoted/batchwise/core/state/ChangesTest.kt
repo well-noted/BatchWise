@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
 import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlin.test.Test
@@ -42,6 +43,8 @@ class ChangesTest {
             Change.SetSchedule("thomas", Schedule("16_8")),
             Change.UpsertProduct(Product("chicken", "walmart", "Chicken 5 lb", Quantity(5.0, MeasureUnit.LB), sku = "2")), Change.DeleteProduct("chicken", "walmart"),
             Change.RouteFood("gochujang", null), Change.RouteFood("tofu", "hmart"),
+            Change.UpsertStore(Store("h-mart", "H Mart")), Change.UpsertStore(Store("walmart", "Walmart Supercenter", "walmart")),
+            Change.DeleteStore("walmart"), Change.SetDefaultStore("h-mart"),
         )
         for (c in changes) {
             val after = c.apply(seeded)
@@ -59,5 +62,17 @@ class ChangesTest {
         assertEquals("chicken", line.foodId)
         assertEquals(Role.PROTEIN, line.role)
         assertEquals("chicken", after.data.ingredientMatches["chicken breast"])
+    }
+
+    @Test
+    fun storesSyncAndKeepTheirFoods() {
+        assertEquals("h-mart", Store.idFor(" H Mart "))
+        assertEquals("trader-joe-s", Store.idFor("Trader Joe's"))
+        assertEquals("store", Store.idFor("!!"))
+        val added = Change.UpsertStore(Store("h-mart", "H Mart")).apply(seeded)
+        val removed = Change.DeleteStore("h-mart").apply(added)
+        assertEquals(listOf("walmart"), removed.data.household.stores.map { it.id })
+        assertEquals("hmart", removed.data.household.routing.byFood["gochujang"], "routing rules are left alone")
+        assertEquals("h-mart", Change.SetDefaultStore("h-mart").apply(added).data.household.routing.defaultStoreId)
     }
 }

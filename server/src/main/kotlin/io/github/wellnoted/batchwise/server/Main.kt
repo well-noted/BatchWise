@@ -59,7 +59,15 @@ fun main(args: Array<String>) {
 private fun serve(config: Config) {
     val store = FileStore(config.dataDir)
     val usda = UsdaDatabase.open(config.foodsDb)
-    println(if (usda != null) "USDA foods: ${usda.size} from ${config.foodsDb}" else "No USDA database at ${config.foodsDb}; ingredient matching uses library foods only")
+    if (usda != null) {
+        println("USDA foods: ${usda.size} from ${config.foodsDb}")
+    } else {
+        System.err.println()
+        System.err.println("WARNING: no food database at ${config.foodsDb.toAbsolutePath()}")
+        System.err.println("         Foods linked to USDA can't be looked up, so recipes using them can't be portioned.")
+        System.err.println("         Put foods.sqlite (from tools/usda-builder) in ${config.foodsDb.toAbsolutePath().parent} and restart.")
+        System.err.println()
+    }
     val providers = buildMap<String, PriceProvider> {
         config.walmart?.let { w ->
             val key = runCatching { WalmartIoProvider.loadKey(w.privateKey) }.getOrElse {
@@ -71,7 +79,7 @@ private fun serve(config: Config) {
             }
         } ?: println("Walmart.io product search: off (set BATCHWISE_WALMART_CONSUMER_ID, _KEY_VERSION and _PRIVATE_KEY to enable)")
     }
-    val service = BatchWiseService(store, usda, providers)
+    val service = BatchWiseService(store, usda, providers, foodsDbPath = config.foodsDb)
     val fetcher = PageFetcher(allowPrivate = config.allowPrivateFetch)
     if (store.tokens.isEmpty() && config.adminToken == null) {
         println("No devices yet. Pair your phone with:  batchwise-server pair --url <how your phone reaches this server>")

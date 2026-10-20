@@ -23,7 +23,10 @@ import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroup
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.shopping.ShoppingList
@@ -45,6 +48,7 @@ import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.store.Proposal
 import io.github.wellnoted.batchwise.server.store.ProposalStatus
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlinx.serialization.Serializable
 import java.time.Clock
 import java.util.UUID
@@ -67,14 +71,38 @@ data class SubmitResult(
 
 
 @Serializable
+data class DishVersion(val id: String, val label: String)
+
+/** A recipe found by search, with its dish's category and other versions. */
+@Serializable
+data class DishView(
+    val id: String,
+    val title: String,
+    val servings: Double,
+    val tags: List<String>,
+    val prepMinutes: Int? = null,
+    /** breakfast, main or snack. */
+    val category: String,
+    /** True when no version is tagged, so [category] comes from the title. */
+    val categoryGuessed: Boolean,
+    /** Every version of the dish, this one included, when there's more than one. */
+    val versions: List<DishVersion> = emptyList(),
+)
+
+@Serializable
+data class UncategorizedDish(val id: String, val title: String, val guess: String)
+
+@Serializable
 data class PortionView(
     val personId: String,
     val servings: Double,
-    val targetKcal: Double,
-    val kcal: Double,
-    val proteinG: Double,
-    val carbsG: Double,
-    val fatG: Double,
+    /** Null for mode `servings`, which has no target or nutrition. */
+    val targetKcal: Double?,
+    val kcal: Double?,
+    val proteinG: Double?,
+    val carbsG: Double?,
+    val fatG: Double?,
+    /** How the portion was made; `servings` means the recipe as written × servings ÷ recipe servings. */
     val mode: String,
     val ingredients: List<String>,
 )
@@ -126,6 +154,8 @@ class BatchWiseService(
     /** Live product search by store id. Empty unless credentials are configured (e.g. Walmart.io). */
     val priceProviders: Map<String, PriceProvider> = emptyMap(),
     private val clock: Clock = Clock.systemUTC(),
+    /** Where [usda] was expected, for the warning when it's missing. */
+    private val foodsDbPath: java.nio.file.Path? = null,
 ) {
 
     val snapshot: Snapshot get() = store.snapshot
@@ -265,6 +295,74 @@ class BatchWiseService(
 
     fun recipe(id: String): Recipe = snapshot.library.recipes.firstOrNull { it.id == id } ?: throw NotFoundException("recipe $id")
 
+    // ---- Dishes: each recipe with its other versions (see RecipeGroups) ----
+
+    /**
+     * Recipes matching [query], one per dish, best first. [category] keeps
+     * dishes filed (or guessed) under it.
+     */
+    fun searchDishes(query: String?, tag: String?, category: MealCategory?, limit: Int): List<DishView> {
+        val recipes = snapshot.library.recipes
+        val groups = RecipeGroups.of(recipes)
+        val groupOf = groups.flatMap { g -> g.members.map { it.id to g } }.toMap()
+        val byId = recipes.associateBy { it.id }
+        val seen = HashSet<String>()
+        return searchRecipes(query, tag, Int.MAX_VALUE).asSequence()
+            .mapNotNull { r -> groupOf[r.id]?.let { r to it } }
+            .filter { (_, g) -> category == null || g.category == category }
+            .filter { (_, g) -> seen.add(g.canonical.id) }
+            .take(limit.coerceIn(1, 200))
+            .map { (r, g) -> dishView(r, g, byId::get) }
+            .toList()
+    }
+
+    private fun dishView(hit: Recipe, g: RecipeGroup<Recipe>, load: (String) -> Recipe?): DishView {
+        val labels = if (g.size > 1) RecipeGroups.labels(g, load) else emptyMap()
+        return DishView(
+            id = hit.id, title = hit.title, servings = hit.servings, tags = hit.tags.sorted(), prepMinutes = hit.prepMinutes,
+            category = g.category.name.lowercase(), categoryGuessed = g.categorySet == null,
+            versions = g.members.takeIf { g.size > 1 }?.map { DishVersion(it.id, labels[it.id] ?: it.title) }.orEmpty(),
+        )
+    }
+
+    /** Dishes with no `meal:` tag on any version, with the title guess. */
+    fun uncategorized(limit: Int, offset: Int): Pair<Int, List<UncategorizedDish>> {
+        val open = RecipeGroups.of(snapshot.library.recipes).filter { it.categorySet == null }.map { it.canonical }
+        return open.size to open.drop(offset.coerceAtLeast(0)).take(limit.coerceIn(1, 200))
+            .map { UncategorizedDish(it.id, it.title, MealCategory.guess(it.title).name.lowercase()) }
+    }
+
+    /** Files dishes (every version of each) under [category], or back to the title guess when null. One proposal or commit. */
+    suspend fun categorize(principal: Principal, recipeIds: List<String>, category: MealCategory?): SubmitResult? {
+        require(recipeIds.isNotEmpty()) { "recipe_ids is empty" }
+        recipeIds.forEach { recipe(it) }
+        val recipes = snapshot.library.recipes
+        val byId = recipes.associateBy { it.id }
+        val changes = MealCategory.changes(RecipeGroups.of(recipes), recipeIds, category, byId::get)
+        if (changes.isEmpty()) return null
+        val what = if (recipeIds.size == 1) "'${recipe(recipeIds[0]).title}'" else "${recipeIds.size} dishes"
+        return submit(principal, "File $what under ${category?.label ?: "the title guess"}", changes)
+    }
+
+    /**
+     * Saves a recipe. With [variantOf] it becomes a version of that dish
+     * ([Recipe.parentId] and a `variant:` tag), filed in the original's
+     * category unless [category] says otherwise.
+     */
+    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?): SubmitResult {
+        val parent = variantOf?.let { recipe(it) }
+        require(parent == null || parent.id != recipe.id) { "a variation needs its own id, not the original's" }
+        val filed = category ?: parent?.let { MealCategory.tagged(it.tags) }
+        val label = variantLabel?.trim()?.takeIf { it.isNotEmpty() }
+        val tags = recipe.tags
+            .filterNot { label != null && it.startsWith(RecipeGroups.VARIANT_TAG) }.toSet()
+            .let { if (filed != null) MealCategory.retag(it, filed) else it } +
+            listOfNotNull(label?.let { RecipeGroups.VARIANT_TAG + it })
+        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags)
+        val summary = if (parent != null) "Save ${label ?: "a variation"} of ${parent.title}" else "Save recipe ${saved.title}"
+        return submit(principal, summary, listOf(Change.UpsertRecipe(saved)))
+    }
+
     fun searchRecipes(query: String?, tag: String?, limit: Int): List<Recipe> {
         val terms = query.orEmpty().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         return snapshot.library.recipes.asSequence()
@@ -276,12 +374,25 @@ class BatchWiseService(
             }
             .filter { terms.isEmpty() || it.second > 0 }
             .sortedWith(compareByDescending<Pair<Recipe, Int>> { it.second }.thenBy { it.first.title.lowercase() })
-            .take(limit.coerceIn(1, 200))
+            .take(if (limit == Int.MAX_VALUE) limit else limit.coerceIn(1, 200))
             .map { it.first }
             .toList()
     }
 
     /** Library foods (user-defined and overrides) take precedence over USDA. */
+    /**
+     * Set when the USDA database isn't loaded. Recipes linked to USDA foods
+     * then can't be portioned, and food search only covers library foods.
+     */
+    val foodDatabaseWarning: String?
+        get() {
+            if (usda != null) return null
+            val links = snapshot.library.recipes.sumOf { r -> r.ingredients.count { it.foodId?.startsWith("usda:") == true } }
+            val where = foodsDbPath?.toAbsolutePath()?.parent?.toString() ?: "the data folder"
+            return "The server has no food database; put foods.sqlite in $where and restart." +
+                if (links > 0) " Until then, $links recipe ingredients linked to USDA foods can't be resolved, so their recipes can't be portioned." else ""
+        }
+
     fun catalog(s: Snapshot = snapshot): FoodCatalog = CompositeCatalog(listOfNotNull(MapFoodCatalog(s.library.foods), usda))
 
     private fun calculator(s: Snapshot = snapshot) =
@@ -398,6 +509,19 @@ class BatchWiseService(
             ingredients = rounded.lines.map { l ->
                 (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") +
                     l.name + (l.prep?.let { ", $it" } ?: "")
+            },
+        )
+    } + ep.byServings.map { a ->
+        val factor = ep.servingsFactor(a)
+        PortionView(
+            personId = a.personId, servings = a.servings,
+            targetKcal = null, kcal = null, proteinG = null, carbsG = null, fatG = null,
+            mode = "servings",
+            ingredients = ep.recipe.ingredients.map { ing ->
+                val amount = ing.quantity
+                val unit = ing.unit
+                val q = if (amount != null && unit != null) Quantity(amount * factor, unit) else null
+                (q?.let { AmountFormat.format(it) + " " } ?: "") + ing.name + (ing.prep?.let { ", $it" } ?: "")
             },
         )
     }

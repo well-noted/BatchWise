@@ -172,7 +172,15 @@ data class AuditView(
 }
 
 @Serializable
-private data class Health(val status: String, val recipes: Int, val people: Int)
+private data class Health(
+    val status: String,
+    val recipes: Int,
+    val people: Int,
+    /** USDA foods available to the server; 0 means the food database is missing. */
+    val usdaFoods: Int,
+    /** Things the phone should show, e.g. a missing food database. */
+    val warnings: List<String> = emptyList(),
+)
 
 fun Application.batchWiseModule(
     service: BatchWiseService,
@@ -211,7 +219,10 @@ fun Application.batchWiseModule(
     routing {
         get("/api/health") {
             val s = service.snapshot
-            call.respondJson(HttpStatusCode.OK, Health("ok", s.library.recipes.size, s.data.household.people.size))
+            call.respondJson(
+                HttpStatusCode.OK,
+                Health("ok", s.library.recipes.size, s.data.household.people.size, service.usda?.size ?: 0, listOfNotNull(service.foodDatabaseWarning)),
+            )
         }
 
         // A new phone redeems the code from a pairing QR here. Public: the code is the credential.
@@ -290,7 +301,7 @@ fun Application.batchWiseModule(
                 val (ep, problems) = service.portions(call.parameters["id"]!!, people, q["date"] ?: today(), q["occasion"] ?: "dinner")
                 call.respondJson(HttpStatusCode.OK, buildJsonObject {
                     put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
-                    put("problems", problems.joinToString("; "))
+                    put("problems", problems.joinToString("; ") { it.describe() })
                 })
             }
             post("/recipes") {

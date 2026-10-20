@@ -69,17 +69,17 @@ data class RecipeSource(
 
 @Serializable
 data class Recipe(
-    val id: String,
-    val title: String,
+    override val id: String,
+    override val title: String,
     /** The number of servings the listed quantities make. */
     val servings: Double,
     val ingredients: List<RecipeIngredient>,
     val steps: List<Step> = emptyList(),
     val intro: String? = null,
     val version: Int = 1,
-    /** Set when this recipe is a fork of another. */
-    val parentId: String? = null,
-    val tags: Set<String> = emptySet(),
+    /** Set when this recipe is a fork or variation of another. */
+    override val parentId: String? = null,
+    override val tags: Set<String> = emptySet(),
     val prepMinutes: Int? = null,
     val storage: Storage = Storage(),
     val source: RecipeSource = RecipeSource("manual"),
@@ -88,7 +88,7 @@ data class Recipe(
     val declaredNutritionPerServing: Nutrients? = null,
     /** True when [servings] was guessed during import and should be confirmed. */
     val servingsInferred: Boolean = false,
-) {
+) : RecipeRef {
     init {
         require(servings > 0) { "servings must be positive" }
     }
