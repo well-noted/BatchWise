@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.batchWiseModule
 import io.ktor.server.cio.CIO
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
@@ -39,7 +40,8 @@ Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PO
              BATCHWISE_PUBLIC_URL (e.g. https://nas.tail1234.ts.net, used in pairing QR codes),
              BATCHWISE_NAME (shown on the phone when pairing; default BatchWise),
              BATCHWISE_WALMART_CONSUMER_ID, BATCHWISE_WALMART_KEY_VERSION, BATCHWISE_WALMART_PRIVATE_KEY
-             (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search
+             (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search,
+             BATCHWISE_ASSISTANT_CLAUDE / BATCHWISE_ASSISTANT_CODEX (paths to the CLIs): phone chat with a local agent
 """
 
 fun main(args: Array<String>) {
@@ -75,8 +77,20 @@ private fun serve(config: Config) {
     }
     println("BatchWise server on http://${config.host}:${config.port}  (data: ${config.dataDir.toAbsolutePath()})")
     println("MCP endpoint: /mcp   REST: /api   Allowed hosts: ${config.allowedHosts.joinToString()}")
-    embeddedServer(CIO, host = config.host, port = config.port) {
-        batchWiseModule(service, config, fetcher)
+    val assistant = io.github.wellnoted.batchwise.server.web.defaultAssistant(config)
+    println(
+        if (assistant == null) "Assistant bridge: off (set BATCHWISE_ASSISTANT_CLAUDE and/or BATCHWISE_ASSISTANT_CODEX to enable)"
+        else "Assistant bridge: " + assistant.availability().agents.joinToString { it.name },
+    )
+    embeddedServer(
+        CIO,
+        configure = {
+            connector { port = config.port; host = config.host }
+            // Assistant turns can take minutes; don't drop the phone's connection meanwhile.
+            connectionIdleTimeoutSeconds = (config.assistant.timeoutSeconds + 60).toInt()
+        },
+    ) {
+        batchWiseModule(service, config, fetcher, assistant)
     }.start(wait = true)
 }
 

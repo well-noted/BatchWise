@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.core.state
 
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
@@ -12,6 +13,7 @@ import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.shopping.Product
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
 
 /**
  * One atomic edit to household data. Every write, on the phone or the server,
@@ -148,7 +150,16 @@ sealed interface Change {
     @Serializable @SerialName("upsert_plan_entry")
     data class UpsertPlanEntry(val entry: PlanEntry, val position: Int? = null) : Change {
         override val domain get() = Domain.PLAN
-        override fun describe() = "Plan ${entry.date} ${entry.occasionId}: ${entry.source} for ${entry.attendees.joinToString { it.personId }}"
+        override fun describe(): String {
+            val what = when (val src = entry.source) {
+                is MealSource.FromRecipe -> "recipe ${src.recipeId}"
+                is MealSource.Leftover -> "leftover ${src.inventoryItemId}"
+                is MealSource.External -> src.name + (src.nutrients?.let { " (${it.kcal.roundToInt()} kcal)" } ?: "")
+                MealSource.Skip -> "skip"
+            }
+            val who = entry.attendees.joinToString { a -> if (a.servings == 1.0) a.personId else "${a.personId} ×${a.servings}" }
+            return "Plan ${entry.date} ${entry.occasionId}: $what for $who"
+        }
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(entry, position) { it.id }))
         override fun keys(before: Snapshot) = setOf("plan:${entry.id}")
         override fun inverse(before: Snapshot) =

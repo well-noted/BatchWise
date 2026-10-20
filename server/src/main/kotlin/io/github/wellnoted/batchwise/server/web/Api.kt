@@ -13,6 +13,13 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
+import io.github.wellnoted.batchwise.server.assistant.AssistantAvailability
+import io.github.wellnoted.batchwise.server.assistant.AssistantException
+import io.github.wellnoted.batchwise.server.assistant.AssistantService
+import io.github.wellnoted.batchwise.server.assistant.AssistantTurnRequest
+import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
+import io.github.wellnoted.batchwise.server.assistant.CodexAgent
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
@@ -78,9 +85,10 @@ private val PrincipalKey = AttributeKey<Principal>("batchwise.principal")
 val ApplicationCall.principal: Principal get() = attributes[PrincipalKey]
 
 /** Resolves a bearer token to a principal. */
-class TokenAuth(private val service: BatchWiseService, private val config: Config) {
+class TokenAuth(private val service: BatchWiseService, private val config: Config, private val assistant: AssistantService? = null) {
     fun authenticate(authorization: String?): Principal? {
         val token = authorization?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim() ?: return null
+        assistant?.let { if (it.owns(token)) return it.principal }
         config.adminToken?.let { if (Tokens.matches(token, Tokens.hash(it))) return Principal.admin("env-admin", "admin") }
         val record = service.store.tokens.firstOrNull { Tokens.matches(token, it.hash) } ?: return null
         return Principal(record.id, record.name, record.scopes, record.admin)
@@ -100,6 +108,18 @@ data class ConfirmMatchRequest(val name: String, val foodId: String)
 data class PairRequest(val code: String, val deviceName: String = "phone")
 
 private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
+
+/** Builds the assistant from config, or null when no agent CLI is configured. */
+fun defaultAssistant(config: Config): AssistantService? {
+    val a = config.assistant
+    val agents = buildMap<String, AssistantAgent> {
+        a.claude?.let { put("claude-code", ClaudeCodeAgent(it, a.timeoutSeconds, a.claudeArgs)) }
+        a.codex?.let { put("codex", CodexAgent(it, a.timeoutSeconds, a.codexArgs)) }
+    }
+    if (agents.isEmpty()) return null
+    // The agents run on this machine, so they reach MCP over loopback, which DNS-rebinding protection allows.
+    return AssistantService(agents, "http://127.0.0.1:${config.port}/mcp")
+}
 
 @Serializable
 data class ProductQuoteView(
@@ -138,12 +158,18 @@ data class AuditView(
 @Serializable
 private data class Health(val status: String, val recipes: Int, val people: Int)
 
-fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetcher: PageFetcher) {
-    val auth = TokenAuth(service, config)
+fun Application.batchWiseModule(
+    service: BatchWiseService,
+    config: Config,
+    fetcher: PageFetcher,
+    assistant: AssistantService? = defaultAssistant(config),
+) {
+    val auth = TokenAuth(service, config, assistant)
     val devices = Devices(service.store)
 
     install(StatusPages) {
         exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
+        exception<AssistantException> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "assistant error")) }
         exception<TooManyAttemptsException> { call, e -> call.respondJson(HttpStatusCode.TooManyRequests, ErrorBody(e.message ?: "slow down")) }
         exception<ConflictException> { call, e -> call.respondJson(HttpStatusCode.Conflict, ErrorBody(e.message ?: "conflict")) }
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
@@ -190,6 +216,17 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
                 val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes))
                 call.respondJson(HttpStatusCode.OK, offer.copy(qrSvg = QrText.svg(offer.uri)))
             }
+            // The phone's chat with a local agent CLI (Claude Code or Codex) that works through the MCP tools.
+            get("/assistant") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, assistant?.availability() ?: AssistantAvailability(emptyList()))
+            }
+            post("/assistant/turn") {
+                requireAdmin(call.principal)
+                val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
+                call.respondJson(HttpStatusCode.OK, a.turn(call.receiveJson(AssistantTurnRequest.serializer())))
+            }
+
             get("/devices") {
                 requireAdmin(call.principal)
                 call.respondJson(HttpStatusCode.OK, devices.list(), ListSerializer(DeviceView.serializer()))

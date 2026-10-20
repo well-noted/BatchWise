@@ -45,6 +45,10 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_WALMART_KEY_VERSION` | *(none)* | The key version Walmart.io shows for your uploaded public key |
 | `BATCHWISE_WALMART_PRIVATE_KEY` | *(none)* | Path to the matching private key (PEM) |
 | `BATCHWISE_WALMART_PUBLISHER_ID` | *(none)* | Optional Impact publisher id, only needed for referral fees |
+| `BATCHWISE_ASSISTANT_CLAUDE` | *(none)* | Path to the `claude` (Claude Code) executable, which turns on phone chat with Claude Code |
+| `BATCHWISE_ASSISTANT_CODEX` | *(none)* | Path to the `codex` executable, which turns on phone chat with Codex |
+| `BATCHWISE_ASSISTANT_TIMEOUT_SECONDS` | `240` | Longest a chat turn may run before it's stopped |
+| `BATCHWISE_ASSISTANT_CLAUDE_ARGS`, `…_CODEX_ARGS` | *(none)* | Extra space-separated arguments, e.g. `--max-turns 20` |
 
 ## Food database
 
@@ -97,6 +101,48 @@ The request signing follows Walmart's published scheme. It has been tested
 against a stub that verifies the signature, but not yet against Walmart
 itself. If the first real search fails with a 401, check the consumer id and
 key version first.
+
+## Assistant bridge: chat from the phone (optional)
+
+The phone app's assistant can talk to **Claude Code** or **Codex** running on
+the server machine. It uses the subscription sign-in those tools already have,
+so no API key is needed. The agent works only through the BatchWise MCP
+tools: it can log a photo of lunch, plan meals, save recipes and map products.
+The phone syncs the results afterwards.
+
+1. **Install and sign in the CLI** on the machine that runs the server, as the
+   same user the server runs as. Run `claude` or `codex` once interactively to
+   sign in.
+2. **Point the server at the executable** and restart:
+   ```sh
+   BATCHWISE_ASSISTANT_CLAUDE=/home/me/.local/bin/claude
+   BATCHWISE_ASSISTANT_CODEX=/usr/local/bin/codex
+   ```
+   On Windows, use the real `.exe`, not npm's `.cmd` wrapper, which drops
+   empty arguments. For example, `C:\Users\me\.local\bin\claude.exe`, or
+   for Codex the `codex.exe` under
+   `node_modules\@openai\codex-win32-x64\vendor\…`.
+   The log shows `Assistant bridge: Claude Code, Codex`.
+3. **Docker caveat:** the CLIs need their sign-in inside the container, so the
+   bridge is easiest when the server runs directly on your PC. Running it in
+   Docker means installing and signing in the CLI inside the image.
+
+Turns go through `POST /api/assistant/turn`, and `GET /api/assistant` lists
+the available agents. Only device tokens can use either.
+
+**How it's locked down:**
+
+| Concern | Safeguard |
+| --- | --- |
+| Tool access | Each turn runs the CLI in a fresh private temp directory with only the BatchWise MCP server. Claude Code runs with `--tools ""` (no shell, files or web), `--strict-mcp-config`, `--allowedTools mcp__batchwise` and `--permission-mode dontAsk`. Codex runs in a read-only sandbox with approvals off, and the bridge declines any approval request. |
+| Credentials | The agent gets its own token, held in memory and new on every server start. The phone's token is never passed on. For Claude Code the token sits in an owner-only file; for Codex it's an environment variable. Neither puts it on the command line. |
+| What it can change | That token can change recipes, the plan and lists **directly**, and every change is audited and undoable. It can only *read* the household and inventory. |
+| Abuse limits | At most 4 images of up to 5 MB each, two turns at once, one turn per conversation at a time, and long turns are stopped with a note. |
+
+Tested with Claude Code 2.1 (a real turn that logged a meal, resumed a
+conversation and read an image) and with Codex 0.163's app-server protocol
+(connecting to the MCP tools). A full Codex turn hasn't been run yet, because
+it needs a signed-in account.
 
 ## Pair a phone
 

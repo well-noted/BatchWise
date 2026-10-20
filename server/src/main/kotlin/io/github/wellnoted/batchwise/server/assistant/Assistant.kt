@@ -1,0 +1,215 @@
+package io.github.wellnoted.batchwise.server.assistant
+
+import io.github.wellnoted.batchwise.core.state.Domain
+import io.github.wellnoted.batchwise.server.auth.Access
+import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.auth.Tokens
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+
+class AssistantException(message: String, val status: Int = 502) : RuntimeException(message)
+
+@Serializable
+data class AssistantImage(val mimeType: String, val base64: String)
+
+@Serializable
+data class AssistantTurnRequest(
+    /** Null starts a new conversation. Otherwise the id returned by the previous turn. */
+    val sessionId: String? = null,
+    /** "claude-code" or "codex". */
+    val agent: String = "claude-code",
+    val model: String? = null,
+    val text: String,
+    val images: List<AssistantImage> = emptyList(),
+    /** The phone's local date and zone, so "today's lunch" means the right day. */
+    val today: String? = null,
+    val timezone: String? = null,
+)
+
+@Serializable
+data class AssistantAction(val summary: String, val tool: String, val isError: Boolean)
+
+@Serializable
+data class AssistantTurnResponse(val sessionId: String, val text: String, val actions: List<AssistantAction>)
+
+@Serializable
+data class AssistantAgentInfo(val id: String, val name: String)
+
+@Serializable
+data class AssistantAvailability(val agents: List<AssistantAgentInfo>)
+
+/** A decoded, validated image ready to hand to a CLI. */
+class TurnImage(val mimeType: String, val bytes: ByteArray) {
+    val extension: String get() = when (mimeType) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        else -> "jpg"
+    }
+}
+
+/** One turn as an agent runner sees it. */
+class TurnInput(
+    val sessionId: String?,
+    val model: String?,
+    val text: String,
+    val images: List<TurnImage>,
+    val systemPrompt: String,
+    /** The MCP endpoint and the assistant's own token, never the phone's. */
+    val mcpUrl: String,
+    val mcpToken: String,
+)
+
+class TurnOutput(val sessionId: String, val text: String, val actions: List<AssistantAction>)
+
+/** A local CLI that can hold a conversation and use the BatchWise MCP tools. */
+interface AssistantAgent {
+    val id: String
+    val displayName: String
+    suspend fun turn(input: TurnInput): TurnOutput
+}
+
+/**
+ * Runs assistant turns for household devices. Each agent gets the server's own
+ * MCP endpoint and a dedicated, in-memory token whose scopes let its edits
+ * apply directly (and stay undoable through the audit log), without letting it
+ * change household settings.
+ */
+class AssistantService(
+    private val agents: Map<String, AssistantAgent>,
+    private val mcpUrl: String,
+    maxConcurrentTurns: Int = 2,
+) {
+    /** Never written to disk; a new one is minted each time the server starts. */
+    private val token = Tokens.generate()
+    private val tokenHash = Tokens.hash(token)
+    private val sessionLocks = ConcurrentHashMap<String, Mutex>()
+    private val slots = Semaphore(maxConcurrentTurns)
+
+    val principal = Principal(
+        id = "assistant", name = "assistant",
+        scopes = mapOf(
+            Domain.RECIPES to Access.DIRECT, Domain.PLAN to Access.DIRECT, Domain.LISTS to Access.DIRECT,
+            Domain.HOUSEHOLD to Access.READ, Domain.INVENTORY to Access.READ,
+        ),
+        admin = false,
+    )
+
+    /** True when [token] is the assistant's own MCP token. */
+    fun owns(token: String) = Tokens.matches(token, tokenHash)
+
+    fun availability() = AssistantAvailability(agents.values.map { AssistantAgentInfo(it.id, it.displayName) })
+
+    suspend fun turn(req: AssistantTurnRequest): AssistantTurnResponse {
+        val agent = agents[req.agent]
+            ?: throw AssistantException(
+                if (agents.isEmpty()) "no assistant is configured on this server"
+                else "agent '${req.agent}' isn't available here; this server offers ${agents.keys.joinToString()}",
+                status = 404,
+            )
+        val text = req.text.trim()
+        require(text.isNotEmpty() || req.images.isNotEmpty()) { "say something or attach a photo" }
+        require(text.length <= MAX_TEXT) { "message is longer than $MAX_TEXT characters" }
+        require(req.sessionId == null || SESSION_ID.matches(req.sessionId)) { "invalid sessionId" }
+        require(req.model == null || MODEL.matches(req.model)) { "invalid model name" }
+        val images = decodeImages(req.images)
+
+        val context = buildString {
+            if (req.today != null) append("Today is ${req.today}")
+            if (req.timezone != null) append(if (isEmpty()) "Time zone: ${req.timezone}" else " (${req.timezone})")
+            if (isNotEmpty()) append(".\n\n")
+        }
+        val input = TurnInput(req.sessionId, req.model, context + text, images, SYSTEM_PROMPT, mcpUrl, token)
+
+        val lock = req.sessionId?.let { sessionLocks.getOrPut(it) { Mutex() } }
+        val out = slots.withPermit {
+            if (lock != null) lock.withLock { agent.turn(input) } else agent.turn(input)
+        }
+        return AssistantTurnResponse(out.sessionId, scrub(out.text), out.actions.map { it.copy(summary = scrub(it.summary)) })
+    }
+
+    /** Belt and braces: the token never appears in anything returned to the phone. */
+    private fun scrub(s: String) = s.replace(token, "[redacted]")
+
+    companion object {
+        const val MAX_IMAGES = 4
+        const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
+        const val MAX_TEXT = 8_000
+        private val ALLOWED_TYPES = setOf("image/jpeg", "image/png", "image/webp", "image/gif")
+        private val SESSION_ID = Regex("^[A-Za-z0-9._:-]{1,128}$")
+        private val MODEL = Regex("^[A-Za-z0-9._:\\[\\]-]{1,80}$")
+
+        fun decodeImages(images: List<AssistantImage>): List<TurnImage> {
+            require(images.size <= MAX_IMAGES) { "at most $MAX_IMAGES images per message" }
+            return images.mapIndexed { i, img ->
+                val type = img.mimeType.lowercase()
+                require(type in ALLOWED_TYPES) { "image ${i + 1}: unsupported type '${img.mimeType}'" }
+                val bytes = runCatching { Base64.getMimeDecoder().decode(img.base64) }
+                    .getOrElse { throw IllegalArgumentException("image ${i + 1} isn't valid base64") }
+                require(bytes.size <= MAX_IMAGE_BYTES) { "image ${i + 1} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB" }
+                require(bytes.isNotEmpty()) { "image ${i + 1} is empty" }
+                TurnImage(type, bytes)
+            }
+        }
+
+        val SYSTEM_PROMPT = """
+            You are the BatchWise kitchen assistant, chatting with a household member from the BatchWise phone app.
+            Work only through the BatchWise tools; you have no shell or files. Your edits apply immediately and can be undone from the app's history.
+
+            Photos of meals:
+            - Work out what's on the plate and roughly how much. Log it with set_meal for the right date, occasion and person, using external_name plus your kcal, protein_g, carbs_g and fat_g estimates.
+            - If it's clearly something cooked at home, look for an existing recipe first (search_recipes). If there's none and the user wants to keep it, save one with save_recipe and tag it "from-photo".
+            - For restaurant or packaged food, estimate the nutrition directly; don't create a recipe.
+
+            Otherwise:
+            - Use get_household to learn who's who, their targets and the occasion ids before planning.
+            - Portions are computed per person by BatchWise. Never hand-scale recipes.
+            - Keep replies short and concrete: say what you changed, with the key numbers.
+            - If something is ambiguous (which day, who ate it), make a sensible assumption, say what you assumed, and offer to change it.
+        """.trimIndent()
+
+        // ---- shared output helpers ----
+
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** Turns a BatchWise tool name and its result text into a line for the phone. */
+        fun summarize(tool: String, resultText: String?, isError: Boolean): AssistantAction {
+            val name = tool.removePrefix("mcp__batchwise__")
+            val text = resultText?.trim().orEmpty()
+            if (isError || text.startsWith("Error")) {
+                return AssistantAction(text.removePrefix("Error:").trim().ifEmpty { "$name failed" }.take(200), name, true)
+            }
+            val parsed = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
+            val result = (parsed?.get("result") as? JsonObject) ?: parsed
+            val changes = (result?.get("changes") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            val status = (result?.get("status") as? JsonPrimitive)?.contentOrNull
+            val summary = when {
+                changes.isNotEmpty() -> (if (status == "proposed") "Proposed: " else "") + changes.first() +
+                    if (changes.size > 1) " (+${changes.size - 1} more)" else ""
+                else -> READ_LABELS[name] ?: name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            }
+            return AssistantAction(summary.take(200), name, false)
+        }
+
+        private val READ_LABELS = mapOf(
+            "get_household" to "Looked up the household",
+            "search_recipes" to "Searched recipes",
+            "get_recipe" to "Read a recipe",
+            "get_plan" to "Checked the plan",
+            "get_inventory" to "Checked the inventory",
+            "build_shopping_list" to "Built the shopping list",
+            "search_foods" to "Searched foods",
+            "search_products" to "Searched products",
+        )
+    }
+}
