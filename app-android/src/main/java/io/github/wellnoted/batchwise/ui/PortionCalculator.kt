@@ -54,6 +54,12 @@ internal fun PortionCalculatorDialog(
     }
     val show = if (unit == WeighIn.GRAMS) WeightUnits.GRAMS else WeightUnits.OUNCES
     val portions = CookedSplit.split(grams, shares)
+    fun fmt(g: Double): String = if (unit != WeighIn.POUNDS) Measures.weight(g, show) else {
+        val oz = Math.round(g / G_PER_OZ * 10) / 10.0
+        val lb = (oz / 16).toInt()
+        val rest = Math.round((oz - lb * 16) * 10) / 10.0
+        if (lb == 0) "$rest oz" else "$lb lb" + if (rest > 0) " $rest oz" else ""
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -80,11 +86,11 @@ internal fun PortionCalculatorDialog(
                         Column {
                             Text(nameOf(p.personId), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Eats ${Measures.weight(p.perPortionGrams, show)} per portion" +
+                                "Eats ${fmt(p.perPortionGrams)} per portion" +
                                     if (p.containers > 1) ", ${p.containers} portions" else "",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            if (p.containers > 1) Text("(Total ${Measures.weight(p.totalGrams, show)})", style = MaterialTheme.typography.bodySmall)
+                            if (p.containers > 1) Text("(Total ${fmt(p.totalGrams)})", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

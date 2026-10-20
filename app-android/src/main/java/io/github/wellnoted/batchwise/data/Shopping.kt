@@ -126,6 +126,7 @@ class RangeList(
             val notes = mutableListOf<String>()
             entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().forEach { id ->
                 val r = store.recipe(id) ?: return@forEach
+                if (entries.any { it.id in unscalable && (it.source as? MealSource.FromRecipe)?.recipeId == id }) return@forEach // said below
                 val n = r.ingredients.count { it.foodId == null && it.quantity != null }
                 if (n > 0) notes += "${r.title} has $n unmatched ingredient(s), so their amounts aren't scaled."
             }
