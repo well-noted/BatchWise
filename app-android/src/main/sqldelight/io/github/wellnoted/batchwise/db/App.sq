@@ -1,0 +1,285 @@
+-- The app's own database. Engine models are stored as JSON (core serializers,
+-- see AppJson) next to the few columns the UI filters and sorts on.
+
+CREATE TABLE recipe (
+    id TEXT NOT NULL PRIMARY KEY,
+    title TEXT NOT NULL,
+    -- Lowercased title plus ingredient names.
+    search_text TEXT NOT NULL,
+    -- Tags wrapped in '|', e.g. '|meal-prep|soup|', so one LIKE finds a tag.
+    tags TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    external_id TEXT,
+    unmatched_count INTEGER NOT NULL,
+    image_path TEXT,
+    prep_minutes INTEGER,
+    -- Set on a size variant: the id of the canonical recipe it repeats.
+    variant_of TEXT,
+    json TEXT NOT NULL
+);
+
+CREATE INDEX recipe_title ON recipe(title);
+CREATE INDEX recipe_source ON recipe(source_kind, external_id);
+
+CREATE TABLE food (
+    id TEXT NOT NULL PRIMARY KEY,
+    json TEXT NOT NULL
+);
+
+-- Matches a person confirmed. Automatic picks are never stored here.
+CREATE TABLE ingredient_match (
+    name TEXT NOT NULL PRIMARY KEY,
+    food_id TEXT NOT NULL
+);
+
+-- The review queue from the last matching pass: one row per unmatched name.
+CREATE TABLE match_review (
+    name TEXT NOT NULL PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    occurrences INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    candidates_json TEXT NOT NULL,
+    skipped INTEGER NOT NULL DEFAULT 0
+);
+
+-- Matched lines whose unit the food can't convert, e.g. "1 can" with no can weight.
+CREATE TABLE unit_problem (
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    occurrences INTEGER NOT NULL,
+    PRIMARY KEY (name, unit)
+);
+
+CREATE TABLE household (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    json TEXT NOT NULL
+);
+
+CREATE TABLE plan_entry (
+    id TEXT NOT NULL PRIMARY KEY,
+    date TEXT NOT NULL,
+    occasion_id TEXT NOT NULL,
+    json TEXT NOT NULL
+);
+
+CREATE INDEX plan_entry_date ON plan_entry(date);
+
+CREATE TABLE list_check (
+    list_key TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    PRIMARY KEY (list_key, item_key)
+);
+
+CREATE TABLE cart_push (
+    provider_id TEXT NOT NULL,
+    list_key TEXT NOT NULL,
+    json TEXT NOT NULL,
+    PRIMARY KEY (provider_id, list_key)
+);
+
+CREATE TABLE inventory_item (
+    id TEXT NOT NULL PRIMARY KEY,
+    json TEXT NOT NULL
+);
+
+-- Every applied batch of core Changes: the undo history and the sync outbox.
+CREATE TABLE change_log (
+    local_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    changes_json TEXT NOT NULL,
+    inverse_json TEXT NOT NULL,
+    -- JSON array of record keys, e.g. ["plan:2026-10-19:dinner:ande+thomas"].
+    keys TEXT NOT NULL,
+    pushed INTEGER NOT NULL DEFAULT 0,
+    -- Set when this batch undid another one.
+    undo_of INTEGER
+);
+
+CREATE TABLE meta (
+    key TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- recipe
+
+upsertRecipe:
+INSERT OR REPLACE INTO recipe(id, title, search_text, tags, source_kind, external_id, unmatched_count, image_path, prep_minutes, variant_of, json)
+VALUES ?;
+
+recipeJson:
+SELECT json FROM recipe WHERE id = ?;
+
+recipeRow:
+SELECT * FROM recipe WHERE id = ?;
+
+allRecipeJson:
+SELECT json FROM recipe;
+
+recipeIds:
+SELECT id FROM recipe;
+
+recipeSummaries:
+SELECT id, title, search_text, tags, unmatched_count, image_path, prep_minutes, variant_of FROM recipe ORDER BY title COLLATE NOCASE, id;
+
+recipeCount:
+SELECT count(*) FROM recipe;
+
+imagePath:
+SELECT image_path FROM recipe WHERE id = ?;
+
+setImagePath:
+UPDATE recipe SET image_path = ? WHERE id = ?;
+
+setVariantOf:
+UPDATE recipe SET variant_of = ? WHERE id = ?;
+
+clearVariants:
+UPDATE recipe SET variant_of = NULL;
+
+deleteRecipe:
+DELETE FROM recipe WHERE id = ?;
+
+-- Recipes with an unmatched line that may have this ingredient name (callers re-check exactly).
+recipesMentioning:
+SELECT json FROM recipe WHERE unmatched_count > 0 AND instr(search_text, ?) > 0;
+
+recipesContaining:
+SELECT json FROM recipe WHERE instr(search_text, ?) > 0;
+
+recipesBySource:
+SELECT id, json FROM recipe WHERE source_kind = ?;
+
+-- food
+
+upsertFood:
+INSERT OR REPLACE INTO food(id, json) VALUES (?, ?);
+
+deleteFood:
+DELETE FROM food WHERE id = ?;
+
+foodJson:
+SELECT json FROM food WHERE id = ?;
+
+allFoodJson:
+SELECT json FROM food;
+
+-- matching
+
+confirmMatch:
+INSERT OR REPLACE INTO ingredient_match(name, food_id) VALUES (?, ?);
+
+forgetMatch:
+DELETE FROM ingredient_match WHERE name = ?;
+
+allMatches:
+SELECT name, food_id FROM ingredient_match;
+
+clearReview:
+DELETE FROM match_review;
+
+insertReview:
+INSERT OR REPLACE INTO match_review(name, display_name, occurrences, status, candidates_json, skipped) VALUES ?;
+
+reviewQueue:
+SELECT * FROM match_review ORDER BY skipped, occurrences DESC, name;
+
+deleteReview:
+DELETE FROM match_review WHERE name = ?;
+
+skipReview:
+UPDATE match_review SET skipped = 1 WHERE name = ?;
+
+skippedNames:
+SELECT name FROM match_review WHERE skipped = 1;
+
+clearUnitProblems:
+DELETE FROM unit_problem;
+
+insertUnitProblem:
+INSERT OR REPLACE INTO unit_problem(name, unit, occurrences) VALUES (?, ?, ?);
+
+unitProblems:
+SELECT * FROM unit_problem ORDER BY occurrences DESC, name;
+
+-- household
+
+householdJson:
+SELECT json FROM household WHERE id = 1;
+
+setHousehold:
+INSERT OR REPLACE INTO household(id, json) VALUES (1, ?);
+
+-- plan
+
+upsertPlanEntry:
+INSERT OR REPLACE INTO plan_entry(id, date, occasion_id, json) VALUES (?, ?, ?, ?);
+
+deletePlanEntry:
+DELETE FROM plan_entry WHERE id = ?;
+
+planEntriesBetween:
+SELECT json FROM plan_entry WHERE date BETWEEN ? AND ? ORDER BY date, occasion_id, id;
+
+-- shopping
+
+setCheck:
+INSERT OR REPLACE INTO list_check(list_key, item_key, checked) VALUES (?, ?, ?);
+
+checksFor:
+SELECT item_key FROM list_check WHERE list_key = ? AND checked = 1;
+
+cartPush:
+SELECT json FROM cart_push WHERE provider_id = ? AND list_key = ?;
+
+setCartPush:
+INSERT OR REPLACE INTO cart_push(provider_id, list_key, json) VALUES (?, ?, ?);
+
+deleteCartPush:
+DELETE FROM cart_push WHERE provider_id = ? AND list_key = ?;
+
+-- inventory
+
+inventoryJson:
+SELECT json FROM inventory_item WHERE id = ?;
+
+allInventoryJson:
+SELECT json FROM inventory_item;
+
+upsertInventory:
+INSERT OR REPLACE INTO inventory_item(id, json) VALUES (?, ?);
+
+deleteInventory:
+DELETE FROM inventory_item WHERE id = ?;
+
+-- change log
+
+planEntryJson:
+SELECT json FROM plan_entry WHERE id = ?;
+
+appendChange:
+INSERT INTO change_log(at, summary, changes_json, inverse_json, keys, pushed, undo_of) VALUES (?, ?, ?, ?, ?, 0, ?);
+
+lastChangeId:
+SELECT last_insert_rowid();
+
+changeEntry:
+SELECT * FROM change_log WHERE local_id = ?;
+
+changesAfter:
+SELECT local_id, summary, keys, undo_of FROM change_log WHERE local_id > ? ORDER BY local_id;
+
+undoneIds:
+SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL;
+
+recentChanges:
+SELECT local_id, at, summary, pushed, undo_of FROM change_log ORDER BY local_id DESC LIMIT ?;
+
+-- meta
+
+meta:
+SELECT value FROM meta WHERE key = ?;
+
+setMeta:
+INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?);

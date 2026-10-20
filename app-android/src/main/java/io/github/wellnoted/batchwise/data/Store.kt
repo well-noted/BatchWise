@@ -1,0 +1,395 @@
+package io.github.wellnoted.batchwise.data
+
+import app.cash.sqldelight.db.SqlDriver
+import io.github.wellnoted.batchwise.core.cart.CartPush
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.IsoDate
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.matching.Candidate
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.db.AppDatabase
+import io.github.wellnoted.batchwise.db.AppQueries
+import io.github.wellnoted.batchwise.db.Match_review
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.time.Instant
+import io.github.wellnoted.batchwise.db.Recipe as RecipeRow
+
+/** A recipe as the browse list needs it, without decoding the JSON. */
+data class RecipeSummary(
+    val id: String,
+    val title: String,
+    val searchText: String,
+    val tags: Set<String>,
+    val unmatchedCount: Int,
+    val imagePath: String?,
+    val prepMinutes: Int?,
+    val variantOf: String?,
+)
+
+@Serializable
+data class StoredCandidate(val foodId: String, val name: String, val score: Double)
+
+/** One name in the review queue. */
+data class ReviewItem(
+    val name: String,
+    val displayName: String,
+    val occurrences: Int,
+    /** NEEDS_REVIEW or NO_CANDIDATES. */
+    val status: String,
+    val candidates: List<StoredCandidate>,
+    val skipped: Boolean,
+)
+
+data class UnitProblem(val name: String, val unit: String, val occurrences: Int)
+
+/** One applied batch in the local change log. */
+data class LoggedBatch(val localId: Long, val at: String, val summary: String, val pushed: Boolean, val undoOf: Long?)
+
+class UndoRefused(message: String) : Exception(message)
+
+/**
+ * Everything the app keeps on the device.
+ *
+ * Household data changes only through [commit], which applies core [Change]s
+ * the way the server's `FileStore.commit` does and logs each batch with its
+ * inverse in `change_log` (the undo history and future sync outbox). Engine
+ * models are stored as JSON via [AppJson].
+ *
+ * Device bookkeeping (list checkoffs, cart pushes, photo paths, the matching
+ * review queue) is written directly and isn't logged.
+ *
+ * [changes] ticks after every write so screens can reload.
+ */
+class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) {
+    val db = AppDatabase(driver)
+    private val q: AppQueries = db.appQueries
+
+    private val _changes = MutableStateFlow(0L)
+    val changes: StateFlow<Long> = _changes.asStateFlow()
+
+    private val recipeCache = object : LinkedHashMap<String, Recipe>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Recipe>?) = size > 256
+    }
+
+    private fun changed() {
+        _changes.value++
+    }
+
+    private fun <T> write(body: () -> T): T {
+        val result = db.transactionWithResult { body() }
+        changed()
+        return result
+    }
+
+    // ---- Changes ----
+
+    /**
+     * Applies [changes] in one transaction: for each change, its keys and
+     * inverse are computed against the state just before it, then it's applied.
+     * The touched rows are written and one `change_log` row is appended.
+     * Returns the log id, or null when [changes] is empty.
+     */
+    fun commit(summary: String, changes: List<Change>, undoOf: Long? = null): Long? {
+        if (changes.isEmpty()) return null
+        return write {
+            val before = narrowSnapshot(changes)
+            var s = before
+            val inverses = mutableListOf<List<Change>>()
+            val keys = linkedSetOf<String>()
+            for (c in changes) {
+                keys += c.keys(s)
+                inverses += c.inverse(s)
+                s = c.apply(s)
+            }
+            persist(before, s)
+            q.appendChange(
+                at = clock().toString(),
+                summary = summary,
+                changes_json = AppJson.encodeToString(CHANGES, changes),
+                inverse_json = AppJson.encodeToString(CHANGES, inverses.asReversed().flatten()),
+                keys = AppJson.encodeToString(KEYS, keys.toList()),
+                undo_of = undoOf,
+            )
+            q.lastChangeId().executeAsOne()
+        }
+    }
+
+    /**
+     * The records [changes] can read, loaded into a [Snapshot]. Building the
+     * whole household (4,600 recipes) per edit would be slow, and each change
+     * only reads the records it names, plus the household and match memory.
+     *
+     * TODO(core): this mirrors what each Change reads. A `Change.reads()` (or
+     * keys before state) helper in core would let the app load exactly that
+     * without knowing each change type. List positions aren't kept: the tables
+     * have no order, so `position` on restore is ignored.
+     */
+    private fun narrowSnapshot(changes: List<Change>): Snapshot {
+        val recipeIds = linkedSetOf<String>()
+        val foodIds = linkedSetOf<String>()
+        val planIds = linkedSetOf<String>()
+        val inventoryIds = linkedSetOf<String>()
+        val recipes = linkedMapOf<String, Recipe>()
+        for (c in changes) when (c) {
+            is Change.UpsertRecipe -> recipeIds += c.recipe.id
+            is Change.DeleteRecipe -> recipeIds += c.id
+            is Change.UpsertFood -> foodIds += c.food.id
+            is Change.DeleteFood -> foodIds += c.id
+            is Change.UpsertPlanEntry -> planIds += c.entry.id
+            is Change.DeletePlanEntry -> planIds += c.id
+            is Change.UpsertInventoryItem -> inventoryIds += c.item.id
+            is Change.DeleteInventoryItem -> inventoryIds += c.id
+            is Change.RememberMatch -> {
+                // Every recipe with an unmatched line of this name. search_text holds normalised names.
+                val key = IngredientMatcher.normalizeName(c.name)
+                q.recipesMentioning(key).executeAsList().forEach { json ->
+                    val r = decodeRecipe(json)
+                    if (r.ingredients.any { it.foodId == null && IngredientMatcher.normalizeName(it.name) == key }) recipes[r.id] = r
+                }
+            }
+            is Change.AddSubstitutionFeedback, is Change.RemoveSubstitutionFeedback ->
+                throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
+            is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
+            is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood -> Unit
+        }
+        recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
+        return Snapshot(
+            library = BatchWiseDocument(
+                recipes = recipes.values.toList(),
+                foods = foodIds.mapNotNull { food(it) },
+            ),
+            data = HouseholdData(
+                household = household() ?: Household(),
+                plan = planIds.mapNotNull { id -> q.planEntryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlanEntry.serializer(), it) } },
+                inventory = inventoryIds.mapNotNull { id -> q.inventoryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(InventoryItem.serializer(), it) } },
+                ingredientMatches = confirmedMatches(),
+            ),
+        )
+    }
+
+    /** Writes the rows that differ between two narrow snapshots. */
+    private fun persist(before: Snapshot, after: Snapshot) {
+        diff(before.library.recipes, after.library.recipes, { it.id }, ::putRecipe) { id ->
+            q.deleteRecipe(id)
+            synchronized(recipeCache) { recipeCache.remove(id) }
+        }
+        diff(before.library.foods, after.library.foods, { it.id }, { q.upsertFood(it.id, AppJson.encodeToString(Food.serializer(), it)) }, q::deleteFood)
+        diff(before.data.plan, after.data.plan, { it.id }, { q.upsertPlanEntry(it.id, it.date, it.occasionId, AppJson.encodeToString(PlanEntry.serializer(), it)) }, q::deletePlanEntry)
+        diff(before.data.inventory, after.data.inventory, { it.id }, { q.upsertInventory(it.id, AppJson.encodeToString(InventoryItem.serializer(), it)) }, q::deleteInventory)
+        if (after.data.household != before.data.household) q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
+        val m0 = before.data.ingredientMatches
+        val m1 = after.data.ingredientMatches
+        (m0.keys - m1.keys).forEach(q::forgetMatch)
+        m1.forEach { (name, foodId) ->
+            if (m0[name] != foodId) {
+                q.confirmMatch(name, foodId)
+                q.deleteReview(name)
+            }
+        }
+    }
+
+    private fun <T> diff(before: List<T>, after: List<T>, id: (T) -> String, put: (T) -> Unit, delete: (String) -> Unit) {
+        val old = before.associateBy(id)
+        val new = after.associateBy(id)
+        (old.keys - new.keys).forEach(delete)
+        new.forEach { (k, v) -> if (old[k] != v) put(v) }
+    }
+
+    /**
+     * Undoes a logged batch by committing its inverse as a new batch. Refuses
+     * when a later batch touched the same records, as the server does, since
+     * undoing would silently clobber that later work.
+     */
+    fun undo(localId: Long): Long? {
+        val entry = q.changeEntry(localId).executeAsOneOrNull() ?: throw UndoRefused("No such change")
+        val undone = q.undoneIds().executeAsList().filterNotNull().toSet()
+        if (localId in undone) throw UndoRefused("Already undone")
+        val keys = AppJson.decodeFromString(KEYS, entry.keys).toSet()
+        val touching = q.changesAfter(localId).executeAsList().filter { l -> AppJson.decodeFromString(KEYS, l.keys).any(keys::contains) }
+        // A later change and its own undo cancel out, so neither blocks.
+        val later = touching.filter { l -> l.local_id !in undone && touching.none { it.local_id == l.undo_of } }
+        if (later.isNotEmpty()) throw UndoRefused("Later changes touched the same things: " + later.joinToString("; ") { it.summary } + ". Undo those first.")
+        val inverse = AppJson.decodeFromString(CHANGES, entry.inverse_json)
+        return commit("Undo: ${entry.summary}", inverse, undoOf = localId)
+    }
+
+    /** The newest batch that can still be undone: not an undo itself, not undone, not yet pushed. */
+    fun latestUndoable(): LoggedBatch? {
+        val undone = q.undoneIds().executeAsList().filterNotNull().toSet()
+        return recentChanges(50).firstOrNull { !it.pushed && it.undoOf == null && it.localId !in undone }
+    }
+
+    fun recentChanges(limit: Long): List<LoggedBatch> =
+        q.recentChanges(limit).executeAsList().map { LoggedBatch(it.local_id, it.at, it.summary, it.pushed != 0L, it.undo_of) }
+
+    fun loggedChanges(localId: Long): List<Change> =
+        q.changeEntry(localId).executeAsOneOrNull()?.let { AppJson.decodeFromString(CHANGES, it.changes_json) }.orEmpty()
+
+    // ---- Recipes ----
+
+    private fun decodeRecipe(json: String) = AppJson.decodeFromString(Recipe.serializer(), json)
+
+    fun recipe(id: String): Recipe? {
+        synchronized(recipeCache) { recipeCache[id]?.let { return it } }
+        val r = q.recipeJson(id).executeAsOneOrNull()?.let(::decodeRecipe) ?: return null
+        synchronized(recipeCache) { recipeCache[id] = r }
+        return r
+    }
+
+    private fun putRecipe(recipe: Recipe) {
+        val existing = q.recipeRow(recipe.id).executeAsOneOrNull()
+        q.upsertRecipe(
+            RecipeRow(
+                id = recipe.id,
+                title = recipe.title,
+                search_text = searchText(recipe),
+                tags = recipe.tags.sorted().joinToString("|", prefix = "|", postfix = "|"),
+                source_kind = recipe.source.kind,
+                external_id = recipe.source.externalId,
+                unmatched_count = recipe.ingredients.count { it.foodId == null }.toLong(),
+                // Device-local bookkeeping survives a recipe edit.
+                image_path = existing?.image_path,
+                prep_minutes = recipe.prepMinutes?.toLong(),
+                variant_of = existing?.variant_of,
+                json = AppJson.encodeToString(Recipe.serializer(), recipe),
+            ),
+        )
+        synchronized(recipeCache) { recipeCache[recipe.id] = recipe }
+    }
+
+    /** Recipes from one source kind (e.g. "app-export"), by id. */
+    fun recipesBySource(kind: String): Map<String, Recipe> =
+        q.recipesBySource(kind).executeAsList().associate { it.id to decodeRecipe(it.json) }
+
+    /** Visits every recipe without holding them all decoded at once. */
+    fun forEachRecipe(block: (Recipe) -> Unit) {
+        q.recipeIds().executeAsList().forEach { id -> q.recipeJson(id).executeAsOneOrNull()?.let { block(decodeRecipe(it)) } }
+    }
+
+    /** Visits recipes that have an ingredient line with this normalised name. */
+    fun forEachRecipeMentioning(key: String, block: (Recipe) -> Unit) {
+        q.recipesContaining(key).executeAsList().map(::decodeRecipe)
+            .filter { r -> r.ingredients.any { IngredientMatcher.normalizeName(it.name) == key } }
+            .forEach(block)
+    }
+
+    fun recipeCount(): Long = q.recipeCount().executeAsOne()
+
+    fun summaries(): List<RecipeSummary> = q.recipeSummaries().executeAsList().map {
+        RecipeSummary(
+            id = it.id, title = it.title, searchText = it.search_text,
+            tags = it.tags.split('|').filter(String::isNotEmpty).toSet(),
+            unmatchedCount = it.unmatched_count.toInt(), imagePath = it.image_path,
+            prepMinutes = it.prep_minutes?.toInt(), variantOf = it.variant_of,
+        )
+    }
+
+    fun imagePath(id: String): String? = q.imagePath(id).executeAsOneOrNull()?.image_path
+
+    fun setImagePath(id: String, path: String?) = write { q.setImagePath(path, id) }
+
+    /** Replaces all size-variant links: variant id → canonical id. */
+    fun setVariants(links: Map<String, String>) = write {
+        q.clearVariants()
+        links.forEach { (variant, canonical) -> q.setVariantOf(canonical, variant) }
+    }
+
+    // ---- Foods (user-defined and overrides) ----
+
+    fun food(id: String): Food? = q.foodJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(Food.serializer(), it) }
+
+    fun userFoods(): List<Food> = q.allFoodJson().executeAsList().map { AppJson.decodeFromString(Food.serializer(), it) }
+
+    // ---- Matching ----
+
+    /** Confirmed matches, keyed by [IngredientMatcher.normalizeName]. */
+    fun confirmedMatches(): Map<String, String> = q.allMatches().executeAsList().associate { it.name to it.food_id }
+
+    fun reviewQueue(): List<ReviewItem> = q.reviewQueue().executeAsList().map {
+        ReviewItem(
+            it.name, it.display_name, it.occurrences.toInt(), it.status,
+            AppJson.decodeFromString(ListSerializer(StoredCandidate.serializer()), it.candidates_json), it.skipped != 0L,
+        )
+    }
+
+    fun unitProblems(): List<UnitProblem> = q.unitProblems().executeAsList().map { UnitProblem(it.name, it.unit, it.occurrences.toInt()) }
+
+    fun skipReview(name: String) = write { q.skipReview(IngredientMatcher.normalizeName(name)) }
+
+    /** Replaces the review queue and unit problems with a fresh pass's results. Skips are kept. */
+    fun replaceReview(items: List<ReviewItem>, problems: List<UnitProblem>) = write {
+        val skipped = q.skippedNames().executeAsList().toSet()
+        q.clearReview()
+        items.forEach {
+            q.insertReview(
+                Match_review(
+                    it.name, it.displayName, it.occurrences.toLong(), it.status,
+                    AppJson.encodeToString(ListSerializer(StoredCandidate.serializer()), it.candidates),
+                    if (it.skipped || it.name in skipped) 1L else 0L,
+                ),
+            )
+        }
+        q.clearUnitProblems()
+        problems.forEach { q.insertUnitProblem(it.name, it.unit, it.occurrences.toLong()) }
+    }
+
+    /** Adds or replaces unit problems without clearing the others. */
+    fun putUnitProblems(problems: List<UnitProblem>) = write {
+        problems.forEach { q.insertUnitProblem(it.name, it.unit, it.occurrences.toLong()) }
+    }
+
+    // ---- Household ----
+
+    fun household(): Household? = q.householdJson().executeAsOneOrNull()?.let { AppJson.decodeFromString(Household.serializer(), it) }
+
+    // ---- Plan ----
+
+    fun planEntries(from: IsoDate, to: IsoDate): List<PlanEntry> =
+        q.planEntriesBetween(from, to).executeAsList().map { AppJson.decodeFromString(PlanEntry.serializer(), it) }
+
+    // ---- Inventory ----
+
+    fun inventory(): List<InventoryItem> = q.allInventoryJson().executeAsList().map { AppJson.decodeFromString(InventoryItem.serializer(), it) }
+
+    // ---- Shopping (device bookkeeping) ----
+
+    fun checkedItems(listKey: String): Set<String> = q.checksFor(listKey).executeAsList().toSet()
+
+    fun setChecked(listKey: String, itemKey: String, checked: Boolean) = write { q.setCheck(listKey, itemKey, if (checked) 1L else 0L) }
+
+    fun cartPush(providerId: String, listKey: String): CartPush? =
+        q.cartPush(providerId, listKey).executeAsOneOrNull()?.let { AppJson.decodeFromString(CartPush.serializer(), it) }
+
+    fun setCartPush(p: CartPush) = write { q.setCartPush(p.providerId, p.listKey, AppJson.encodeToString(CartPush.serializer(), p)) }
+
+    fun resetCartPush(providerId: String, listKey: String) = write { q.deleteCartPush(providerId, listKey) }
+
+    // ---- Meta ----
+
+    fun meta(key: String): String? = q.meta(key).executeAsOneOrNull()
+
+    fun setMeta(key: String, value: String) = write { q.setMeta(key, value) }
+
+    companion object {
+        private val CHANGES = ListSerializer(Change.serializer())
+        private val KEYS = ListSerializer(String.serializer())
+
+        /** The recipe's title plus its ingredient names, each normalised like [IngredientMatcher.normalizeName]. */
+        fun searchText(r: Recipe): String =
+            (listOf(r.title) + r.ingredients.map { it.name }).joinToString(" ") { IngredientMatcher.normalizeName(it) }
+
+        fun candidates(cs: List<Candidate>) = cs.map { StoredCandidate(it.foodId, it.name, it.score) }
+    }
+}

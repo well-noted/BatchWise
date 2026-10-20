@@ -3,8 +3,10 @@
 Builds `build/usda/foods.sqlite`, the compact nutrition database bundled with
 BatchWise, from USDA FoodData Central (public domain).
 
-The `.sqlite` file is a release asset and is never committed (`*.sqlite` and
-`build/` are gitignored).
+The Android app ships a copy as `app-android/src/main/assets/foods.sqlite`,
+which is committed so a fresh clone builds a working app (see
+`app-android/src/main/assets/README.md`). Other `.sqlite` files and `build/`
+are gitignored.
 
 ## Run
 

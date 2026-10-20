@@ -1,0 +1,157 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.matching.FoodSearch
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.matching.MatchSource
+import io.github.wellnoted.batchwise.core.matching.RecipeMatching
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class MatchSummary(
+    val distinctNames: Int,
+    val automatic: Int,
+    val remembered: Int,
+    val needsReview: Int,
+    val noCandidates: Int,
+    val recipesChanged: Int,
+    val linesMatched: Int,
+    val unitProblemNames: Int,
+    val portionable: Int,
+    val recipes: Int,
+    val millis: Long,
+)
+
+/**
+ * Ingredient matching over the whole library. Matches names, not lines:
+ * about 350 distinct names cover 47K lines, so each name is looked up once and
+ * then every recipe is matched from memory in one fast pass.
+ */
+class Matching(private val store: Store, private val catalog: AppCatalog) {
+
+    fun matcher(extra: Map<String, String> = emptyMap(), search: FoodSearch = catalog) = IngredientMatcher(search, store.confirmedMatches() + extra)
+
+    /**
+     * Remembers search results for one pass. Names still unmatched after the
+     * automatic picks would otherwise hit FTS again on every one of their
+     * lines (31K lines for ~220 names in a real export).
+     * TODO(core): RecipeMatching.apply could take precomputed IngredientMatches by name instead.
+     */
+    private class CachedSearch(private val inner: FoodSearch) : FoodSearch {
+        private val cache = HashMap<Pair<List<String>, Int>, List<Food>>()
+        override fun candidates(tokens: List<String>, limit: Int) = cache.getOrPut(tokens to limit) { inner.candidates(tokens, limit) }
+    }
+
+    /**
+     * 1. Collect the distinct unmatched names. 2. Match each once; automatic
+     * picks go into an in-memory map, never into `ingredient_match` (that's for
+     * people's confirmations). 3. Apply to every recipe and save the changed
+     * ones as [Change.UpsertRecipe] batches. 4. Refresh the review queue.
+     */
+    fun runFullPass(progress: (done: Int, total: Int) -> Unit = { _, _ -> }): MatchSummary {
+        val started = System.currentTimeMillis()
+        val occurrences = linkedMapOf<String, Int>()
+        val display = hashMapOf<String, String>()
+        store.forEachRecipe { r ->
+            r.ingredients.filter { it.foodId == null }.forEach {
+                val key = IngredientMatcher.normalizeName(it.name)
+                occurrences[key] = (occurrences[key] ?: 0) + 1
+                display.getOrPut(key) { it.name.trim() }
+            }
+        }
+
+        val search = CachedSearch(catalog)
+        val base = matcher(search = search)
+        val autoPicks = hashMapOf<String, String>()
+        val review = mutableListOf<ReviewItem>()
+        var remembered = 0
+        var noCandidates = 0
+        occurrences.keys.forEachIndexed { i, key ->
+            val m = base.match(display.getValue(key))
+            when (m.source) {
+                MatchSource.AUTOMATIC -> autoPicks[key] = m.foodId!!
+                MatchSource.REMEMBERED -> remembered++
+                MatchSource.NEEDS_REVIEW, MatchSource.NO_CANDIDATES -> {
+                    if (m.source == MatchSource.NO_CANDIDATES) noCandidates++
+                    review += ReviewItem(key, display.getValue(key), occurrences.getValue(key), m.source.name, Store.candidates(m.candidates), false)
+                }
+            }
+            progress(i + 1, occurrences.size * 2)
+        }
+
+        // Every name that can match is in memory now, so the apply pass never needs to search.
+        val fast = matcher(autoPicks, FoodSearch { _, _ -> emptyList() })
+        val pending = mutableListOf<Change>()
+        var recipesChanged = 0
+        var lines = 0
+        var portionable = 0
+        var recipes = 0
+        val unitCounts = linkedMapOf<Pair<String, String>, Int>()
+        val ids = store.summaries().map { it.id }
+        ids.forEachIndexed { i, id ->
+            val r = store.recipe(id) ?: return@forEachIndexed
+            recipes++
+            val result = if (r.ingredients.any { it.foodId == null }) RecipeMatching.apply(r, fast, catalog) else null
+            val after = result?.recipe ?: r
+            if (result != null && result.matched > 0) {
+                recipesChanged++
+                lines += result.matched
+                pending += Change.UpsertRecipe(after)
+                if (pending.size >= BATCH) {
+                    store.commit("Match ingredients automatically", pending.toList()); pending.clear()
+                }
+            }
+            unitProblemsOf(after).forEach { unitCounts[it] = (unitCounts[it] ?: 0) + 1 }
+            if (isPortionable(after)) portionable++
+            if (i % 50 == 0) progress(occurrences.size + i * occurrences.size / ids.size.coerceAtLeast(1), occurrences.size * 2)
+        }
+        if (pending.isNotEmpty()) store.commit("Match ingredients automatically", pending.toList())
+        store.replaceReview(review, unitCounts.map { (k, n) -> UnitProblem(k.first, k.second, n) })
+
+        return MatchSummary(
+            distinctNames = occurrences.size, automatic = autoPicks.size, remembered = remembered,
+            needsReview = review.size - noCandidates, noCandidates = noCandidates,
+            recipesChanged = recipesChanged, linesMatched = lines,
+            unitProblemNames = unitCounts.keys.map { it.first }.distinct().size,
+            portionable = portionable, recipes = recipes, millis = System.currentTimeMillis() - started,
+        )
+    }
+
+    /**
+     * Confirms what a name means: saved to `ingredient_match` and applied to
+     * every line with that name that has no food yet, as one logged change.
+     */
+    fun confirm(name: String, foodId: String): Long? {
+        val food = catalog.food(foodId) ?: error("unknown food $foodId")
+        val id = store.commit("Match '${name.trim()}' → ${food.name}", listOf(Change.RememberMatch(name, food.id, food.name, food.defaultRole)))
+        refreshUnitProblems(name)
+        return id
+    }
+
+    /** Recounts unit problems for one name after it was matched. */
+    private fun refreshUnitProblems(name: String) {
+        val key = IngredientMatcher.normalizeName(name)
+        val counts = linkedMapOf<Pair<String, String>, Int>()
+        store.forEachRecipeMentioning(key) { r ->
+            unitProblemsOf(r).filter { IngredientMatcher.normalizeName(it.first) == key }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+        }
+        store.putUnitProblems(counts.map { (k, n) -> UnitProblem(k.first, k.second, n) })
+    }
+
+    /** Matched lines whose unit the food can't convert, as (name, unit). Those lines contribute nothing. */
+    private fun unitProblemsOf(r: Recipe): List<Pair<String, String>> = r.ingredients.mapNotNull { ing ->
+        val food = ing.foodId?.let(catalog::food) ?: return@mapNotNull null
+        if (ing.quantity != null && ing.unit != null && food.grams(Quantity(ing.quantity!!, ing.unit!!)) == null) ing.name.trim() to ing.unit!!.symbol else null
+    }.distinct()
+
+    fun isPortionable(r: Recipe): Boolean = ResolvedRecipe.resolve(r, catalog).perServing.kcal > 0
+
+    companion object {
+        /** Recipes per logged batch. Keeps each change_log row well under Android's 2 MB cursor window. */
+        const val BATCH = 25
+    }
+}

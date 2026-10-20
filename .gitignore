@@ -22,6 +22,8 @@ captures/
 *.db
 *.db-journal
 *.sqlite
+# The bundled USDA food database is public-domain data and ships with the app.
+!app-android/src/main/assets/foods.sqlite
 .env
 
 # OS
