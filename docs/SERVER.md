@@ -92,8 +92,14 @@ batchwise-server token revoke <id>
 | `propose` | Writes become proposals that a person approves |
 | `direct` | Writes apply immediately |
 
-Every write, direct or approved, is recorded in `audit.jsonl`. Only `--admin`
-tokens can approve proposals, export the library or read the audit log.
+Every write, direct or approved, is recorded in `audit.jsonl` with its exact
+inverse, so it can be **undone** (`POST /api/audit/{id}/undo`). An undo is
+refused if a later change touched the same records, since it would silently
+overwrite that later work. Undo the later change first, or pass `force=true`.
+Undos are audited too, so they can be redone.
+
+Only `--admin` (device) tokens can approve proposals, undo, sync, export the
+library or read the audit log.
 
 ## Reach it over Tailscale
 
@@ -160,8 +166,9 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` |
 | Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
-| Proposals | `GET /proposals` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
-| Audit | `GET /audit?limit=` |
+| Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
+| Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
+| Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's export from the machine that has it:
 
@@ -195,7 +202,6 @@ unavailable items, so check the cart against the list.
 
 ## Current limits
 
-- Storage is JSON files, which is fine for one household. Multi-device sync
-  with SQLite and a change log comes with the app's sync (milestone M3).
-- Undo of audited changes and an approval UI are app-side work, still to come.
-  For now, approve with `POST /api/proposals/{id}/approve`.
+- Storage is JSON files, which is fine for one household.
+- The app's approval and undo screens and its sync client are app-side work,
+  still to come. The server endpoints are ready.

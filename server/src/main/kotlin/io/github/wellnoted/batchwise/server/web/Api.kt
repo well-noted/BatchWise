@@ -12,16 +12,18 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
+import io.github.wellnoted.batchwise.server.ConflictException
 import io.github.wellnoted.batchwise.server.ForbiddenException
+import io.github.wellnoted.batchwise.server.SyncPush
 import io.github.wellnoted.batchwise.server.NotFoundException
-import io.github.wellnoted.batchwise.server.auth.Domain
+import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp
 import io.github.wellnoted.batchwise.server.FoodChoice
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.store.AuditEvent
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.Proposal
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -86,6 +88,35 @@ data class UrlImportRequest(val url: String)
 @Serializable
 data class ConfirmMatchRequest(val name: String, val foodId: String)
 
+/** A proposal without its full payload, for lists in the app's approval screen. */
+@Serializable
+data class ProposalView(
+    val id: String, val actorName: String, val summary: String, val status: String,
+    val createdAt: String, val decidedAt: String?, val decidedBy: String?, val changes: List<String>,
+) {
+    companion object {
+        fun of(p: Proposal) = ProposalView(
+            p.id, p.actorName, p.summary, p.status.name.lowercase(), p.createdAt, p.decidedAt, p.decidedBy,
+            p.changes.map { it.describe() }.let { d -> if (d.size > 50) d.take(50) + "… and ${d.size - 50} more" else d },
+        )
+    }
+}
+
+/** An audit event without its (possibly huge) payload. */
+@Serializable
+data class AuditView(
+    val id: String, val seq: Long, val at: String, val actorName: String, val summary: String,
+    val changes: List<String>, val proposalId: String?, val undoOf: String?, val undone: Boolean, val undoable: Boolean,
+) {
+    companion object {
+        fun of(e: AuditEvent, undone: Boolean) = AuditView(
+            e.id, e.seq, e.at, e.actorName, e.summary,
+            e.changes.let { d -> if (d.size > 50) d.take(50) + "… and ${d.size - 50} more" else d },
+            e.proposalId, e.undoOf, undone, undoable = !undone && e.inverse.isNotEmpty(),
+        )
+    }
+}
+
 @Serializable
 private data class Health(val status: String, val recipes: Int, val people: Int)
 
@@ -94,6 +125,7 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
 
     install(StatusPages) {
         exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
+        exception<ConflictException> { call, e -> call.respondJson(HttpStatusCode.Conflict, ErrorBody(e.message ?: "conflict")) }
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
         exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
         exception<FetchRefusedException> { call, e -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(e.message ?: "fetch refused")) }
@@ -282,8 +314,16 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
             }
 
             get("/proposals") {
-                val mine = service.snapshot.data.proposals.filter { call.principal.admin || it.actorId == call.principal.id }
-                call.respondJson(HttpStatusCode.OK, mine, ListSerializer(Proposal.serializer()))
+                val status = call.request.queryParameters["status"]?.uppercase()
+                val mine = service.store.proposals
+                    .filter { call.principal.admin || it.actorId == call.principal.id }
+                    .filter { status == null || it.status.name == status }
+                call.respondJson(HttpStatusCode.OK, mine.map(ProposalView::of), ListSerializer(ProposalView.serializer()))
+            }
+            get("/proposals/{id}") {
+                val p = service.store.proposals.firstOrNull { it.id == call.parameters["id"] } ?: throw NotFoundException("proposal")
+                if (!call.principal.admin && p.actorId != call.principal.id) throw ForbiddenException("not your proposal")
+                call.respondJson(HttpStatusCode.OK, p, Proposal.serializer())
             }
             post("/proposals/{id}/approve") {
                 call.respondJson(HttpStatusCode.OK, service.decide(call.principal, call.parameters["id"]!!, approve = true))
@@ -294,7 +334,24 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
             get("/audit") {
                 requireAdmin(call.principal)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 100
-                call.respondJson(HttpStatusCode.OK, service.store.readAudit(limit), ListSerializer(AuditEvent.serializer()))
+                val undone = service.store.auditIndex.mapNotNull { it.undoOf }.toSet()
+                val events = service.store.readAudit(limit).map { AuditView.of(it, it.id in undone) }
+                call.respondJson(HttpStatusCode.OK, events, ListSerializer(AuditView.serializer()))
+            }
+            post("/audit/{id}/undo") {
+                val force = call.request.queryParameters["force"] == "true"
+                call.respondJson(HttpStatusCode.OK, service.undo(call.principal, call.parameters["id"]!!, force))
+            }
+
+            get("/sync/snapshot") {
+                call.respondJson(HttpStatusCode.OK, service.syncSnapshot(call.principal))
+            }
+            get("/sync/changes") {
+                val q = call.request.queryParameters
+                call.respondJson(HttpStatusCode.OK, service.syncChanges(call.principal, q["after"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 200))
+            }
+            post("/sync/push") {
+                call.respondJson(HttpStatusCode.OK, service.syncPush(call.principal, call.receiveJson(SyncPush.serializer())))
             }
         }
     }

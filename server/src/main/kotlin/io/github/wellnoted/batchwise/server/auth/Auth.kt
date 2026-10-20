@@ -1,13 +1,10 @@
 package io.github.wellnoted.batchwise.server.auth
 
+import io.github.wellnoted.batchwise.core.state.Domain
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
-
-/** The areas of data a token can be granted access to. */
-@Serializable
-enum class Domain { RECIPES, PLAN, INVENTORY, HOUSEHOLD, LISTS }
 
 /** Ordered: each level includes the ones below it. */
 @Serializable

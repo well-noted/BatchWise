@@ -7,7 +7,7 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.FileStore
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
@@ -97,7 +97,7 @@ class MatchingTest {
     }
 
     @Test
-    fun matchesConfirmsAndThenPortions() = runBlocking {
+    fun matchesConfirmsAndThenPortions() = runBlocking<Unit> {
         val s = service()
         // Before matching, the recipe has no resolvable energy.
         assertTrue(runCatching { s.portions("imp-1", listOf("thomas"), "2026-10-19", "dinner") }.isFailure ||

@@ -1,0 +1,89 @@
+# Sync protocol (v1)
+
+Sync is how several phones, and agents working through the server, share one
+household. It's **optional**. With no server configured, the app is the
+single source of truth on that device.
+
+## Model
+
+The server's audit log *is* the sync feed. Every applied write is one
+numbered event:
+
+```jsonc
+{ "seq": 42, "id": "…", "at": "2026-10-20T10:00:00Z", "actorName": "phone", "deviceId": "ande-phone",
+  "summary": "Plan dinner", "changes": [ { "kind": "upsert_plan_entry", "entry": { … } } ] }
+```
+
+- `seq` increases by exactly one per event and never repeats.
+- `changes` are the same `Change` objects used for proposals and undo
+  (`core/.../state/Changes.kt`, shared by the app and the server). Each one is a whole-record upsert or delete:
+  a recipe, a plan entry, an inventory item, a person and so on. So applying
+  an event on a device is just applying its changes in order.
+- Undo is a normal event, the inverse changes. Devices don't need to know
+  about undo.
+
+## Device algorithm
+
+**First sync.** `GET /api/sync/snapshot` returns `{ seq, library, data }`.
+Replace local state with it and store `seq` as `lastSeq`.
+
+**Pull.** Repeat `GET /api/sync/changes?after=<lastSeq>&limit=200` until
+`events` is empty. Apply each event's changes, then set
+`lastSeq = event.seq`. Apply in one local transaction per event.
+
+**Local edits.** Apply them locally right away (the app works offline). Also
+append them to an outbox as batches:
+
+```jsonc
+{ "summary": "Plan dinner", "at": "<device clock, ISO-8601 UTC>", "changes": [ … ] }
+```
+
+**Push.** `POST /api/sync/push`:
+
+```jsonc
+{ "deviceId": "ande-phone", "baseSeq": <lastSeq at the time of the edits>, "batches": [ … ] }
+```
+
+The response is `{ applied: [seq…], conflicts: [ … ], lastSeq }`. Clear the
+pushed batches from the outbox, then **pull**. The device's own events come
+back in the feed and re-apply idempotently, because changes are whole-record
+upserts.
+
+Order on each sync: push the outbox, then pull. Do it on app start, after
+local edits (debounced), and on a periodic WorkManager job.
+
+## Conflicts
+
+A batch conflicts when an event **after `baseSeq`, from another device or
+the server**, touched any of the same record keys. Keys look like
+`recipe:<id>`, `plan:<id>`, `inventory:<id>`, `person:<id>` and `match:<name>`.
+Resolution is **last writer wins per record**, by `at`:
+
+| Case | Outcome | `winner` |
+| --- | --- | --- |
+| The batch is newer than every conflicting event | It applies | `"device"` |
+| The batch is older | It's skipped, and the device's local copy is overwritten by the pull that follows | `"server"` |
+
+Both cases are reported, so the app can say "Ande changed Tuesday's dinner;
+your edit from 9:00 was replaced".
+
+A device's own earlier pushes never conflict with it.
+
+## Why this is enough for now, and what's next
+
+- Whole-record last-writer-wins is right for recipes, plan entries and people,
+  which are edited rarely and by one person at a time.
+- **Known gaps**, deliberately deferred:
+  - **Clock skew.** `at` comes from the device clock. Moving to hybrid logical
+    clocks (HLC) only changes how `at` is produced, not the protocol.
+  - **Merging counters.** Two people decrementing the same inventory quantity
+    at once lose one decrement under last-writer-wins. That needs a
+    delta-style `adjust_inventory` change, which commutes. Shopping-list
+    checkoffs live on the device for now and will sync as their own small
+    records.
+  - **Log growth.** The feed is the full history. A device that's been offline
+    for a very long time should just take a fresh snapshot. A future
+    `GET /api/sync/changes` can answer "snapshot required" once old events are
+    compacted.
+- Sync needs a **device token** (`token create --admin`). Agent tokens can't
+  sync; they use the normal tools and proposals.
