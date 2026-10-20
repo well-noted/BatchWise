@@ -49,10 +49,17 @@ class RangeList(
 
     fun storeName(id: String) = stores.firstOrNull { it.id == id }?.name ?: id
 
+    /** Estimated spend at a store (by display name, as in [grouped]) and how many of its items have a price. */
+    fun storeTotal(storeName: String): Triple<Long, Int, Int> {
+        val items = grouped()[storeName]?.values?.flatten().orEmpty()
+        val priced = items.mapNotNull { Money.itemCents(it) }
+        return Triple(priced.sum(), priced.size, items.size)
+    }
+
     fun amount(i: ListItem): String {
         val need = i.needed?.let(AmountFormat::format) ?: ""
         val product = i.product
-        val pack = if (product != null && i.packages != null) "buy ${i.packages} × ${product.name}" else null
+        val pack = if (product != null && i.packages != null) "buy ${i.packages} × ${product.name}" + (Money.itemCents(i)?.let { " · ${Money.format(it)}" } ?: "") else null
         return listOfNotNull(need.ifEmpty { null }, pack).joinToString(" → ")
     }
 

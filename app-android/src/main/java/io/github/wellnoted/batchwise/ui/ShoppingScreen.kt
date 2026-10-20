@@ -67,6 +67,7 @@ import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.Money
 import io.github.wellnoted.batchwise.data.RangeList
 import io.github.wellnoted.batchwise.data.StoreInfo
 import io.github.wellnoted.batchwise.data.Stores
@@ -213,7 +214,16 @@ fun ShoppingScreen() {
                     }
                 }
                 l.grouped().forEach { (store, sections) ->
-                    item { Text(store, Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium) }
+                    item {
+                        val (cents, priced, count) = l.storeTotal(store)
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(store, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            if (priced > 0) Text(
+                                "about ${Money.format(cents)}" + if (priced < count) " ($priced of $count priced)" else "",
+                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     sections.forEach { (section, items) ->
                         item { Text(section, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                         items(items, key = { "$store/${it.key}" }) { i ->
@@ -384,6 +394,7 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
     var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
+    var price by remember { mutableStateOf(item.product?.priceCents?.let { Money.format(it).removePrefix("$") } ?: "") }
     var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
     val sku = if (walmart) WalmartLinkCart.itemIdFrom(link) else link.trim().ifEmpty { null }
@@ -414,11 +425,13 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
                         }
                     }
                 }
+                OutlinedTextField(price, { price = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Price per package (optional)") }, singleLine = true,
+                    prefix = { Text("$") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             TextButton(enabled = (sku != null || !walmart) && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
-                onSave(Product(item.foodId!!, item.storeId, name.trim(), Quantity(qty!!, unit), sku = sku))
+                onSave(Product(item.foodId!!, item.storeId, name.trim(), Quantity(qty!!, unit), sku = sku, priceCents = Money.parse(price)))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

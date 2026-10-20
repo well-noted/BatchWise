@@ -72,7 +72,7 @@ fun ProductsScreen(onBack: () -> Unit) {
                         Text(
                             "${f.recipes} recipes · " + when {
                                 f.home != null -> "from home: ${f.home.name}"
-                                f.product != null -> "${storeName(f.storeId)}: ${f.product.name}"
+                                f.product != null -> "${storeName(f.storeId)}: ${f.product.name}" + (f.product.priceCents?.let { " · ${io.github.wellnoted.batchwise.data.Money.format(it)}" } ?: "")
                                 else -> "${storeName(f.storeId)}: no product"
                             },
                             style = MaterialTheme.typography.bodySmall,

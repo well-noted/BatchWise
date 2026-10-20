@@ -176,6 +176,7 @@ private fun ShareProductScreen(text: String, onDone: (String?) -> Unit) {
 private fun MapForm(m: ShareModel, target: Target, onBack: () -> Unit, onSave: (Product) -> Unit) {
     var name by remember { mutableStateOf(m.shared.name ?: "") }
     var amount by remember { mutableStateOf(m.shared.size?.amount?.let(AmountFormat::decimal) ?: "") }
+    var price by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf(m.shared.size?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
     val qty = amount.toDoubleOrNull()?.takeIf { it > 0 }
@@ -194,10 +195,12 @@ private fun MapForm(m: ShareModel, target: Target, onBack: () -> Unit, onSave: (
                 }
             }
         }
+        OutlinedTextField(price, { price = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Price per package (optional)") }, singleLine = true,
+            prefix = { Text("$") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
         if (m.shared.size != null) Text("Size read from the product name. Check it matches the package.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = qty != null && name.isNotBlank(), onClick = {
-                onSave(Product(target.foodId, "walmart", name.trim(), Quantity(qty!!, unit), sku = m.itemId))
+                onSave(Product(target.foodId, "walmart", name.trim(), Quantity(qty!!, unit), sku = m.itemId, priceCents = io.github.wellnoted.batchwise.data.Money.parse(price)))
             }) { Text("Save") }
             OutlinedButton(onClick = onBack) { Text("Back") }
         }
