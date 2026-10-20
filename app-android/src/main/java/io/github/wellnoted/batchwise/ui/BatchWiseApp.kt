@@ -58,6 +58,7 @@ private object Routes {
     const val SYNC = "sync"
     const val PROPOSALS = "proposals"
     const val PRODUCTS = "products"
+    const val FIX_MATCH = "fix-match"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -181,7 +182,8 @@ fun BatchWiseApp() {
                     onBrowse = { nav.goTop(Destination.Recipes.route) },
                 )
             }
-            composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }, onFix = { nav.navigate(Routes.FIX_MATCH) }) }
+            composable(Routes.FIX_MATCH) { FixMatchScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PERSON) { e -> PersonScreen(e.arg("id")?.takeIf { it != "new" }, onBack = { nav.popBackStack() }) }
             composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.SYNC) { SyncScreen(onBack = { nav.popBackStack() }, onProposals = { nav.navigate(Routes.PROPOSALS) }) }

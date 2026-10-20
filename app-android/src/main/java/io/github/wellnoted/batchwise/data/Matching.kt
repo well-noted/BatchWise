@@ -132,6 +132,54 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
         return id
     }
 
+    /** An ingredient name that's already matched, with what it's matched to and how often. */
+    data class MatchedName(val name: String, val displayName: String, val foodId: String, val foodName: String, val lines: Int)
+
+    /** Every matched ingredient name, most-used first, for fixing wrong matches. */
+    fun matchedNames(): List<MatchedName> {
+        val seen = HashMap<Pair<String, String>, Pair<String, Int>>()
+        store.forEachRecipe { r ->
+            r.ingredients.forEach { ing ->
+                val f = ing.foodId ?: return@forEach
+                val key = IngredientMatcher.normalizeName(ing.name) to f
+                val prev = seen[key]
+                seen[key] = (prev?.first ?: ing.name.trim()) to ((prev?.second ?: 0) + 1)
+            }
+        }
+        return seen.map { (k, v) -> MatchedName(k.first, v.first, k.second, catalog.food(k.second)?.name ?: k.second, v.second) }
+            .sortedByDescending { it.lines }
+    }
+
+    /**
+     * Points an ingredient name at a different food in every recipe, including
+     * lines already matched (e.g. "Water" auto-matched to water spinach), and
+     * remembers it for future imports. Saved as undoable [Change.UpsertRecipe]
+     * batches plus the match memory.
+     *
+     * TODO(core): RememberMatch only fills unmatched lines. A core "Rematch"
+     * change would make this one atomic, syncable step.
+     */
+    fun rematch(name: String, foodId: String): Int {
+        val food = catalog.food(foodId) ?: error("unknown food $foodId")
+        val key = IngredientMatcher.normalizeName(name)
+        val changed = mutableListOf<Change>()
+        store.forEachRecipeMentioning(key) { r ->
+            var touched = false
+            val ingredients = r.ingredients.map { ing ->
+                if (IngredientMatcher.normalizeName(ing.name) == key && ing.foodId != food.id) {
+                    touched = true
+                    ing.copy(foodId = food.id, role = food.defaultRole)
+                } else ing
+            }
+            if (touched) changed += Change.UpsertRecipe(r.copy(ingredients = ingredients))
+        }
+        val label = "Rematch '${name.trim()}' → ${food.name}"
+        store.commit(label, listOf(Change.SetMatchMemory(name, food.id)))
+        changed.chunked(BATCH).forEach { store.commit(label, it) }
+        refreshUnitProblems(name)
+        return changed.size
+    }
+
     /** Recounts unit problems for one name after it was matched. */
     private fun refreshUnitProblems(name: String) {
         val key = IngredientMatcher.normalizeName(name)

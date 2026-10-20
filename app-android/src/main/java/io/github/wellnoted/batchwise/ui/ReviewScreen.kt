@@ -47,7 +47,7 @@ import kotlin.math.roundToInt
  * food to every line with that name and is remembered.
  */
 @Composable
-fun ReviewScreen(onBack: () -> Unit) {
+fun ReviewScreen(onBack: () -> Unit, onFix: () -> Unit) {
     val context = LocalContext.current
     val queue by rememberQuery { store.reviewQueue() to store.unitProblems() }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
@@ -55,6 +55,7 @@ fun ReviewScreen(onBack: () -> Unit) {
     val passRunning = passes.any { !it.state.isFinished }
 
     ScreenScaffold("Ingredient matches", onBack, actions = {
+        TextButton(onClick = onFix) { Text("Fix a match") }
         TextButton(enabled = !passRunning, onClick = { MatchWorker.start(context) }) { Text(if (passRunning) "Matching…" else "Match again") }
     }) { pad ->
         val (items, problems) = queue ?: return@ScreenScaffold Loading(Modifier.padding(pad))

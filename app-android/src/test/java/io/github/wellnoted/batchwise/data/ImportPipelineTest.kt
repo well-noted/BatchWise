@@ -123,14 +123,21 @@ class ImportPipelineTest {
         assertEquals(660.0, kcal.getValue("thomas"), 660 * 0.05)
         assertEquals(360.0, kcal.getValue("ande"), 360 * 0.05)
 
-        store.commit("Plan dinner", listOf(Change.UpsertPlanEntry(entry)))
+        val planId = store.commit("Plan dinner", listOf(Change.UpsertPlanEntry(entry)))!!
         val demands = calc.demands(store.planEntries("2026-10-19", "2026-10-25"), problems)
         val list = ShoppingListBuilder(catalog).build(demands, store.household()!!.routing, products = store.household()!!.products)
         assertEquals("Meat", list.items.first { it.foodId == "usda:1" }.section)
         assertTrue(list.items.any { it.pantryCheck && it.name == "Salt" }, list.items.toString())
 
+        // A wrong automatic match can be fixed everywhere: "Banana" re-pointed to rice in every recipe line.
+        assertEquals("usda:7", store.recipe("imp-503")!!.ingredients[1].foodId)
+        assertEquals(1, matching.rematch("Banana", "usda:2"))
+        assertEquals("usda:2", store.recipe("imp-503")!!.ingredients[1].foodId)
+        assertEquals("usda:2", store.confirmedMatches()["banana"])
+        assertTrue(matching.matchedNames().any { it.name == "banana" && it.foodId == "usda:2" })
+
         // Undo takes it off the week, and so off the list.
-        store.undo(store.latestUndoable()!!.localId)
+        store.undo(planId)
         assertTrue(calc.demands(store.planEntries("2026-10-19", "2026-10-25")).isEmpty())
     }
 }
