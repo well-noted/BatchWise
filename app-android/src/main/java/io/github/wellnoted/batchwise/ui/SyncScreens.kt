@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.work.WorkManager
 import io.github.wellnoted.batchwise.data.AppJson
 import io.github.wellnoted.batchwise.data.HttpTransport
-import io.github.wellnoted.batchwise.data.ProposalView
+import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.data.SyncClient
 import io.github.wellnoted.batchwise.data.SyncReport
 import io.github.wellnoted.batchwise.data.SyncWorker

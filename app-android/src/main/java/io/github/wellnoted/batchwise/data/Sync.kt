@@ -1,8 +1,11 @@
 package io.github.wellnoted.batchwise.data
 
-import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
-import io.github.wellnoted.batchwise.core.state.Change
-import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.ProposalView
+import io.github.wellnoted.batchwise.core.state.SyncBatch
+import io.github.wellnoted.batchwise.core.state.SyncChanges
+import io.github.wellnoted.batchwise.core.state.SyncPush
+import io.github.wellnoted.batchwise.core.state.SyncPushResult
+import io.github.wellnoted.batchwise.core.state.SyncSnapshot
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -13,35 +16,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 
-// ---- Wire format of docs/SYNC.md ----
-// TODO(core): these mirror the server's DTOs in BatchWiseService.kt. Moving them to core would keep the two in step.
-
-@Serializable
-data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data: HouseholdData)
-
-@Serializable
-data class SyncEvent(val seq: Long, val id: String, val at: String, val actorName: String, val deviceId: String? = null, val summary: String, val changes: List<Change>)
-
-@Serializable
-data class SyncChanges(val events: List<SyncEvent>, val lastSeq: Long)
-
-@Serializable
-data class SyncBatch(val summary: String, val at: String, val changes: List<Change>)
-
-@Serializable
-data class SyncPush(val deviceId: String, val baseSeq: Long, val batches: List<SyncBatch>)
-
-@Serializable
-data class SyncConflict(val batch: Int, val summary: String, val keys: List<String>, val winner: String, val serverEvents: List<String> = emptyList())
-
-@Serializable
-data class SyncPushResult(val applied: List<Long>, val conflicts: List<SyncConflict>, val lastSeq: Long)
-
-@Serializable
-data class ProposalView(
-    val id: String, val actorName: String, val summary: String, val status: String,
-    val createdAt: String, val decidedAt: String? = null, val decidedBy: String? = null, val changes: List<String>,
-)
+// Wire types (SyncSnapshot, SyncPush, ProposalView, ...) come from core/state/SyncWire.kt, shared with the server.
 
 /** How the client reaches the server. Swappable so tests can talk to an in-process server. */
 interface SyncTransport {

@@ -1,7 +1,5 @@
 package io.github.wellnoted.batchwise.data
 
-import io.github.wellnoted.batchwise.core.food.Food
-import io.github.wellnoted.batchwise.core.matching.FoodSearch
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.matching.MatchSource
 import io.github.wellnoted.batchwise.core.matching.RecipeMatching
@@ -33,18 +31,7 @@ data class MatchSummary(
  */
 class Matching(private val store: Store, private val catalog: AppCatalog) {
 
-    fun matcher(extra: Map<String, String> = emptyMap(), search: FoodSearch = catalog) = IngredientMatcher(search, store.confirmedMatches() + extra)
-
-    /**
-     * Remembers search results for one pass. Names still unmatched after the
-     * automatic picks would otherwise hit FTS again on every one of their
-     * lines (31K lines for ~220 names in a real export).
-     * TODO(core): RecipeMatching.apply could take precomputed IngredientMatches by name instead.
-     */
-    private class CachedSearch(private val inner: FoodSearch) : FoodSearch {
-        private val cache = HashMap<Pair<List<String>, Int>, List<Food>>()
-        override fun candidates(tokens: List<String>, limit: Int) = cache.getOrPut(tokens to limit) { inner.candidates(tokens, limit) }
-    }
+    fun matcher(extra: Map<String, String> = emptyMap()) = IngredientMatcher(catalog, store.confirmedMatches() + extra)
 
     /**
      * 1. Collect the distinct unmatched names. 2. Match each once; automatic
@@ -64,14 +51,14 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
             }
         }
 
-        val search = CachedSearch(catalog)
-        val base = matcher(search = search)
+        val base = matcher()
+        val results = HashMap<String, io.github.wellnoted.batchwise.core.matching.IngredientMatch>()
         val autoPicks = hashMapOf<String, String>()
         val review = mutableListOf<ReviewItem>()
         var remembered = 0
         var noCandidates = 0
         occurrences.keys.forEachIndexed { i, key ->
-            val m = base.match(display.getValue(key))
+            val m = base.match(display.getValue(key)).also { results[key] = it }
             when (m.source) {
                 MatchSource.AUTOMATIC -> autoPicks[key] = m.foodId!!
                 MatchSource.REMEMBERED -> remembered++
@@ -83,8 +70,6 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
             progress(i + 1, occurrences.size * 2)
         }
 
-        // Every name that can match is in memory now, so the apply pass never needs to search.
-        val fast = matcher(autoPicks, FoodSearch { _, _ -> emptyList() })
         val pending = mutableListOf<Change>()
         var recipesChanged = 0
         var lines = 0
@@ -95,7 +80,10 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
         ids.forEachIndexed { i, id ->
             val r = store.recipe(id) ?: return@forEachIndexed
             recipes++
-            val result = if (r.ingredients.any { it.foodId == null }) RecipeMatching.apply(r, fast, catalog) else null
+            val result = if (r.ingredients.any { it.foodId == null }) RecipeMatching.apply(r, catalog) { name ->
+                // Each distinct name was matched once above; recipes stream through without holding the library in memory.
+                results.getValue(IngredientMatcher.normalizeName(name))
+            } else null
             val after = result?.recipe ?: r
             if (result != null && result.matched > 0) {
                 recipesChanged++
