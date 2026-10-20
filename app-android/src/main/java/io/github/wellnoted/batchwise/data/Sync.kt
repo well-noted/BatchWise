@@ -136,6 +136,10 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
         return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
     }
 
+    /** A one-use pairing code for another phone (POST /api/pairing). */
+    fun createPairing(minutes: Int): PairingOffer =
+        decode(transport.post("/pairing?minutes=$minutes", "{}"), PairingOffer.serializer())
+
     // ---- Proposals (agents' changes awaiting approval) ----
 
     fun pendingProposals(): List<ProposalView> =

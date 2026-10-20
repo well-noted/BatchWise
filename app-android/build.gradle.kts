@@ -75,6 +75,9 @@ dependencies {
     implementation(libs.androidx.sqlite.bundled)
 
     implementation(libs.coil.compose)
+    // Pairing: draw the QR another phone scans, and scan one (Google's code scanner needs no camera permission).
+    implementation(libs.qrcodegen)
+    implementation(libs.play.services.code.scanner)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

@@ -39,6 +39,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Pairing QR codes: batchwise://pair?v=1&url=…&code=…&name=… (the camera app opens these). -->
+        <activity
+            android:name=".PairActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="Join BatchWise household"
+            android:taskAffinity="io.github.wellnoted.batchwise.pair">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="batchwise" android:host="pair" />
+            </intent-filter>
+        </activity>
+
         <!-- Share a Walmart product from the Walmart app to map it to a food on the list. -->
         <activity
             android:name=".ShareProductActivity"

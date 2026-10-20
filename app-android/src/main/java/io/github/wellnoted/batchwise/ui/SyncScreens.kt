@@ -71,6 +71,8 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
     var token by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var joining by remember { mutableStateOf<io.github.wellnoted.batchwise.data.PairingLink?>(null) }
     LaunchedEffect(info?.url) { if (url.isEmpty()) url = info?.url.orEmpty() }
 
     ScreenScaffold("Server sync", onBack) { pad ->
@@ -121,6 +123,10 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                 }
             }
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            OutlinedButton(onClick = {
+                scanPairingCode(context) { link -> if (link != null) joining = link else context.toast("That isn't a BatchWise pairing code.") }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing code") }
+            Text("Another phone in the household can show a pairing code under Add another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (i.connected) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -138,6 +144,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                         }
                     }
                 }
+                Button(onClick = { adding = true }, modifier = Modifier.fillMaxWidth()) { Text("Add another phone") }
                 TextButton(onClick = onProposals) { Text("Review agent proposals") }
                 TextButton(onClick = {
                     scope.launch(Dispatchers.IO) {
@@ -149,6 +156,13 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
             }
         }
     }
+    PairingDialogs(adding, joining, onAddDone = { adding = false }, onJoinDone = { joining = null })
+}
+
+@Composable
+private fun PairingDialogs(adding: Boolean, joining: io.github.wellnoted.batchwise.data.PairingLink?, onAddDone: () -> Unit, onJoinDone: () -> Unit) {
+    if (adding) AddPhoneDialog(onDismiss = onAddDone)
+    joining?.let { JoinServerDialog(it) { onJoinDone() } }
 }
 
 /** Changes agents proposed through the server, waiting for a person. */
