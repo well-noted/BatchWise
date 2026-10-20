@@ -57,6 +57,7 @@ private object Routes {
     const val HISTORY = "history"
     const val SYNC = "sync"
     const val PROPOSALS = "proposals"
+    const val PRODUCTS = "products"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -170,6 +171,7 @@ fun BatchWiseApp() {
                     onHistory = { nav.navigate(Routes.HISTORY) },
                     onSync = { nav.navigate(Routes.SYNC) },
                     onProposals = { nav.navigate(Routes.PROPOSALS) },
+                    onProducts = { nav.navigate(Routes.PRODUCTS) },
                 )
             }
             composable(Routes.IMPORT) {
@@ -184,6 +186,7 @@ fun BatchWiseApp() {
             composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.SYNC) { SyncScreen(onBack = { nav.popBackStack() }, onProposals = { nav.navigate(Routes.PROPOSALS) }) }
             composable(Routes.PROPOSALS) { ProposalsScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.PRODUCTS) { ProductsScreen(onBack = { nav.popBackStack() }) }
         }
     }
 }

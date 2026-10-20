@@ -70,6 +70,7 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.RangeList
 import io.github.wellnoted.batchwise.data.StoreInfo
 import io.github.wellnoted.batchwise.data.Stores
+import androidx.compose.material3.HorizontalDivider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -224,6 +225,19 @@ fun ShoppingScreen() {
                         }
                     }
                 }
+                if (l.fromHome.isNotEmpty()) {
+                    item {
+                        Text("From home", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium)
+                        Text("Grown or always stocked, so not bought.", Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    items(l.fromHome, key = { "home/${it.key}" }) { i ->
+                        ItemRow(
+                            i, i.product?.name?.let { "use $it" } ?: "", i.key in checked, Stores.HOME_NAME,
+                            onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } },
+                            onMap = null, onRoute = { routing = i },
+                        )
+                    }
+                }
                 if (l.pantry.isNotEmpty()) {
                     item { Text("Check you have", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium) }
                     items(l.pantry, key = { "pantry/${it.key}" }) { i ->
@@ -269,7 +283,19 @@ fun ShoppingScreen() {
 
     routing?.let { item ->
         val default = listNow?.household?.routing?.defaultStoreId ?: "walmart"
-        BuyAtDialog(item, listNow?.stores.orEmpty(), default, onDismiss = { routing = null }) { storeId, newName ->
+        BuyAtDialog(
+            item, listNow?.stores.orEmpty(), default, onDismiss = { routing = null },
+            onHome = { note ->
+                routing = null
+                scope.launch {
+                    val id = withContext(Dispatchers.IO) {
+                        if (note == null) c.store.commit("Buy ${item.name} again", listOf(Change.DeleteProduct(item.foodId!!, Stores.HOME)))
+                        else c.store.commit("Have ${item.name} at home: $note", listOf(Change.UpsertProduct(Product(item.foodId!!, Stores.HOME, note, Quantity(1.0, MeasureUnit.ITEM)))))
+                    }
+                    UndoBus.offer(if (note == null) "${item.name} is back on the list" else "${item.name} comes from home", id)
+                }
+            },
+        ) { storeId, newName ->
             routing = null
             scope.launch {
                 val id = withContext(Dispatchers.IO) {
@@ -337,10 +363,10 @@ private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: St
             Text(i.name, textDecoration = if (checked) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
             if (amount.isNotEmpty()) Text(amount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (onMap != null && i.foodId != null) {
+        if ((onMap != null || onRoute != null) && i.foodId != null) {
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
+                if (onMap != null) DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
                 if (onRoute != null) DropdownMenuItem(text = { Text("Buy at another store…") }, onClick = { menu = false; onRoute() })
             }
         }
@@ -353,7 +379,7 @@ private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: St
  * package size, with an optional SKU or note.
  */
 @Composable
-private fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -> Unit, onSave: (Product) -> Unit) {
+internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -> Unit, onSave: (Product) -> Unit) {
     val walmart = item.storeId == "walmart"
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
@@ -401,8 +427,15 @@ private fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () ->
 
 /** Choose which store an item is bought at, or add a new store. Remembered for this food from now on. */
 @Composable
-private fun BuyAtDialog(item: ListItem, stores: List<StoreInfo>, defaultStoreId: String, onDismiss: () -> Unit, onPick: (storeId: String?, newName: String?) -> Unit) {
+internal fun BuyAtDialog(
+    item: ListItem, stores: List<StoreInfo>, defaultStoreId: String, onDismiss: () -> Unit,
+    /** A note means "we have this at home, use <note>"; null means buy it again. */
+    onHome: (note: String?) -> Unit,
+    onPick: (storeId: String?, newName: String?) -> Unit,
+) {
     var newName by remember { mutableStateOf("") }
+    val atHome = item.storeId == Stores.HOME
+    var homeNote by remember { mutableStateOf(if (atHome) item.product?.name.orEmpty() else "") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Buy ${item.name} at") },
@@ -418,6 +451,16 @@ private fun BuyAtDialog(item: ListItem, stores: List<StoreInfo>, defaultStoreId:
                     }
                 }
                 OutlinedTextField(newName, { newName = it }, label = { Text("New store, e.g. H Mart") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Or don't buy it", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    homeNote, { homeNote = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("What we use from home") }, placeholder = { Text("e.g. Cuban oregano from the garden") },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = homeNote.isNotBlank(), onClick = { onHome(homeNote.trim()) }) { Text(if (atHome) "Update" else "We have this at home") }
+                    if (atHome) TextButton(onClick = { onHome(null) }) { Text("Buy it again") }
+                }
                 Text(
                     "Every list will put ${item.name} under this store. Map a product there for its package size.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

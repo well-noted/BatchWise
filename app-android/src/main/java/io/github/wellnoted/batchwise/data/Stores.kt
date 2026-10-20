@@ -18,6 +18,16 @@ data class StoreInfo(val id: String, val name: String, val cartProviderId: Strin
  * RouteFood and UpsertProduct.
  */
 object Stores {
+    /**
+     * A pseudo-store for things the household always has: grown at home or
+     * permanently stocked. A food with a product mapped at "home" is never
+     * bought; the product name says what to use, e.g. "Cuban oregano from the
+     * garden" for Italian seasoning. Agents can set it with map_product
+     * (store_id "home").
+     */
+    const val HOME = "home"
+    const val HOME_NAME = "From home"
+
     private const val META_NAMES = "store_names"
     private val NAMES = MapSerializer(String.serializer(), String.serializer())
 
@@ -34,7 +44,7 @@ object Stores {
     fun all(household: Household, localNames: Map<String, String>): List<StoreInfo> {
         val known = household.stores.map { StoreInfo(it.id, it.name, it.cartProviderId) }
         val used = (household.routing.byFood.values + household.products.map { it.storeId } + localNames.keys + household.routing.defaultStoreId)
-            .distinct().filter { id -> known.none { it.id == id } }
+            .distinct().filter { id -> id != HOME && known.none { it.id == id } }
             .map { id -> StoreInfo(id, localNames[id] ?: pretty(id), null) }
         return known + used
     }

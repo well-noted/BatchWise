@@ -27,7 +27,10 @@ class RangeList(
     /** Checkoffs and cart pushes are keyed by the range. */
     val key: String get() = listKey(from, to)
 
-    val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck }.sortedBy { it.name.lowercase() }
+    val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck && it.storeId != Stores.HOME }.sortedBy { it.name.lowercase() }
+
+    /** Things the household grows or always has, with what to use instead of buying. */
+    val fromHome: List<ListItem> get() = list.items.filter { it.storeId == Stores.HOME }.sortedBy { it.name.lowercase() }
 
     /** The same list narrowed to the items one recipe needs. Amounts stay the totals for the range. */
     fun only(recipeId: String?): RangeList {
@@ -38,7 +41,7 @@ class RangeList(
 
     /** Store name → section → items, without the pantry checks. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
-        list.items.filterNot { it.pantryCheck }.let { ShoppingList(it, emptyList()).grouped() }
+        list.items.filterNot { it.pantryCheck || it.storeId == Stores.HOME }.let { ShoppingList(it, emptyList()).grouped() }
             .mapKeys { (id, _) -> storeName(id) }
 
     /** Every store the household uses, for the "Buy at" picker. */
@@ -64,6 +67,11 @@ class RangeList(
             }
             appendLine()
         }
+        if (fromHome.isNotEmpty()) {
+            appendLine(if (markdown) "## From home" else "FROM HOME")
+            fromHome.forEach { appendLine((if (markdown) "- " else "- ") + it.name + (it.product?.let { p -> ": ${p.name}" } ?: "")) }
+            appendLine()
+        }
         if (pantry.isNotEmpty()) {
             appendLine(if (markdown) "## Check you have" else "CHECK YOU HAVE")
             pantry.forEach { appendLine((if (markdown) "- [ ] " else "- ") + it.name) }
@@ -79,9 +87,18 @@ class RangeList(
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog)
             val demands = calc.demands(entries, problems)
-            val list = ShoppingListBuilder(catalog).build(
+            val built = ShoppingListBuilder(catalog).build(
                 demands, household.routing,
                 inventory = emptyList(), products = household.products,
+            )
+            // Foods the household grows or always stocks are never bought.
+            val home = household.products.filter { it.storeId == Stores.HOME }.associateBy { it.foodId }
+            val list = ShoppingList(
+                built.items.map { item ->
+                    val p = item.foodId?.let(home::get) ?: return@map item
+                    item.copy(storeId = Stores.HOME, product = p, packages = null)
+                },
+                built.coveredByInventory,
             )
             val notes = mutableListOf<String>()
             entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().forEach { id ->

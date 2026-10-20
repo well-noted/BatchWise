@@ -62,5 +62,21 @@ class StoresTest {
         // Undo puts rice back at the default store.
         store.undo(route)
         assertEquals("walmart", rice().storeId)
+
+        // The Products overview lists foods without a product first.
+        val overview = Products.overview(store, catalog)
+        assertEquals("usda:1", overview.first().foodId, "chicken has no product yet")
+        assertTrue(overview.first().needsProduct)
+        assertTrue(overview.first { it.foodId == "usda:2" }.product != null)
+
+        // Paprika comes from the garden: never bought, shown under From home with what to use.
+        store.commit("Recipe", listOf(Change.UpsertRecipe(bowl.copy(ingredients = bowl.ingredients + RecipeIngredient("Italian seasoning", "usda:4", 2.0, MeasureUnit.TSP)))))
+        store.commit("Grow it", listOf(Change.UpsertProduct(Product("usda:4", Stores.HOME, "Cuban oregano from the garden", Quantity(1.0, MeasureUnit.ITEM)))))
+        val withHome = RangeList.build(store, catalog, "2026-10-19", "2026-10-25")
+        assertEquals(listOf("usda:4"), withHome.fromHome.map { it.foodId })
+        assertEquals("Cuban oregano from the garden", withHome.fromHome.single().product?.name)
+        assertTrue(withHome.grouped().values.flatMap { it.values.flatten() }.none { it.foodId == "usda:4" })
+        assertTrue("FROM HOME" in withHome.asText(markdown = false))
+        assertTrue(Products.overview(store, catalog).first { it.foodId == "usda:4" }.let { it.home != null && !it.needsProduct })
     }
 }
