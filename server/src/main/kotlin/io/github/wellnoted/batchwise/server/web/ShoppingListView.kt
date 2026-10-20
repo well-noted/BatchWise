@@ -10,6 +10,8 @@ data class ShoppingListView(
     val stores: Map<String, Map<String, List<Line>>>,
     val coveredByInventory: List<String>,
     val problems: List<String>,
+    /** Staples kept at home, never bought. */
+    val onHand: List<String> = emptyList(),
 ) {
     @Serializable
     data class Line(
@@ -40,6 +42,7 @@ data class ShoppingListView(
             },
             coveredByInventory = result.list.coveredByInventory,
             problems = result.problems.map { it.toString() },
+            onHand = result.list.onHand,
         )
     }
 }

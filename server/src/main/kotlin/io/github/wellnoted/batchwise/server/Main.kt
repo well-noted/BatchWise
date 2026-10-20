@@ -3,7 +3,9 @@ package io.github.wellnoted.batchwise.server
 import io.github.wellnoted.batchwise.server.auth.QrText
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
+import io.github.wellnoted.batchwise.core.cart.PriceProvider
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
+import io.github.wellnoted.batchwise.server.prices.WalmartIoProvider
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.batchWiseModule
@@ -35,7 +37,9 @@ Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PO
              BATCHWISE_ADMIN_TOKEN (optional bootstrap token),
              BATCHWISE_FOODS_DB (USDA foods.sqlite; default <data dir>/foods.sqlite),
              BATCHWISE_PUBLIC_URL (e.g. https://nas.tail1234.ts.net, used in pairing QR codes),
-             BATCHWISE_NAME (shown on the phone when pairing; default BatchWise)
+             BATCHWISE_NAME (shown on the phone when pairing; default BatchWise),
+             BATCHWISE_WALMART_CONSUMER_ID, BATCHWISE_WALMART_KEY_VERSION, BATCHWISE_WALMART_PRIVATE_KEY
+             (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search
 """
 
 fun main(args: Array<String>) {
@@ -53,7 +57,18 @@ private fun serve(config: Config) {
     val store = FileStore(config.dataDir)
     val usda = UsdaDatabase.open(config.foodsDb)
     println(if (usda != null) "USDA foods: ${usda.size} from ${config.foodsDb}" else "No USDA database at ${config.foodsDb}; ingredient matching uses library foods only")
-    val service = BatchWiseService(store, usda)
+    val providers = buildMap<String, PriceProvider> {
+        config.walmart?.let { w ->
+            val key = runCatching { WalmartIoProvider.loadKey(w.privateKey) }.getOrElse {
+                System.err.println("Walmart.io product search is off: can't read the private key at ${w.privateKey} (${it.message})"); null
+            }
+            if (key != null) {
+                put("walmart", WalmartIoProvider(w.consumerId, w.keyVersion, key, w.publisherId, w.apiBase))
+                println("Walmart.io product search: on (consumer ${w.consumerId}, key version ${w.keyVersion})")
+            }
+        } ?: println("Walmart.io product search: off (set BATCHWISE_WALMART_CONSUMER_ID, _KEY_VERSION and _PRIVATE_KEY to enable)")
+    }
+    val service = BatchWiseService(store, usda, providers)
     val fetcher = PageFetcher(allowPrivate = config.allowPrivateFetch)
     if (store.tokens.isEmpty() && config.adminToken == null) {
         println("No devices yet. Pair your phone with:  batchwise-server pair --url <how your phone reaches this server>")

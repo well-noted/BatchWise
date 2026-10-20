@@ -36,3 +36,6 @@ handoffs/
 
 # Server data directory (docker-compose default)
 /data/
+
+# Private keys (e.g. Walmart.io)
+*.pem

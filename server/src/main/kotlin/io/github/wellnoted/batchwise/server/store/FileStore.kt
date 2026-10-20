@@ -140,6 +140,38 @@ class FileStore(private val dir: Path) {
         event
     }
 
+    /** One batch for [commitAll]. */
+    data class Pending(val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String, val deviceId: String? = null)
+
+    /**
+     * Commits several batches under one lock with a single write of the data
+     * files. Each batch still becomes its own numbered audit event. This keeps
+     * a phone's first sync, hundreds of batches, from rewriting the whole
+     * library once per batch.
+     */
+    suspend fun commitAll(pending: List<Pending>): List<AuditEvent> = mutex.withLock {
+        val before = snapshot
+        var s = before
+        val events = pending.mapIndexed { i, p ->
+            val inverses = mutableListOf<List<Change>>()
+            val keys = linkedSetOf<String>()
+            for (c in p.changes) {
+                keys += c.keys(s)
+                inverses += c.inverse(s)
+                s = c.apply(s)
+            }
+            AuditEvent(
+                at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
+                changes = p.changes.map { it.describe() }, id = UUID.randomUUID().toString(), seq = lastSeq + 1 + i,
+                applied = p.changes, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId,
+            )
+        }
+        persist(before, s)
+        events.forEach(::appendAudit)
+        snapshot = s
+        events
+    }
+
     /** The current state together with the sequence number it reflects, read consistently. */
     suspend fun versioned(): Pair<Long, Snapshot> = mutex.withLock { lastSeq to snapshot }
 

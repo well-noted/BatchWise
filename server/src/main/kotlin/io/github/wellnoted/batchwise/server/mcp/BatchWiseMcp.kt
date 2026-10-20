@@ -25,6 +25,10 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.MatchReport
+import io.github.wellnoted.batchwise.server.ReviewItem
+import io.github.wellnoted.batchwise.server.UnmappedFood
+import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
+import kotlin.math.roundToLong
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.SubmitResult
 import io.github.wellnoted.batchwise.server.auth.Access
@@ -75,6 +79,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
 - Before planning a week, check get_inventory for items expiring soon and prefer recipes that use them.
+- To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
 
 /** Thrown for bad tool arguments. Becomes an error result, not a protocol failure. */
@@ -340,6 +345,36 @@ object BatchWiseMcp {
                 required = listOf("name", "food_id"),
             ) { a -> ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatch(p, a.str("name"), a.str("food_id"))) },
             ToolDef(
+                "list_pending_matches",
+                "Ingredient names that still need a food, most-used first, each with candidate foods (kcal and protein per 100 g, category, data type). Resolve them in bulk with confirm_ingredient_matches.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = { prop("limit", "integer", "Max names (default 50)"); prop("offset", "integer", "Skip this many (for paging)") },
+            ) { a ->
+                val report = service.matchRecipes(p, null, apply = false)
+                val offset = (a.int("offset") ?: 0).coerceAtLeast(0)
+                buildJsonObject {
+                    put("total", report.needsReview.size)
+                    put("names", ApiJson.encodeToJsonElement(ListSerializer(ReviewItem.serializer()), report.needsReview.drop(offset).take(a.int("limit") ?: 50)))
+                    put("note", "Confident matches aren't listed. Run match_ingredients to apply those.")
+                }
+            },
+            ToolDef(
+                "confirm_ingredient_matches",
+                "Confirm many ingredient names at once, as one change (a single approval with a propose-only token). Each applies to every recipe using that name and is remembered.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("matches") {
+                        put("type", "array"); put("description", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                },
+                required = listOf("matches"),
+            ) { a ->
+                val pairs = a.array("matches").orEmpty().map { el -> Args(el.jsonObject).let { it.str("name") to it.str("food_id") } }
+                if (pairs.isEmpty()) throw ToolInputException("matches is empty")
+                ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatches(p, pairs))
+            },
+            ToolDef(
                 "get_plan", "Planned meals between two dates (inclusive), including past days.",
                 Domain.PLAN, Access.READ, readOnly = true,
                 schema = { prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)") },
@@ -471,24 +506,88 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
-                "map_product", "Remember which store product to buy for a food, e.g. a Walmart item (paste its walmart.com link). Used for package rounding and cart links.",
+                "search_products",
+                "Search a store's catalog for products, with price, package size, unit price and whether it's the store brand (Great Value, Marketside, …). Use it to pick products for map_product or map_products, e.g. by the rule 'store brand when available, otherwise cheapest per unit'.",
+                Domain.LISTS, Access.READ, readOnly = true,
+                schema = {
+                    prop("query", "string", "What to search for, e.g. 'large eggs' or 'long grain white rice'")
+                    prop("store_id", "string", "Store id (default walmart)")
+                    prop("limit", "integer", "Max results (default 10, max 25)")
+                    prop("sort", "string", "relevance (default) or unit_price (cheapest per oz / fl oz / count first)")
+                },
+                required = listOf("query"),
+            ) { a ->
+                val provider = service.priceProvider(a.strOrNull("store_id") ?: "walmart")
+                var quotes = provider.search(a.str("query"), a.int("limit") ?: 10)
+                if (a.strOrNull("sort") == "unit_price") quotes = quotes.sortedWith(compareBy(nullsLast()) { it.unitPriceCents })
+                buildJsonArray {
+                    quotes.forEach { q ->
+                        addJsonObject {
+                            put("sku", q.sku); put("name", q.name)
+                            q.brand?.let { put("brand", it) }
+                            put("storeBrand", q.storeBrand)
+                            q.priceCents?.let { put("priceCents", it) }
+                            q.unitPriceCents?.let { put("unitPriceCents", (it * 100).roundToLong() / 100.0) }
+                            q.unitPriceUnit?.let { put("unitPriceUnit", it.label) }
+                            q.packageQuantity?.let { put("packageAmount", it.amount); put("packageUnit", it.unit.name) }
+                            q.available?.let { put("available", it) }
+                            q.url?.let { put("url", it) }
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "map_product",
+                "Remember which store product to buy for a food: a Walmart item (its walmart.com link or item id), another store's SKU, or store_id 'home' for staples that are always on hand and never bought. Used for package rounding, prices and cart links.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = { productSchema() },
+                required = listOf("food_id"),
+            ) { a ->
+                val product = productFrom(a)
+                submit("Map ${product.foodId} to ${product.name}", Change.UpsertProduct(product))
+            },
+            ToolDef(
+                "map_products",
+                "Map many foods to products at once, as one change. With a propose-only token that's a single approval instead of one per food. Each item takes the same fields as map_product.",
                 Domain.LISTS, Access.PROPOSE, readOnly = false,
                 schema = {
-                    prop("food_id", "string", "Food id (from a recipe ingredient's foodId)")
-                    prop("store_id", "string", "Store id (default walmart)")
-                    prop("product", "string", "A walmart.com product URL, an item id, or another store's SKU")
-                    prop("name", "string", "Product name as sold")
-                    prop("package_amount", "number", "Package size amount, e.g. 2.5")
-                    prop("package_unit", "string", "Package size unit, e.g. LB, G, ITEM")
+                    putJsonObject("items") {
+                        put("type", "array"); put("description", "Mappings: {food_id, store_id?, product?, name?, package_amount?, package_unit?, price_cents?}")
+                        putJsonObject("items") { put("type", "object") }
+                    }
                 },
-                required = listOf("food_id", "product", "name", "package_amount", "package_unit"),
+                required = listOf("items"),
             ) { a ->
-                val store = a.strOrNull("store_id") ?: "walmart"
-                val raw = a.str("product")
-                val sku = if (store == "walmart") WalmartLinkCart.itemIdFrom(raw) ?: throw ToolInputException("couldn't find a Walmart item id in '$raw'") else raw
-                val unit = a.str("package_unit").let { MeasureUnit.parse(it) ?: MeasureUnit.valueOf(it.uppercase()) }
-                val product = Product(a.str("food_id"), store, a.str("name"), Quantity(a.num("package_amount")!!, unit), sku = sku)
-                submit("Map ${product.foodId} to ${product.name}", Change.UpsertProduct(product))
+                val items = a.array("items").orEmpty()
+                if (items.isEmpty()) throw ToolInputException("items is empty")
+                val products = items.mapIndexed { i, el ->
+                    runCatching { productFrom(Args(el.jsonObject)) }.getOrElse { throw ToolInputException("item $i: ${it.message}") }
+                }
+                submit("Map ${products.size} foods to products", *products.map { Change.UpsertProduct(it) }.toTypedArray())
+            },
+            ToolDef(
+                "list_unmapped_foods",
+                "Foods that recipes use but that have no product at the store they'd be bought from, most-used first. Work through these with search_products and map_products. Pass from/to to count only recipes planned in that range.",
+                Domain.LISTS, Access.READ, readOnly = true,
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd (optional)"); prop("to", "string", "yyyy-MM-dd (optional)")
+                    prop("limit", "integer", "Max results (default 100)")
+                },
+            ) { a ->
+                ApiJson.encodeToJsonElement(
+                    ListSerializer(UnmappedFood.serializer()),
+                    service.unmappedFoods(a.strOrNull("from"), a.strOrNull("to"), a.int("limit") ?: 100),
+                )
+            },
+            ToolDef(
+                "route_food",
+                "Always buy a food at a particular store (e.g. gochujang at H Mart), or 'home' to never buy it. Pass store_id 'none' to remove the rule.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = { prop("food_id", "string", "Food id"); prop("store_id", "string", "Store id, 'home', or 'none'") },
+                required = listOf("food_id", "store_id"),
+            ) { a ->
+                val store = a.str("store_id").takeUnless { it == "none" }
+                submit(if (store == null) "Stop routing ${a.str("food_id")}" else "Buy ${a.str("food_id")} at $store", Change.RouteFood(a.str("food_id"), store))
             },
             ToolDef(
                 "rate_substitution", "Record how a substitution worked out, so future suggestions improve.",
@@ -518,6 +617,31 @@ object BatchWiseMcp {
                 }
             },
         )
+    }
+
+    private fun JsonObjectBuilder.productSchema() {
+        prop("food_id", "string", "Food id (from a recipe ingredient's foodId)")
+        prop("store_id", "string", "Store id (default walmart). 'home' means always on hand, never bought")
+        prop("product", "string", "A walmart.com product URL or item id, or another store's SKU. Not needed for 'home'")
+        prop("name", "string", "Product name as sold")
+        prop("package_amount", "number", "Package size amount, e.g. 2.5")
+        prop("package_unit", "string", "Package size unit, e.g. LB, OZ, FL_OZ, G, ITEM")
+        prop("price_cents", "integer", "Shelf price in cents, e.g. from search_products")
+    }
+
+    private fun productFrom(a: Args): Product {
+        val store = a.strOrNull("store_id") ?: "walmart"
+        val foodId = a.str("food_id")
+        if (store == ShoppingListBuilder.HOME_STORE) {
+            return Product(foodId, store, a.strOrNull("name") ?: "Always on hand", Quantity(1.0, MeasureUnit.ITEM))
+        }
+        val raw = a.str("product")
+        val sku = if (store == "walmart") WalmartLinkCart.itemIdFrom(raw) ?: throw ToolInputException("couldn't find a Walmart item id in '$raw'") else raw
+        val unit = a.str("package_unit").let { MeasureUnit.parse(it) ?: runCatching { MeasureUnit.valueOf(it.uppercase()) }.getOrNull() }
+            ?: throw ToolInputException("unknown package_unit '${a.str("package_unit")}'")
+        val amount = a.num("package_amount")?.takeIf { it > 0 } ?: throw ToolInputException("package_amount must be a positive number")
+        val price = a.num("price_cents")?.let { require(it >= 0) { "price_cents must not be negative" }; it.roundToLong() }
+        return Product(foodId, store, a.str("name"), Quantity(amount, unit), sku = sku, priceCents = price)
     }
 
     private fun decodeRecipe(o: JsonObject): Recipe =

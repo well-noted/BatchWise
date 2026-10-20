@@ -20,6 +20,8 @@ import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.FileStore
+import io.github.wellnoted.batchwise.core.state.SyncBatch
+import io.github.wellnoted.batchwise.core.state.SyncPush
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import kotlin.test.Test
