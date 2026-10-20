@@ -29,18 +29,25 @@ class CliProcess private constructor(
             process.inputStream.bufferedReader().useLines { seq -> seq.forEach { lines.trySend(it) } }
             lines.close()
         }
-        thread(isDaemon = true, name = "assistant-stderr") {
-            process.errorStream.bufferedReader().forEachLine { l ->
-                synchronized(stderr) {
-                    stderr.appendLine(l)
-                    if (stderr.length > 8_000) stderr.delete(0, stderr.length - 8_000)
-                }
+    }
+
+    private val stderrReader = thread(isDaemon = true, name = "assistant-stderr") {
+        process.errorStream.bufferedReader().forEachLine { l ->
+            synchronized(stderr) {
+                stderr.appendLine(l)
+                if (stderr.length > 8_000) stderr.delete(0, stderr.length - 8_000)
             }
         }
     }
 
-    fun send(line: String) {
-        stdin.write(line); stdin.newLine(); stdin.flush()
+    /**
+     * Writes one line to stdin. Returns false if the process has already
+     * exited (e.g. not signed in); the caller then reports its stderr.
+     */
+    fun send(line: String): Boolean = try {
+        stdin.write(line); stdin.newLine(); stdin.flush(); true
+    } catch (_: java.io.IOException) {
+        false
     }
 
     fun closeInput() = runCatching { stdin.close() }
@@ -48,8 +55,9 @@ class CliProcess private constructor(
     /** The last few KB of stderr, for error messages. */
     fun stderrTail(): String = synchronized(stderr) { stderr.toString().trim().takeLast(1_500) }
 
+    /** Waits for the exit, then briefly for the last of stderr so [stderrTail] is complete. */
     suspend fun waitFor(seconds: Long = 5): Int? = withContext(Dispatchers.IO) {
-        if (process.waitFor(seconds, TimeUnit.SECONDS)) process.exitValue() else null
+        if (process.waitFor(seconds, TimeUnit.SECONDS)) process.exitValue().also { stderrReader.join(1_000) } else null
     }
 
     /** Kills the process and anything it spawned, then removes its directory. */

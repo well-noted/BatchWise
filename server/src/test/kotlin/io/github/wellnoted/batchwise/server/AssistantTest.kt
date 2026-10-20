@@ -236,7 +236,7 @@ class AssistantTest {
     fun cliFailureAndTimeout() {
         withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(failingClaude(d), 60)) }) { s ->
             val r = s.turn("""{"agent":"claude-code","text":"hi"}""")
-            assertEquals(502, r.status.value)
+            assertEquals(502, r.status.value, r.bodyAsText())
             assertTrue(r.bodyAsText().contains("not signed in"), r.bodyAsText())
         }
         withBridge(agents = { d, _ -> claude(d, timeout = 3) }) { s ->

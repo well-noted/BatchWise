@@ -145,7 +145,10 @@ class CodexAgent(
     /** Waits for the response to request [id], answering nothing else along the way. */
     private suspend fun awaitResponse(p: CliProcess, id: Int): JsonObject {
         while (true) {
-            val msg = next(p) ?: throw AssistantException("Codex exited early: ${p.stderrTail().take(500)}")
+            val msg = next(p) ?: run {
+                p.waitFor()
+                throw AssistantException("Codex exited early: ${p.stderrTail().ifEmpty { "no output" }.take(500)}")
+            }
             if ((msg["id"] as? JsonPrimitive)?.contentOrNull == id.toString() && msg["method"] == null) {
                 (msg["error"] as? JsonObject)?.let { throw AssistantException("Codex: ${it.str("message") ?: "request failed"}") }
                 return msg["result"] as? JsonObject ?: JsonObject(emptyMap())
