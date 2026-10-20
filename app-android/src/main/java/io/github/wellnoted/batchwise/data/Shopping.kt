@@ -22,6 +22,7 @@ class RangeList(
     val problems: List<String>,
     val household: Household,
     val entryCount: Int,
+    val storeNames: Map<String, String> = emptyMap(),
 ) {
     /** Checkoffs and cart pushes are keyed by the range. */
     val key: String get() = listKey(from, to)
@@ -32,13 +33,18 @@ class RangeList(
     fun only(recipeId: String?): RangeList {
         val r = recipes.firstOrNull { it.id == recipeId } ?: return this
         val items = list.items.filter { i -> i.sources.any { it in r.entryIds } }
-        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount)
+        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount, storeNames)
     }
 
     /** Store name → section → items, without the pantry checks. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
         list.items.filterNot { it.pantryCheck }.let { ShoppingList(it, emptyList()).grouped() }
-            .mapKeys { (id, _) -> household.stores.firstOrNull { it.id == id }?.name ?: id }
+            .mapKeys { (id, _) -> storeName(id) }
+
+    /** Every store the household uses, for the "Buy at" picker. */
+    val stores: List<StoreInfo> get() = Stores.all(household, storeNames)
+
+    fun storeName(id: String) = stores.firstOrNull { it.id == id }?.name ?: id
 
     fun amount(i: ListItem): String {
         val need = i.needed?.let(AmountFormat::format) ?: ""
@@ -97,7 +103,7 @@ class RangeList(
                 val r = id?.let(store::recipe) ?: return@mapNotNull null
                 RangeRecipe(r.id, r.title, store.imagePath(r.id), es.map { it.id }.toSet())
             }.sortedBy { it.title.lowercase() }
-            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size)
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, Stores.localNames(store))
         }
     }
 }

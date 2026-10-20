@@ -68,6 +68,8 @@ import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.RangeList
+import io.github.wellnoted.batchwise.data.StoreInfo
+import io.github.wellnoted.batchwise.data.Stores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +98,7 @@ fun ShoppingScreen() {
     var toText by rememberSaveable { mutableStateOf(thisMonday.plusDays(6).toString()) }
     var picking by remember { mutableStateOf(false) }
     var mapping by remember { mutableStateOf<ListItem?>(null) }
+    var routing by remember { mutableStateOf<ListItem?>(null) }
     var cart by remember { mutableStateOf<CartResult?>(null) }
     var shareMenu by remember { mutableStateOf(false) }
     var recipeFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -213,14 +216,18 @@ fun ShoppingScreen() {
                     sections.forEach { (section, items) ->
                         item { Text(section, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                         items(items, key = { "$store/${it.key}" }) { i ->
-                            ItemRow(i, l.amount(i), i.key in checked, onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } }, onMap = { mapping = i })
+                            ItemRow(
+                                i, l.amount(i), i.key in checked, l.storeName(i.storeId),
+                                onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } },
+                                onMap = { mapping = i }, onRoute = { routing = i },
+                            )
                         }
                     }
                 }
                 if (l.pantry.isNotEmpty()) {
                     item { Text("Check you have", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium) }
                     items(l.pantry, key = { "pantry/${it.key}" }) { i ->
-                        ItemRow(i, "", i.key in checked, onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } }, onMap = null)
+                        ItemRow(i, "", i.key in checked, l.storeName(i.storeId), onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } }, onMap = null, onRoute = null)
                     }
                 }
                 if (l.list.coveredByInventory.isNotEmpty()) item {
@@ -248,13 +255,32 @@ fun ShoppingScreen() {
         ) { DateRangePicker(state, Modifier.weight(1f)) }
     }
 
-    mapping?.let { item -> MapProductDialog(item, onDismiss = { mapping = null }) { product ->
-        mapping = null
-        scope.launch {
-            val id = withContext(Dispatchers.IO) { c.store.commit("Map ${item.name} to Walmart ${product.sku}", listOf(Change.UpsertProduct(product))) }
-            UndoBus.offer("Mapped ${item.name}", id)
+    val listNow = built?.first
+    mapping?.let { item ->
+        val storeName = listNow?.storeName(item.storeId) ?: item.storeId
+        MapProductDialog(item, storeName, onDismiss = { mapping = null }) { product ->
+            mapping = null
+            scope.launch {
+                val id = withContext(Dispatchers.IO) { c.store.commit("Map ${item.name} to ${product.name} at $storeName", listOf(Change.UpsertProduct(product))) }
+                UndoBus.offer("Mapped ${item.name} at $storeName", id)
+            }
         }
-    } }
+    }
+
+    routing?.let { item ->
+        val default = listNow?.household?.routing?.defaultStoreId ?: "walmart"
+        BuyAtDialog(item, listNow?.stores.orEmpty(), default, onDismiss = { routing = null }) { storeId, newName ->
+            routing = null
+            scope.launch {
+                val id = withContext(Dispatchers.IO) {
+                    val target = newName?.let { Stores.add(c.store, it) } ?: storeId ?: default
+                    val label = newName ?: listNow?.storeName(target) ?: target
+                    c.store.commit("Buy ${item.name} at $label", listOf(Change.RouteFood(item.foodId!!, target.takeIf { it != default })))
+                }
+                UndoBus.offer("Moved ${item.name}", id)
+            }
+        }
+    }
 
     cart?.let { r ->
         AlertDialog(
@@ -303,7 +329,7 @@ private fun ByRecipeRow(image: String?, title: String, count: String?, selected:
 }
 
 @Composable
-private fun ItemRow(i: ListItem, amount: String, checked: Boolean, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?) {
+private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, onCheck)
@@ -314,31 +340,41 @@ private fun ItemRow(i: ListItem, amount: String, checked: Boolean, onCheck: (Boo
         if (onMap != null && i.foodId != null) {
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text(if (i.product == null) "Map Walmart product" else "Change Walmart product") }, onClick = { menu = false; onMap() })
+                DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
+                if (onRoute != null) DropdownMenuItem(text = { Text("Buy at another store…") }, onClick = { menu = false; onRoute() })
             }
         }
     }
 }
 
-/** Map a list item's food to a Walmart product by pasting its link and giving the package size. */
+/**
+ * Map a list item's food to a product at the store it's bought at. Walmart
+ * takes a product link (for cart links); other stores just need a name and a
+ * package size, with an optional SKU or note.
+ */
 @Composable
-private fun MapProductDialog(item: ListItem, onDismiss: () -> Unit, onSave: (Product) -> Unit) {
+private fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -> Unit, onSave: (Product) -> Unit) {
+    val walmart = item.storeId == "walmart"
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
     var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
     var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
-    val sku = WalmartLinkCart.itemIdFrom(link)
+    val sku = if (walmart) WalmartLinkCart.itemIdFrom(link) else link.trim().ifEmpty { null }
     val qty = amount.toDoubleOrNull()?.takeIf { it > 0 }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Map Walmart product") },
+        title = { Text("Map $storeName product") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("For: ${item.name}", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(link, { link = it }, label = { Text("Walmart product link or item id") }, singleLine = true,
-                    supportingText = { Text(if (link.isBlank()) "Share the product from the Walmart app and paste the link." else if (sku == null) "No item id found in that link" else "Item $sku") },
-                    isError = link.isNotBlank() && sku == null, modifier = Modifier.fillMaxWidth())
+                if (walmart) {
+                    OutlinedTextField(link, { link = it }, label = { Text("Walmart product link or item id") }, singleLine = true,
+                        supportingText = { Text(if (link.isBlank()) "Share the product from the Walmart app and paste the link." else if (sku == null) "No item id found in that link" else "Item $sku") },
+                        isError = link.isNotBlank() && sku == null, modifier = Modifier.fillMaxWidth())
+                } else {
+                    OutlinedTextField(link, { link = it }, label = { Text("SKU, aisle or note (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
                 OutlinedTextField(name, { name = it }, label = { Text("Product name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(amount, { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Package size") }, singleLine = true,
@@ -355,10 +391,40 @@ private fun MapProductDialog(item: ListItem, onDismiss: () -> Unit, onSave: (Pro
             }
         },
         confirmButton = {
-            TextButton(enabled = sku != null && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
-                onSave(Product(item.foodId!!, "walmart", name.trim(), Quantity(qty!!, unit), sku = sku))
+            TextButton(enabled = (sku != null || !walmart) && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
+                onSave(Product(item.foodId!!, item.storeId, name.trim(), Quantity(qty!!, unit), sku = sku))
             }) { Text("Save") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Choose which store an item is bought at, or add a new store. Remembered for this food from now on. */
+@Composable
+private fun BuyAtDialog(item: ListItem, stores: List<StoreInfo>, defaultStoreId: String, onDismiss: () -> Unit, onPick: (storeId: String?, newName: String?) -> Unit) {
+    var newName by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Buy ${item.name} at") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                stores.forEach { s ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(s.id, null) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            s.name + if (s.id == defaultStoreId) " (default)" else "", Modifier.weight(1f),
+                            fontWeight = if (s.id == item.storeId) FontWeight.SemiBold else null,
+                        )
+                        if (s.id == item.storeId) Text("current", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                OutlinedTextField(newName, { newName = it }, label = { Text("New store, e.g. H Mart") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text(
+                    "Every list will put ${item.name} under this store. Map a product there for its package size.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { onPick(null, newName.trim()) }) { Text("Add store") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

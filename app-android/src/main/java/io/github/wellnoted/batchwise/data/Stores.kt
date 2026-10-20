@@ -1,0 +1,45 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.household.Household
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import java.util.Locale
+
+/** A store the household shops at. Only stores with a cart provider (Walmart) get cart links. */
+data class StoreInfo(val id: String, val name: String, val cartProviderId: String?)
+
+/**
+ * The household's stores: the ones in [Household.stores], plus any store id
+ * used by a routing rule or a product mapping (e.g. one an agent set with
+ * map_product), plus names typed on this phone.
+ *
+ * TODO(core): there's no Change to add a store to Household.stores, so new
+ * store names live on this device. The store ids themselves sync, through
+ * RouteFood and UpsertProduct.
+ */
+object Stores {
+    private const val META_NAMES = "store_names"
+    private val NAMES = MapSerializer(String.serializer(), String.serializer())
+
+    fun localNames(store: Store): Map<String, String> =
+        store.meta(META_NAMES)?.let { runCatching { AppJson.decodeFromString(NAMES, it) }.getOrNull() }.orEmpty()
+
+    /** Registers a store by name and returns its id, e.g. "H Mart" → "h-mart". */
+    fun add(store: Store, name: String): String {
+        val id = idFor(name)
+        store.setMeta(META_NAMES, AppJson.encodeToString(NAMES, localNames(store) + (id to name.trim())))
+        return id
+    }
+
+    fun all(household: Household, localNames: Map<String, String>): List<StoreInfo> {
+        val known = household.stores.map { StoreInfo(it.id, it.name, it.cartProviderId) }
+        val used = (household.routing.byFood.values + household.products.map { it.storeId } + localNames.keys + household.routing.defaultStoreId)
+            .distinct().filter { id -> known.none { it.id == id } }
+            .map { id -> StoreInfo(id, localNames[id] ?: pretty(id), null) }
+        return known + used
+    }
+
+    fun idFor(name: String) = name.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "store" }
+
+    private fun pretty(id: String) = id.split('-', '_').joinToString(" ") { w -> w.replaceFirstChar { it.titlecase(Locale.ROOT) } }
+}
