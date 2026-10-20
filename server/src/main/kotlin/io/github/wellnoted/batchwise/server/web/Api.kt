@@ -129,8 +129,8 @@ fun defaultAssistant(config: Config, log: (String) -> Unit = {}): AssistantServi
             .getOrNull()
     }
     val agents = buildMap<String, AssistantAgent> {
-        launcher("Claude Code", a.claude)?.let { put("claude-code", ClaudeCodeAgent(it, a.timeoutSeconds, a.claudeArgs)) }
-        launcher("Codex", a.codex)?.let { put("codex", CodexAgent(it, a.timeoutSeconds, a.codexArgs)) }
+        launcher("Claude Code", a.claude)?.let { put("claude-code", ClaudeCodeAgent(it, a.timeoutSeconds, a.claudeArgs, a.claudeModel, a.claudeModels)) }
+        launcher("Codex", a.codex)?.let { put("codex", CodexAgent(it, a.timeoutSeconds, a.codexArgs, a.codexModel)) }
     }
     if (agents.isEmpty()) return null
     // The agents run on this machine, so they reach MCP over loopback, which DNS-rebinding protection allows.

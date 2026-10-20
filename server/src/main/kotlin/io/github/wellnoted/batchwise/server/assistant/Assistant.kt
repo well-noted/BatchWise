@@ -26,24 +26,64 @@ data class AssistantImage(val mimeType: String, val base64: String)
 data class AssistantTurnRequest(
     /** Null starts a new conversation. Otherwise the id returned by the previous turn. */
     val sessionId: String? = null,
-    /** "claude-code" or "codex". */
+    /** "claude-code" or "codex". A chat can switch agents; see [history]. */
     val agent: String = "claude-code",
+    /** Any model id from `GET /api/assistant`, or null for the agent's default. It can change from turn to turn. */
     val model: String? = null,
     val text: String,
     val images: List<AssistantImage> = emptyList(),
     /** The phone's local date and zone, so "today's lunch" means the right day. */
     val today: String? = null,
     val timezone: String? = null,
+    /**
+     * The chat so far, sent when it continues with a different agent (so
+     * [sessionId] is null). The new agent reads it as context. Ignored when
+     * resuming a session, which already has its own history.
+     */
+    val history: List<AssistantHistoryMessage> = emptyList(),
+)
+
+@Serializable
+data class AssistantHistoryMessage(
+    /** "user" or "assistant". */
+    val role: String,
+    val text: String,
+    /** Which agent wrote an assistant message, for the context line. */
+    val agent: String? = null,
 )
 
 @Serializable
 data class AssistantAction(val summary: String, val tool: String, val isError: Boolean)
 
 @Serializable
-data class AssistantTurnResponse(val sessionId: String, val text: String, val actions: List<AssistantAction>)
+data class AssistantTurnResponse(
+    val sessionId: String,
+    val text: String,
+    val actions: List<AssistantAction>,
+    /** Who answered: the agent id, and the model asked for (null means the CLI's own default). */
+    val agent: String,
+    val model: String?,
+)
 
 @Serializable
-data class AssistantAgentInfo(val id: String, val name: String)
+data class AssistantModel(
+    /** What to send as `model`. */
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    /** Whether it can read photos. */
+    val images: Boolean = true,
+)
+
+@Serializable
+data class AssistantAgentInfo(
+    val id: String,
+    val name: String,
+    /** The server's default for this agent; null means the CLI's own default. */
+    val defaultModel: String? = null,
+    /** Models to offer in a picker. It may be empty or incomplete; any model name the CLI accepts works. */
+    val models: List<AssistantModel> = emptyList(),
+)
 
 @Serializable
 data class AssistantAvailability(val agents: List<AssistantAgentInfo>)
@@ -76,6 +116,9 @@ class TurnOutput(val sessionId: String, val text: String, val actions: List<Assi
 interface AssistantAgent {
     val id: String
     val displayName: String
+    /** Used when the phone doesn't pick a model. Null leaves it to the CLI. */
+    val defaultModel: String? get() = null
+    suspend fun models(): List<AssistantModel> = emptyList()
     suspend fun turn(input: TurnInput): TurnOutput
 }
 
@@ -108,7 +151,10 @@ class AssistantService(
     /** True when [token] is the assistant's own MCP token. */
     fun owns(token: String) = Tokens.matches(token, tokenHash)
 
-    fun availability() = AssistantAvailability(agents.values.map { AssistantAgentInfo(it.id, it.displayName) })
+    /** Agent names and defaults, without asking the CLIs for their models. */
+    fun describe(): String = agents.values.joinToString { a -> a.displayName + (a.defaultModel?.let { " ($it)" } ?: "") }
+
+    suspend fun availability() = AssistantAvailability(agents.values.map { AssistantAgentInfo(it.id, it.displayName, it.defaultModel, it.models()) })
 
     suspend fun turn(req: AssistantTurnRequest): AssistantTurnResponse {
         val agent = agents[req.agent]
@@ -122,20 +168,24 @@ class AssistantService(
         require(text.length <= MAX_TEXT) { "message is longer than $MAX_TEXT characters" }
         require(req.sessionId == null || SESSION_ID.matches(req.sessionId)) { "invalid sessionId" }
         require(req.model == null || MODEL.matches(req.model)) { "invalid model name" }
+        require(req.history.size <= MAX_HISTORY_MESSAGES) { "history holds at most $MAX_HISTORY_MESSAGES messages" }
+        require(req.history.all { it.role == "user" || it.role == "assistant" }) { "history roles are 'user' or 'assistant'" }
         val images = decodeImages(req.images)
+        val model = req.model ?: agent.defaultModel
 
         val context = buildString {
             if (req.today != null) append("Today is ${req.today}")
             if (req.timezone != null) append(if (isEmpty()) "Time zone: ${req.timezone}" else " (${req.timezone})")
             if (isNotEmpty()) append(".\n\n")
+            if (req.sessionId == null) append(historyContext(req.history))
         }
-        val input = TurnInput(req.sessionId, req.model, context + text, images, SYSTEM_PROMPT, mcpUrl, token)
+        val input = TurnInput(req.sessionId, model, context + text, images, SYSTEM_PROMPT, mcpUrl, token)
 
         val lock = req.sessionId?.let { sessionLocks.getOrPut(it) { Mutex() } }
         val out = slots.withPermit {
             if (lock != null) lock.withLock { agent.turn(input) } else agent.turn(input)
         }
-        return AssistantTurnResponse(out.sessionId, scrub(out.text), out.actions.map { it.copy(summary = scrub(it.summary)) })
+        return AssistantTurnResponse(out.sessionId, scrub(out.text), out.actions.map { it.copy(summary = scrub(it.summary)) }, agent.id, model)
     }
 
     /** Belt and braces: the token never appears in anything returned to the phone. */
@@ -145,6 +195,9 @@ class AssistantService(
         const val MAX_IMAGES = 4
         const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
         const val MAX_TEXT = 8_000
+        const val MAX_HISTORY_MESSAGES = 200
+        /** How much earlier chat a new agent is given, most recent first. */
+        const val MAX_HISTORY_CHARS = 12_000
         private val ALLOWED_TYPES = setOf("image/jpeg", "image/png", "image/webp", "image/gif")
         private val SESSION_ID = Regex("^[A-Za-z0-9._:-]{1,128}$")
         private val MODEL = Regex("^[A-Za-z0-9._:\\[\\]-]{1,80}$")
@@ -159,6 +212,30 @@ class AssistantService(
                 require(bytes.size <= MAX_IMAGE_BYTES) { "image ${i + 1} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB" }
                 require(bytes.isNotEmpty()) { "image ${i + 1} is empty" }
                 TurnImage(type, bytes)
+            }
+        }
+
+        /**
+         * The earlier chat as a preamble, so an agent taking over mid-chat
+         * knows what was said. Keeps the most recent messages that fit.
+         */
+        fun historyContext(history: List<AssistantHistoryMessage>): String {
+            val lines = ArrayDeque<String>()
+            var used = 0
+            for (m in history.asReversed()) {
+                val who = if (m.role == "user") "User" else "Assistant" + (m.agent?.let { " ($it)" } ?: "")
+                val line = "$who: ${m.text.trim().take(2_000)}"
+                if (used + line.length > MAX_HISTORY_CHARS) break
+                lines.addFirst(line); used += line.length
+            }
+            if (lines.isEmpty()) return ""
+            val skipped = history.size - lines.size
+            return buildString {
+                append("[This chat continues from another assistant. What was said so far")
+                if (skipped > 0) append(" (the last ${lines.size} of ${history.size} messages)")
+                append(":]\n")
+                lines.forEach { append(it).append("\n") }
+                append("[End of earlier chat. The user's new message follows.]\n\n")
             }
         }
 

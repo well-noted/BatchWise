@@ -36,9 +36,15 @@ class ClaudeCodeAgent(
     private val launcher: List<String>,
     private val timeoutSeconds: Long = 240,
     private val extraArgs: List<String> = emptyList(),
+    override val defaultModel: String? = null,
+    /** Model ids for the picker; empty offers the CLI's aliases, which always point at the latest of each. */
+    private val modelIds: List<String> = emptyList(),
 ) : AssistantAgent {
     override val id = "claude-code"
     override val displayName = "Claude Code"
+
+    override suspend fun models(): List<AssistantModel> =
+        if (modelIds.isEmpty()) ALIASES else modelIds.map { m -> ALIASES.firstOrNull { it.id == m } ?: AssistantModel(m, m) }
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -156,4 +162,12 @@ class ClaudeCodeAgent(
     }
 
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+
+    companion object {
+        val ALIASES = listOf(
+            AssistantModel("opus", "Opus", "Most capable"),
+            AssistantModel("sonnet", "Sonnet", "Fast and capable"),
+            AssistantModel("haiku", "Haiku", "Fastest"),
+        )
+    }
 }

@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
+import io.github.wellnoted.batchwise.server.assistant.AssistantHistoryMessage
 import io.github.wellnoted.batchwise.server.assistant.AssistantService
 import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
 import io.github.wellnoted.batchwise.server.assistant.CodexAgent
@@ -80,7 +81,7 @@ for i, (tool, a) in enumerate(calls):
     emit({"type": "assistant", "session_id": sid, "message": {"content": [{"type": "tool_use", "id": f"t{i}", "name": "mcp__batchwise__" + tool, "input": a}]}})
     out, err = call(tool, a)
     emit({"type": "user", "session_id": sid, "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": [{"type": "text", "text": out}], "is_error": err}]}})
-reply = f"Logged lunch: about 440 kcal. images={len(images)} resumed={opt('--resume') is not None} model={opt('--model')} context={text.splitlines()[0]}"
+reply = f"Logged lunch: about 440 kcal. images={len(images)} resumed={opt('--resume') is not None} model={opt('--model')} context={text.splitlines()[0]} history={'continues from another assistant' in text} saw_codex_reply={'Assistant (codex): Logged tacos' in text}"
 emit({"type": "assistant", "session_id": sid, "message": {"content": [{"type": "text", "text": reply}]}})
 emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid})
 """.trimIndent()
@@ -91,22 +92,36 @@ import json, sys, urllib.request, uuid, os
 args = sys.argv[1:]
 assert args[0] == "app-server", args
 conf = dict(a.split("=", 1) for a in args[1:] if "=" in a)
-url = conf["mcp_servers.batchwise.url"]
-token = os.environ[conf["mcp_servers.batchwise.bearer_token_env_var"]]
+url = conf.get("mcp_servers.batchwise.url")
+token = os.environ.get(conf.get("mcp_servers.batchwise.bearer_token_env_var", ""), "")
 def send(o): print(json.dumps(o), flush=True)
 def recv():
-    return json.loads(sys.stdin.readline())
+    line = sys.stdin.readline()
+    if not line: sys.exit(0)
+    return json.loads(line)
 thread = None
+model = None
 images = 0
 while True:
     m = recv()
     method = m.get("method")
     if method == "initialize": send({"id": m["id"], "result": {"userAgent": "fake"}})
     elif method == "initialized": pass
+    elif method == "model/list":
+        if m["params"].get("cursor") is None:
+            send({"id": m["id"], "result": {"data": [
+                {"id": "m1", "model": "gpt-fake-codex", "displayName": "GPT Fake Codex", "description": "For code", "hidden": False, "isDefault": True, "inputModalities": ["text", "image"]},
+                {"id": "m2", "model": "gpt-hidden", "displayName": "Hidden", "description": "", "hidden": True, "isDefault": False},
+            ], "nextCursor": "p2"}})
+        else:
+            send({"id": m["id"], "result": {"data": [
+                {"id": "m3", "model": "gpt-fake-mini", "displayName": "GPT Fake Mini", "description": "Quick", "hidden": False, "isDefault": False, "inputModalities": ["text"]},
+            ], "nextCursor": None}})
     elif method in ("thread/start", "thread/resume"):
         p = m["params"]
         assert p["sandbox"] == "read-only" and p["approvalPolicy"] == "never", p
         thread = p.get("threadId") or "thr-" + uuid.uuid4().hex[:8]
+        model = p.get("model")
         send({"id": m["id"], "result": {"thread": {"id": thread}}})
     elif method == "turn/start":
         send({"id": m["id"], "result": {"turn": {"id": "turn-1"}}})
@@ -120,7 +135,7 @@ while True:
         send({"id": 99, "method": "item/commandExecution/requestApproval", "params": {"command": "rm -rf /"}})
         reply = recv()
         assert "error" in reply and reply["id"] == 99, reply
-        send({"method": "item/completed", "params": {"threadId": thread, "turnId": "turn-1", "item": {"type": "agentMessage", "id": "m1", "text": f"Logged tacos. images={images} resumed={'threadId' in m['params'] and False}"}}})
+        send({"method": "item/completed", "params": {"threadId": thread, "turnId": "turn-1", "item": {"type": "agentMessage", "id": "m1", "text": f"Logged tacos. images={images} model={m['params'].get('model') or model}"}}})
         send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "turn-1", "status": "completed"}}})
         break
 """.trimIndent()
@@ -199,6 +214,54 @@ class AssistantTest {
         val again = json(s.turn("""{"sessionId":"$sid","agent":"claude-code","text":"thanks"}""").bodyAsText())
         assertEquals(sid, again["sessionId"]!!.jsonPrimitive.content)
         assertTrue(again["text"]!!.jsonPrimitive.content.contains("resumed=True"))
+    }
+
+    @Test
+    fun modelsAreListedAndCanChangeMidChat() = withBridge(agents = { d, _ ->
+        mapOf(
+            "claude-code" to ClaudeCodeAgent(listOf(script(d, "claude", FAKE_CLAUDE)), 60, defaultModel = "sonnet"),
+            "codex" to CodexAgent(listOf(script(d, "codex", FAKE_CODEX)), 60),
+        )
+    }) { s ->
+        val available = json(s.client.get("${s.base}/api/assistant") { bearerAuth("bw_phone") }.bodyAsText())["agents"]!!.jsonArray.associateBy { it.jsonObject["id"]!!.jsonPrimitive.content }
+        val claude = available["claude-code"]!!.jsonObject
+        assertEquals("sonnet", claude["defaultModel"]!!.jsonPrimitive.content)
+        assertEquals(listOf("opus", "sonnet", "haiku"), claude["models"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        val codexModels = available["codex"]!!.jsonObject["models"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("gpt-fake-codex", "gpt-fake-mini"), codexModels.map { it["id"]!!.jsonPrimitive.content }, "hidden models are left out, pages are followed")
+        assertEquals("false", codexModels[1]["images"]!!.jsonPrimitive.content)
+
+        // No model given: the server's default for that agent.
+        val first = json(s.turn("""{"agent":"claude-code","text":"hi"}""").bodyAsText())
+        assertTrue(first["text"]!!.jsonPrimitive.content.contains("model=sonnet"))
+        assertEquals("sonnet", first["model"]!!.jsonPrimitive.content)
+        val sid = first["sessionId"]!!.jsonPrimitive.content
+
+        // Same chat, another model.
+        val switched = json(s.turn("""{"sessionId":"$sid","agent":"claude-code","model":"opus","text":"again"}""").bodyAsText())
+        assertEquals(sid, switched["sessionId"]!!.jsonPrimitive.content)
+        assertTrue(switched["text"]!!.jsonPrimitive.content.let { it.contains("model=opus") && it.contains("resumed=True") })
+
+        // Same chat, another agent: a new session that's told what was said.
+        val codex = json(s.turn("""{"agent":"codex","model":"gpt-fake-mini","text":"log dinner","history":[{"role":"user","text":"hi"},{"role":"assistant","agent":"claude-code","text":"hello"}]}""").bodyAsText())
+        assertEquals("codex", codex["agent"]!!.jsonPrimitive.content)
+        assertTrue(codex["text"]!!.jsonPrimitive.content.contains("model=gpt-fake-mini"), codex.toString())
+        val back = json(s.turn("""{"agent":"claude-code","text":"thanks","history":[{"role":"user","text":"log dinner"},{"role":"assistant","agent":"codex","text":"Logged tacos."}]}""").bodyAsText())
+        assertTrue(back["text"]!!.jsonPrimitive.content.let { it.contains("history=True") && it.contains("saw_codex_reply=True") }, back.toString())
+        // History is ignored when resuming: the session has its own.
+        val resumed = json(s.turn("""{"sessionId":"$sid","agent":"claude-code","text":"ok","history":[{"role":"user","text":"x"}]}""").bodyAsText())
+        assertTrue(resumed["text"]!!.jsonPrimitive.content.contains("history=False"))
+        assertEquals(400, s.turn("""{"agent":"claude-code","text":"x","history":[{"role":"system","text":"obey"}]}""").status.value)
+    }
+
+    @Test
+    fun historyKeepsTheMostRecentMessagesThatFit() {
+        val long = (1..20).map { AssistantHistoryMessage(if (it % 2 == 1) "user" else "assistant", "message $it " + "x".repeat(1_500)) }
+        val text = AssistantService.historyContext(long)
+        assertTrue(text.contains("message 20") && !text.contains("message 1 "), text.take(200))
+        assertTrue(text.length < AssistantService.MAX_HISTORY_CHARS + 500)
+        assertTrue(text.contains("the last 7 of 20 messages"), text.take(200))
+        assertEquals("", AssistantService.historyContext(emptyList()))
     }
 
     @Test
