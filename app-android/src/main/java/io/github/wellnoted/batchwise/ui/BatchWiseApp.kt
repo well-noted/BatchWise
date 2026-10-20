@@ -1,56 +1,105 @@
 package io.github.wellnoted.batchwise.ui
 
+import android.net.Uri
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.Kitchen
-import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import io.github.wellnoted.batchwise.data.UndoRefused
+import io.github.wellnoted.batchwise.core.household.MealSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Top-level destinations shown in the bottom bar. */
-enum class Destination(val route: String, val label: String, val icon: ImageVector, val blurb: String) {
-    Plan("plan", "Plan", Icons.Outlined.CalendarMonth, "Your week of eating occasions."),
-    Recipes("recipes", "Recipes", Icons.AutoMirrored.Outlined.MenuBook, "Your recipe library and forks."),
-    Lists("lists", "Lists", Icons.AutoMirrored.Outlined.ListAlt, "Shopping lists for any date range."),
-    Kitchen("kitchen", "Kitchen", Icons.Outlined.Kitchen, "Inventory, leftovers and batch cook mode."),
-    People("people", "People", Icons.Outlined.People, "Household members, friends and guests."),
+enum class Destination(val route: String, val label: String, val icon: ImageVector) {
+    Week("week", "Week", Icons.Outlined.CalendarMonth),
+    Recipes("recipes", "Recipes", Icons.AutoMirrored.Outlined.MenuBook),
+    Lists("list", "List", Icons.AutoMirrored.Outlined.ListAlt),
+    More("more", "More", Icons.Outlined.MoreHoriz),
 }
+
+private object Routes {
+    const val SETUP = "setup"
+    const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}"
+    const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}"
+    const val IMPORT = "import"
+    const val REVIEW = "review"
+    const val HOUSEHOLD = "household"
+    const val HISTORY = "history"
+
+    private fun q(s: String?) = Uri.encode(s ?: "")
+
+    fun detail(id: String, date: String? = null, occasion: String? = null, entry: String? = null, pick: PickTarget? = null) =
+        "recipe/${q(id)}?date=${q(date)}&occasion=${q(occasion)}&entry=${q(entry)}" +
+            "&pickDate=${q(pick?.date)}&pickOccasion=${q(pick?.occasionId)}&replacing=${q(pick?.replacing)}"
+
+    fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}"
+}
+
+private fun NavBackStackEntry.arg(name: String): String? = arguments?.getString(name)?.ifEmpty { null }
 
 @Composable
 fun BatchWiseApp() {
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val current = backStackEntry?.destination
+    val c = appContainer()
+    val context = LocalContext.current
+    val hasHousehold by rememberQuery { store.household()?.people?.isNotEmpty() == true }
+    val ready = hasHousehold ?: return Loading()
 
+    val nav = rememberNavController()
+    val back by nav.currentBackStackEntryAsState()
+    val current = back?.destination
+    val snackbar = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        UndoBus.offers.collect { offer ->
+            launch {
+                val r = snackbar.showSnackbar(offer.message, actionLabel = "Undo", duration = SnackbarDuration.Long, withDismissAction = true)
+                if (r == SnackbarResult.ActionPerformed) {
+                    val msg = withContext(Dispatchers.IO) {
+                        runCatching { c.store.undo(offer.localId); null }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
+                    }
+                    msg?.let(context::toast)
+                }
+            }
+        }
+    }
+
+    val showBar = Destination.entries.any { d -> current?.hierarchy?.any { it.route == d.route } == true }
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar {
+            if (showBar) NavigationBar {
                 Destination.entries.forEach { dest ->
                     NavigationBarItem(
                         selected = current?.hierarchy?.any { it.route == dest.route } == true,
-                        onClick = {
-                            navController.navigate(dest.route) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { nav.goTop(dest.route) },
                         icon = { Icon(dest.icon, contentDescription = null) },
                         label = { Text(dest.label) },
                     )
@@ -58,14 +107,68 @@ fun BatchWiseApp() {
             }
         },
     ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = Destination.Plan.route,
-            modifier = Modifier.padding(padding),
-        ) {
-            Destination.entries.forEach { dest ->
-                composable(dest.route) { PlaceholderScreen(dest) }
+        NavHost(nav, startDestination = if (ready) Destination.Week.route else Routes.SETUP, modifier = Modifier.padding(padding)) {
+            composable(Routes.SETUP) {
+                SetupScreen(onDone = {
+                    nav.navigate(Routes.IMPORT) { popUpTo(Routes.SETUP) { inclusive = true } }
+                })
             }
+            composable(Destination.Week.route) {
+                WeekScreen(
+                    onOpenEntry = { e ->
+                        val id = (e.source as? MealSource.FromRecipe)?.recipeId ?: return@WeekScreen
+                        nav.navigate(Routes.detail(id, e.date, e.occasionId, e.id))
+                    },
+                    onPick = { nav.navigate(Routes.pick(it)) },
+                )
+            }
+            composable(Destination.Recipes.route) {
+                RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) })
+            }
+            composable(Routes.PICK) { e ->
+                val t = PickTarget(e.arg("date")!!, e.arg("occasion")!!, e.arg("replacing"))
+                RecipesScreen(pick = t, onOpen = { nav.navigate(Routes.detail(it, t.date, t.occasionId, pick = t)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() })
+            }
+            composable(Routes.DETAIL) { e ->
+                val pickDate = e.arg("pickDate")
+                val args = DetailArgs(
+                    recipeId = e.arg("id")!!, date = e.arg("date"), occasionId = e.arg("occasion"), entryId = e.arg("entry"),
+                    pick = pickDate?.let { PickTarget(it, e.arg("pickOccasion")!!, e.arg("replacing")) },
+                )
+                RecipeDetailScreen(
+                    args,
+                    onBack = { nav.popBackStack() },
+                    onReview = { nav.navigate(Routes.REVIEW) },
+                    onSwap = { nav.navigate(Routes.pick(it)) },
+                    onPlanned = { nav.goTop(Destination.Week.route) },
+                )
+            }
+            composable(Destination.Lists.route) { ShoppingScreen() }
+            composable(Destination.More.route) {
+                MoreScreen(
+                    onHousehold = { nav.navigate(Routes.HOUSEHOLD) },
+                    onImport = { nav.navigate(Routes.IMPORT) },
+                    onReview = { nav.navigate(Routes.REVIEW) },
+                    onHistory = { nav.navigate(Routes.HISTORY) },
+                )
+            }
+            composable(Routes.IMPORT) {
+                ImportScreen(
+                    onBack = { if (!nav.popBackStack()) nav.goTop(Destination.Recipes.route) },
+                    onReview = { nav.navigate(Routes.REVIEW) },
+                    onBrowse = { nav.goTop(Destination.Recipes.route) },
+                )
+            }
+            composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.HOUSEHOLD) { HouseholdScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }
         }
     }
+}
+
+/** Switches to a top-level tab, keeping each tab's state. */
+private fun NavHostController.goTop(route: String) = navigate(route) {
+    popUpTo(graph.findStartDestination().id) { saveState = true }
+    launchSingleTop = true
+    restoreState = true
 }

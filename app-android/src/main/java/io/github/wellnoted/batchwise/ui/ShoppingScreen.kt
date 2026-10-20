@@ -1,0 +1,326 @@
+package io.github.wellnoted.batchwise.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ShoppingCart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import io.github.wellnoted.batchwise.core.cart.CartHandoff
+import io.github.wellnoted.batchwise.core.cart.CartLine
+import io.github.wellnoted.batchwise.core.cart.CartPush
+import io.github.wellnoted.batchwise.core.cart.CartPushes
+import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
+import io.github.wellnoted.batchwise.core.shopping.ListItem
+import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.units.Dimension
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.RangeList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+/** What the Walmart dialog shows after a send. */
+private data class CartResult(
+    val urls: List<String>,
+    val opened: Int,
+    val lines: List<CartLine>,
+    val unmapped: List<String>,
+    val alreadyOver: List<CartLine>,
+    val notes: List<String>,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ShoppingScreen() {
+    val c = appContainer()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val thisMonday = Dates.monday(Dates.today())
+    var fromText by rememberSaveable { mutableStateOf(thisMonday.toString()) }
+    var toText by rememberSaveable { mutableStateOf(thisMonday.plusDays(6).toString()) }
+    var picking by remember { mutableStateOf(false) }
+    var mapping by remember { mutableStateOf<ListItem?>(null) }
+    var cart by remember { mutableStateOf<CartResult?>(null) }
+    var shareMenu by remember { mutableStateOf(false) }
+
+    val built by rememberQuery(fromText, toText) {
+        val l = RangeList.build(store, catalog, fromText, toText)
+        l to store.checkedItems(l.key)
+    }
+    val from = LocalDate.parse(fromText)
+    val to = LocalDate.parse(toText)
+
+    fun share(markdown: Boolean) {
+        val l = built?.first ?: return
+        val send = Intent(Intent.ACTION_SEND).setType(if (markdown) "text/markdown" else "text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Shopping list ${l.from} to ${l.to}")
+            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown))
+        context.startActivity(Intent.createChooser(send, "Share shopping list"))
+    }
+
+    fun open(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: ActivityNotFoundException) {
+            context.toast("No app can open Walmart links")
+        }
+    }
+
+    fun sendToWalmart() {
+        val l = built?.first ?: return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val provider = WalmartLinkCart()
+                val items = l.list.items.filter { it.storeId == provider.id && !it.pantryCheck }
+                val (wanted, unmapped) = provider.linesFor(items)
+                val previous = c.store.cartPush(provider.id, l.key)
+                val (toSend, alreadyOver) = CartPushes.delta(wanted, previous)
+                when (val h = provider.handoff(toSend, unmapped)) {
+                    is CartHandoff.OpenUrls -> {
+                        val now = Instant.now().toString()
+                        c.store.setCartPush((previous ?: CartPush(provider.id, l.key, now, emptyMap())).plus(h.lines, now))
+                        CartResult(h.urls, 0, h.lines, h.unmapped, alreadyOver, h.notes)
+                    }
+                    is CartHandoff.Unsupported -> CartResult(emptyList(), 0, emptyList(), unmapped, alreadyOver, listOf(h.reason))
+                }
+            }
+            cart = result
+            result.urls.firstOrNull()?.let { open(it); cart = result.copy(opened = 1) }
+        }
+    }
+
+    ScreenScaffold(
+        "Shopping list",
+        actions = {
+            IconButton(onClick = { picking = true }) { Icon(Icons.Outlined.DateRange, "Pick dates") }
+            IconButton(onClick = { shareMenu = true }) { Icon(Icons.Outlined.Share, "Share") }
+            DropdownMenu(shareMenu, { shareMenu = false }) {
+                DropdownMenuItem(text = { Text("Share as text") }, onClick = { shareMenu = false; share(false) })
+                DropdownMenuItem(text = { Text("Share as Markdown") }, onClick = { shareMenu = false; share(true) })
+            }
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { fromText = from.minusWeeks(1).toString(); toText = to.minusWeeks(1).toString() }) {
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week")
+                }
+                Text(Dates.range(from, to), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (from != thisMonday || to != thisMonday.plusDays(6)) {
+                    TextButton(onClick = { fromText = thisMonday.toString(); toText = thisMonday.plusDays(6).toString() }) { Text("This week") }
+                }
+                IconButton(onClick = { fromText = from.plusWeeks(1).toString(); toText = to.plusWeeks(1).toString() }) {
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week")
+                }
+            }
+            val (l, checked) = built ?: return@Column Loading()
+            if (l.entryCount == 0) return@Column EmptyState("Nothing planned", "Add recipes to the week, then their ingredients show up here.")
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+                if (l.problems.isNotEmpty()) item {
+                    Card(Modifier.fillMaxWidth().padding(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            l.problems.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+                item {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = ::sendToWalmart) {
+                            Icon(Icons.Outlined.ShoppingCart, null)
+                            Text("  Add to Walmart cart")
+                        }
+                        OutlinedButton(onClick = {
+                            scope.launch(Dispatchers.IO) { c.store.resetCartPush("walmart", l.key) }
+                            context.toast("Sent items reset. The next send adds everything again.")
+                        }) { Text("Reset sent") }
+                    }
+                }
+                l.grouped().forEach { (store, sections) ->
+                    item { Text(store, Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium) }
+                    sections.forEach { (section, items) ->
+                        item { Text(section, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+                        items(items, key = { "$store/${it.key}" }) { i ->
+                            ItemRow(i, l.amount(i), i.key in checked, onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } }, onMap = { mapping = i })
+                        }
+                    }
+                }
+                if (l.pantry.isNotEmpty()) {
+                    item { Text("Check you have", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium) }
+                    items(l.pantry, key = { "pantry/${it.key}" }) { i ->
+                        ItemRow(i, "", i.key in checked, onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } }, onMap = null)
+                    }
+                }
+                if (l.list.coveredByInventory.isNotEmpty()) item {
+                    Text("Covered by inventory: " + l.list.coveredByInventory.joinToString(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+
+    if (picking) {
+        val state = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = from.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+            initialSelectedEndDateMillis = to.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+        )
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(enabled = state.selectedStartDateMillis != null, onClick = {
+                    val s = Instant.ofEpochMilli(state.selectedStartDateMillis!!).atZone(ZoneOffset.UTC).toLocalDate()
+                    val e = state.selectedEndDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() } ?: s
+                    fromText = s.toString(); toText = e.toString(); picking = false
+                }) { Text("Use these dates") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) { DateRangePicker(state, Modifier.weight(1f)) }
+    }
+
+    mapping?.let { item -> MapProductDialog(item, onDismiss = { mapping = null }) { product ->
+        mapping = null
+        scope.launch {
+            val id = withContext(Dispatchers.IO) { c.store.commit("Map ${item.name} to Walmart ${product.sku}", listOf(Change.UpsertProduct(product))) }
+            UndoBus.offer("Mapped ${item.name}", id)
+        }
+    } }
+
+    cart?.let { r ->
+        AlertDialog(
+            onDismissRequest = { cart = null },
+            title = { Text("Walmart cart") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (r.lines.isNotEmpty()) {
+                        Text("Sending:", fontWeight = FontWeight.SemiBold)
+                        r.lines.forEach { Text("• ${it.quantity} × ${it.name}") }
+                    }
+                    if (r.urls.size > 1) Text("Walmart takes ${r.urls.size} links for this list. Opened ${r.opened} of ${r.urls.size}.")
+                    if (r.unmapped.isNotEmpty()) Text("Not mapped to a Walmart product: " + r.unmapped.joinToString(), style = MaterialTheme.typography.bodySmall)
+                    if (r.alreadyOver.isNotEmpty()) {
+                        Text("Already sent more than this list needs now (links can't remove items, so check your cart): " +
+                            r.alreadyOver.joinToString { "${it.quantity} × ${it.name}" }, style = MaterialTheme.typography.bodySmall)
+                    }
+                    r.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            },
+            confirmButton = {
+                if (r.opened < r.urls.size) {
+                    TextButton(onClick = { open(r.urls[r.opened]); cart = r.copy(opened = r.opened + 1) }) { Text("Open link ${r.opened + 1} of ${r.urls.size}") }
+                } else TextButton(onClick = { cart = null }) { Text("Done") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ItemRow(i: ListItem, amount: String, checked: Boolean, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onCheck)
+        Column(Modifier.weight(1f)) {
+            Text(i.name, textDecoration = if (checked) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
+            if (amount.isNotEmpty()) Text(amount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (onMap != null && i.foodId != null) {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(text = { Text(if (i.product == null) "Map Walmart product" else "Change Walmart product") }, onClick = { menu = false; onMap() })
+            }
+        }
+    }
+}
+
+/** Map a list item's food to a Walmart product by pasting its link and giving the package size. */
+@Composable
+private fun MapProductDialog(item: ListItem, onDismiss: () -> Unit, onSave: (Product) -> Unit) {
+    var link by remember { mutableStateOf(item.product?.sku ?: "") }
+    var name by remember { mutableStateOf(item.product?.name ?: item.name) }
+    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
+    var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
+    var unitMenu by remember { mutableStateOf(false) }
+    val sku = WalmartLinkCart.itemIdFrom(link)
+    val qty = amount.toDoubleOrNull()?.takeIf { it > 0 }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Map Walmart product") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("For: ${item.name}", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(link, { link = it }, label = { Text("Walmart product link or item id") }, singleLine = true,
+                    supportingText = { Text(if (link.isBlank()) "Share the product from the Walmart app and paste the link." else if (sku == null) "No item id found in that link" else "Item $sku") },
+                    isError = link.isNotBlank() && sku == null, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(name, { name = it }, label = { Text("Product name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(amount, { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Package size") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    Column {
+                        OutlinedButton(onClick = { unitMenu = true }) { Text(unit.symbol) }
+                        DropdownMenu(unitMenu, { unitMenu = false }) {
+                            MeasureUnit.entries.filter { it.dimension != Dimension.COUNT || it == MeasureUnit.ITEM || it == MeasureUnit.CAN }.forEach { u ->
+                                DropdownMenuItem(text = { Text(u.symbol) }, onClick = { unit = u; unitMenu = false })
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = sku != null && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
+                onSave(Product(item.foodId!!, "walmart", name.trim(), Quantity(qty!!, unit), sku = sku))
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
