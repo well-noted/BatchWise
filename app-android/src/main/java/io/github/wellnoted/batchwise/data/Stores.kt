@@ -41,6 +41,32 @@ object Stores {
         return id
     }
 
+    /** Renames a store on this phone. Its id, and so its foods and products, stay the same. */
+    fun rename(store: Store, id: String, name: String) {
+        store.setMeta(META_NAMES, AppJson.encodeToString(NAMES, localNames(store) + (id to name.trim())))
+    }
+
+    /**
+     * Always buy [foodId] at [storeId], as one undoable change. Null or the default store
+     * removes the rule; [HOME] marks it as something the household has (never bought).
+     */
+    fun route(store: Store, foodId: String, foodName: String, storeId: String?, defaultStoreId: String): Long? = when (storeId) {
+        HOME -> store.commit("Have $foodName at home", listOf(
+            io.github.wellnoted.batchwise.core.state.Change.UpsertProduct(
+                io.github.wellnoted.batchwise.core.shopping.Product(foodId, HOME, foodName, io.github.wellnoted.batchwise.core.units.Quantity(1.0, io.github.wellnoted.batchwise.core.units.MeasureUnit.ITEM)),
+            ),
+        ))
+        else -> store.commit(
+            if (storeId == null || storeId == defaultStoreId) "Buy $foodName at the default store" else "Buy $foodName at $storeId",
+            listOf(io.github.wellnoted.batchwise.core.state.Change.RouteFood(foodId, storeId?.takeIf { it != defaultStoreId })),
+        )
+    }
+
+    /** Food ids always bought at each store, from the routing rules and home items. */
+    fun foodsAt(household: Household): Map<String, List<String>> =
+        household.routing.byFood.entries.groupBy({ it.value }, { it.key }) +
+            (HOME to household.products.filter { it.storeId == HOME }.map { it.foodId })
+
     fun all(household: Household, localNames: Map<String, String>): List<StoreInfo> {
         val known = household.stores.map { StoreInfo(it.id, it.name, it.cartProviderId) }
         val used = (household.routing.byFood.values + household.products.map { it.storeId } + localNames.keys + household.routing.defaultStoreId)

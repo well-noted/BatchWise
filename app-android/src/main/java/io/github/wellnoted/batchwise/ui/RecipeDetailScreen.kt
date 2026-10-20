@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Delete
@@ -32,6 +33,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -77,6 +79,7 @@ import io.github.wellnoted.batchwise.core.scaling.ScalingMode
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.CookedSplit
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.Planning
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +123,8 @@ private class DetailModel(
     val units: WeightUnits,
     /** "Ande (Milk allergy): Greek yogurt" for each person whose restrictions this recipe breaks. */
     val conflicts: List<String>,
+    /** Each member's kcal target for this occasion, to split a cooked batch when the recipe has no nutrition. */
+    val targets: Map<String, Double>,
 ) {
     val portionable get() = resolved.perServing.kcal > 0
     val unmatched get() = resolved.warnings.count { it.issue == ResolveIssue.UNMATCHED_FOOD }
@@ -169,6 +174,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
                 else "${p.name} (${r.rule.name}${if (r.severity == io.github.wellnoted.batchwise.core.food.Severity.ALLERGY) " allergy" else ""}): ${hits.joinToString()}"
             }
         },
+        household.members().associate { p -> p.id to (calc.targetFor(p.id, date, occasionId)?.kcal ?: 1.0) },
     )
 }
 
@@ -188,6 +194,7 @@ fun RecipeDetailScreen(
     var precise by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(0) }
     var adding by rememberSaveable { mutableStateOf(args.pick != null) }
+    var weighing by rememberSaveable { mutableStateOf(false) }
     val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
     val struck = remember(args.recipeId) { mutableStateListOf<Int>() }
 
@@ -309,6 +316,10 @@ fun RecipeDetailScreen(
                     )
                 }
 
+                OutlinedButton(onClick = { weighing = true }, Modifier.align(Alignment.CenterHorizontally)) {
+                    Icon(Icons.Outlined.Scale, null); Box(Modifier.size(8.dp)); Text("Portion a cooked batch")
+                }
+
                 // Ingredients for everyone's portions.
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -423,6 +434,19 @@ fun RecipeDetailScreen(
                     portions.forEach { p -> NutrientGrid(m.household.person(p.attendee.personId)?.name ?: p.attendee.personId, p, precise) }
                 }
             }
+        }
+        if (weighing) {
+            val byPortion = m.week.isNotEmpty() && m.week.all { it.portion != null }
+            val shares = m.week.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->
+                val kcal = if (byPortion) w.portion!!.solution.rounded().nutrients.kcal else m.targets[w.personId] ?: 1.0
+                CookedSplit.Share(w.personId, w.containers.coerceAtLeast(1), kcal)
+            }
+            PortionCalculatorDialog(
+                shares, { id -> m.household.person(id)?.name ?: id }, m::avatar,
+                if (byPortion) "Split by each person's portion calories." else "Split by each person's calorie target for this meal" +
+                    if (!m.portionable) ", since this recipe has no nutrition yet." else ".",
+                m.units, onDismiss = { weighing = false },
+            )
         }
         if (adding) {
             AddToWeekDialog(

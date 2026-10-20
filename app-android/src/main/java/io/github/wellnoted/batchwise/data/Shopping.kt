@@ -6,7 +6,9 @@ import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
+import io.github.wellnoted.batchwise.core.shopping.Demand
 import io.github.wellnoted.batchwise.core.shopping.ListItem
+import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.shopping.ShoppingList
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 
@@ -92,7 +94,20 @@ class RangeList(
             val entries = store.planEntries(from, to)
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog)
-            val demands = calc.demands(entries, problems)
+            val scaled = calc.demands(entries, problems)
+            // TODO(core): PlanCalculator drops a recipe it can't portion (no nutrition yet). Until core
+            // falls back itself, buy such a recipe as written, scaled by the servings planned.
+            val unscalable = problems.filterIsInstance<PlanProblem.Unscalable>().map { it.entryId }.toSet()
+            val asWritten = entries.filter { it.id in unscalable }.flatMap { e ->
+                val r = (e.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe) ?: return@flatMap emptyList()
+                // Only when no one could be portioned, so no one's share is counted twice.
+                if (io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe.resolve(r, catalog).perServing.kcal > 0) return@flatMap emptyList()
+                val factor = e.attendees.sumOf { it.servings } / r.servings.coerceAtLeast(0.01)
+                r.ingredients.map { ing ->
+                    Demand(ing.name, ing.foodId, if (ing.quantity != null && ing.unit != null) Quantity(ing.quantity!! * factor, ing.unit!!) else null, e.id)
+                }
+            }
+            val demands = scaled + asWritten
             val list = ShoppingListBuilder(catalog).build(
                 demands, household.routing,
                 inventory = emptyList(), products = household.products,
@@ -120,7 +135,7 @@ class RangeList(
                     is PlanProblem.MissingPerson -> "A plan entry names an unknown person (${p.personId})."
                     is PlanProblem.Unscalable -> {
                         val title = entries.firstOrNull { it.id == p.entryId }?.let { e -> (e.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title }
-                        "${title ?: p.entryId} can't be portioned yet (no matched ingredients), so it adds nothing."
+                        "${title ?: p.entryId} has no nutrition yet, so it's bought as written for the servings planned. Match its ingredients to portion it per person."
                     }
                 }
             }

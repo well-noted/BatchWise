@@ -80,8 +80,8 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                 )
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("Store products") },
-                    supportingContent = { Text("What to buy for each food, where, and what you have at home") },
+                    headlineContent = { Text("Stores & products") },
+                    supportingContent = { Text("Your stores, what to buy for each food, and what you have at home") },
                     modifier = Modifier.clickable(onClick = onProducts),
                 )
                 HorizontalDivider()

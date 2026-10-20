@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.Matching
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
@@ -97,6 +98,13 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("food_id", "Food id", required = true); str("store_id", "Store id (default walmart)"); str("product", "Walmart link/item id, or another store's SKU")
             str("name", "Product name as sold", required = true); num("package_amount", "Package size, e.g. 2.5"); str("package_unit", "e.g. LB, G, FL_OZ, ITEM"); int("price_cents", "Price per package in cents")
         },
+        spec("list_stores", "The household's stores, the default store, and which foods are always bought at each.") {},
+        spec("add_store", "Add a store the household shops at, e.g. 'H Mart' or 'Costco'. Returns its store_id for route_food and map_product. Only when the user asks.") {
+            str("name", "Store name", required = true)
+        },
+        spec("route_food", "Always buy a food at a store (store_id from list_stores or add_store, or 'home' for things never bought). Omit store_id to go back to the default store.") {
+            str("food_id", "Food id", required = true); str("store_id", "Store id")
+        },
     )
 
     fun execute(name: String, input: JsonObject): ToolOutcome = try {
@@ -113,6 +121,9 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "list_pending_matches" -> pendingMatches(input)
             "confirm_ingredient_match" -> confirmMatch(input)
             "map_product" -> mapProduct(input)
+            "list_stores" -> listStores()
+            "add_store" -> addStore(input)
+            "route_food" -> routeFood(input)
             else -> throw ToolInputError("unknown tool $name")
         }
     } catch (e: Exception) {
@@ -298,6 +309,40 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val product = Product(food.id, storeId, a.str("name"), qty, sku = sku, priceCents = a.int("price_cents")?.toLong())
         val id = store.commit("Assistant mapped ${food.name} at $storeId", listOf(Change.UpsertProduct(product)))
         return ToolOutcome(buildJsonObject { put("mapped", food.id); put("store", storeId) }, "Mapped ${food.name} → ${product.name}", id)
+    }
+
+    private fun listStores(): ToolOutcome {
+        val h = store.household() ?: Household()
+        val all = Stores.all(h, Stores.localNames(store))
+        val routed = Stores.foodsAt(h)
+        return ToolOutcome(buildJsonObject {
+            put("default_store_id", h.routing.defaultStoreId)
+            put("stores", buildJsonArray {
+                (all.map { it.id to it.name } + (Stores.HOME to Stores.HOME_NAME)).forEach { (id, name) ->
+                    add(buildJsonObject {
+                        put("store_id", id); put("name", name)
+                        put("foods", buildJsonArray { routed[id].orEmpty().forEach { f -> add(buildJsonObject { put("food_id", f); put("name", catalog.food(f)?.name ?: f) }) } })
+                    })
+                }
+            })
+        }, "Listed ${all.size} stores")
+    }
+
+    private fun addStore(a: JsonObject): ToolOutcome {
+        val name = a.str("name")
+        val id = Stores.add(store, name)
+        return ToolOutcome(buildJsonObject { put("store_id", id); put("name", name.trim()) }, "Added store ${name.trim()}")
+    }
+
+    private fun routeFood(a: JsonObject): ToolOutcome {
+        val food = catalog.food(a.str("food_id")) ?: throw ToolInputError("no food ${a.str("food_id")}")
+        val h = store.household() ?: Household()
+        val target = a.strOrNull("store_id")
+        if (target != null && target != Stores.HOME && Stores.all(h, Stores.localNames(store)).none { it.id == target })
+            throw ToolInputError("no store $target; add it with add_store first")
+        val id = Stores.route(store, food.id, food.name, target, h.routing.defaultStoreId)
+        return ToolOutcome(buildJsonObject { put("food_id", food.id); put("store_id", target ?: h.routing.defaultStoreId) },
+            if (target == null) "${food.name}: back to the default store" else "Buy ${food.name} at $target", id)
     }
 
     // ---- Helpers ----

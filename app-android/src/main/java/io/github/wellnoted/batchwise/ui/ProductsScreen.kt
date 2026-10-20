@@ -1,14 +1,23 @@
 package io.github.wellnoted.batchwise.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,30 +49,60 @@ import kotlinx.coroutines.withContext
  * Every food the recipes use and what's mapped for it. Mapping is permanent:
  * a food mapped once is rounded to packages and sent to carts on every list.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProductsScreen(onBack: () -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     var onlyMissing by rememberSaveable { mutableStateOf(true) }
+    var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var naming by remember { mutableStateOf<String?>(null) } // "" adds a store, an id renames it
     var mapping by remember { mutableStateOf<FoodProducts?>(null) }
     var routing by remember { mutableStateOf<FoodProducts?>(null) }
     val data by rememberQuery { Products.overview(store, catalog) to ((store.household() ?: Household()) to Stores.localNames(store)) }
 
-    ScreenScaffold("Store products", onBack) { pad ->
+    ScreenScaffold("Stores & products", onBack) { pad ->
         val (foods, extra) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val (household, names) = extra
         val stores = Stores.all(household, names)
         fun storeName(id: String) = if (id == Stores.HOME) Stores.HOME_NAME else stores.firstOrNull { it.id == id }?.name ?: id
+        fun FoodProducts.at() = if (home != null) Stores.HOME else storeId
         val missing = foods.count { it.needsProduct }
-        val shown = if (onlyMissing) foods.filter { it.needsProduct } else foods
+        val words = query.trim().lowercase().split(' ').filter { it.isNotEmpty() }
+        val shown = foods.filter { f ->
+            (!onlyMissing || f.needsProduct) && (storeFilter == null || f.at() == storeFilter) && words.all { it in f.name.lowercase() }
+        }
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
-                Column(Modifier.padding(16.dp)) {
-                    Text("$missing of ${foods.size} foods have no product yet. A product is remembered for every future list.", style = MaterialTheme.typography.bodyMedium)
-                    Row(Modifier.padding(top = 8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("$missing of ${foods.size} foods have no product yet. A product and store are remembered for every future list.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Stores", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(storeFilter == null, { storeFilter = null }, label = { Text("All") })
+                        (stores.map { it.id } + Stores.HOME).forEach { id ->
+                            val n = foods.count { it.at() == id }
+                            FilterChip(storeFilter == id, { storeFilter = if (storeFilter == id) null else id }, label = {
+                                Text(storeName(id) + (if (id == household.routing.defaultStoreId) " (default)" else "") + " · $n")
+                            })
+                        }
+                        AssistChip({ naming = "" }, label = { Text("Add store") }, leadingIcon = { Icon(Icons.Outlined.Add, null) })
+                    }
+                    storeFilter?.takeIf { it != Stores.HOME }?.let { id ->
+                        TextButton(onClick = { naming = id }) { Text("Rename ${storeName(id)}") }
+                    }
+                    if (storeFilter != null) Text(
+                        "To move a food to a store, tap Store on its row. New foods go to ${storeName(household.routing.defaultStoreId)} unless moved.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Find a food") }, singleLine = true)
+                    Row {
                         FilterChip(onlyMissing, { onlyMissing = !onlyMissing }, label = { Text("Only foods without a product") })
                     }
                 }
+            }
+            if (shown.isEmpty()) item {
+                Text("No foods here.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(shown, key = { it.foodId }) { f ->
                 Row(Modifier.fillMaxWidth().clickable { mapping = f }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -83,6 +122,30 @@ fun ProductsScreen(onBack: () -> Unit) {
                 }
                 HorizontalDivider()
             }
+        }
+
+        naming?.let { id ->
+            var name by remember(id) { mutableStateOf(if (id.isEmpty()) "" else storeName(id)) }
+            AlertDialog(
+                onDismissRequest = { naming = null },
+                title = { Text(if (id.isEmpty()) "Add a store" else "Rename store") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(name, { name = it }, label = { Text("Store name") }, singleLine = true)
+                        if (id.isEmpty()) Text("Then tap Store on a food to buy it there, or ask the assistant to move foods.", style = MaterialTheme.typography.bodySmall)
+                        else Text("Store names are kept on this phone; its foods stay assigned.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = name.isNotBlank(), onClick = {
+                        naming = null
+                        scope.launch(Dispatchers.IO) {
+                            if (id.isEmpty()) storeFilter = Stores.add(c.store, name) else Stores.rename(c.store, id, name)
+                        }
+                    }) { Text(if (id.isEmpty()) "Add" else "Save") }
+                },
+                dismissButton = { TextButton(onClick = { naming = null }) { Text("Cancel") } },
+            )
         }
 
         mapping?.let { f ->
