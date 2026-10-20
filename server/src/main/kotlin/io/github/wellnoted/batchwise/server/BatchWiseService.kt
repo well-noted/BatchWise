@@ -5,7 +5,14 @@ import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.cart.CartPushes
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkConfig
+import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
+import io.github.wellnoted.batchwise.core.matching.Candidate
+import io.github.wellnoted.batchwise.core.matching.FoodSearch
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.matching.RecipeMatching
+import io.github.wellnoted.batchwise.server.foods.CompositeCatalog
+import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
 import io.github.wellnoted.batchwise.core.household.EntryPortions
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
@@ -58,13 +65,35 @@ data class PortionView(
     val ingredients: List<String>,
 )
 
+@Serializable
+data class FoodChoice(val foodId: String, val name: String)
+
+@Serializable
+data class ReviewItem(val name: String, val occurrences: Int, val candidates: List<FoodChoice>)
+
+@Serializable
+data class MatchReport(
+    val recipesChecked: Int,
+    val recipesChanged: Int,
+    val linesMatched: Int,
+    val needsReview: List<ReviewItem>,
+    val unitProblems: List<String>,
+    val status: String,
+    val proposalId: String? = null,
+)
+
 data class PlanShoppingList(val list: ShoppingList, val problems: List<PlanProblem>)
 
 /**
  * The server's single write path and its queries. REST and MCP are thin
  * layers over this class, so an agent and the app always behave identically.
  */
-class BatchWiseService(val store: FileStore, private val clock: Clock = Clock.systemUTC()) {
+class BatchWiseService(
+    val store: FileStore,
+    /** The bundled USDA database, if present. */
+    val usda: UsdaDatabase? = null,
+    private val clock: Clock = Clock.systemUTC(),
+) {
 
     val snapshot: Snapshot get() = store.snapshot
 
@@ -141,8 +170,61 @@ class BatchWiseService(val store: FileStore, private val clock: Clock = Clock.sy
             .toList()
     }
 
+    /** Library foods (user-defined and overrides) take precedence over USDA. */
+    fun catalog(s: Snapshot = snapshot): FoodCatalog = CompositeCatalog(listOfNotNull(MapFoodCatalog(s.library.foods), usda))
+
     private fun calculator(s: Snapshot = snapshot) =
-        PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, MapFoodCatalog(s.library.foods))
+        PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s))
+
+    // ---- Ingredient matching ----
+
+    fun matcher(s: Snapshot = snapshot): IngredientMatcher {
+        val library = s.library.foods
+        val search = FoodSearch { tokens, limit ->
+            val local = library.filter { f -> IngredientMatcher.tokens(f.name).any { it in tokens } }
+            local + (usda?.candidates(tokens, limit) ?: emptyList())
+        }
+        return IngredientMatcher(search, s.data.ingredientMatches)
+    }
+
+    fun searchFoods(query: String, limit: Int = 10): List<Candidate> = matcher().rank(query, limit)
+
+    /**
+     * Matches unmatched ingredients in [recipeIds] (all recipes when null).
+     * Confident matches are saved through [submit] when [apply] is set.
+     * Ambiguous names come back grouped, so each is reviewed once.
+     */
+    suspend fun matchRecipes(principal: Principal, recipeIds: List<String>?, apply: Boolean): MatchReport {
+        val s = snapshot
+        val m = matcher(s)
+        val catalog = catalog(s)
+        val targets = if (recipeIds == null) s.library.recipes else recipeIds.map { recipe(it) }
+        val results = targets.map { RecipeMatching.apply(it, m, catalog) }
+        val changed = results.filter { it.matched > 0 }
+        val occurrences = targets.flatMap { r -> r.ingredients.filter { it.foodId == null }.map { IngredientMatcher.normalizeName(it.name) } }
+            .groupingBy { it }.eachCount()
+        val review = results.flatMap { it.review }.distinctBy { IngredientMatcher.normalizeName(it.name) }
+            .map { r -> ReviewItem(r.name, occurrences[IngredientMatcher.normalizeName(r.name)] ?: 1, r.candidates.map { FoodChoice(it.foodId, it.name) }) }
+            .sortedByDescending { it.occurrences }
+        val submitted = if (apply && changed.isNotEmpty()) {
+            submit(principal, "Match ingredients in ${changed.size} recipes", changed.map { Change.UpsertRecipe(it.recipe) })
+        } else null
+        return MatchReport(
+            recipesChecked = targets.size,
+            recipesChanged = changed.size,
+            linesMatched = changed.sumOf { it.matched },
+            needsReview = review,
+            unitProblems = results.flatMap { it.unitProblems }.distinct(),
+            status = submitted?.status ?: if (apply) "nothing to apply" else "preview",
+            proposalId = submitted?.proposalId,
+        )
+    }
+
+    /** Confirms what an ingredient name means, everywhere it appears, and remembers it. */
+    suspend fun confirmMatch(principal: Principal, name: String, foodId: String): SubmitResult {
+        val food = catalog().food(foodId) ?: throw NotFoundException("food $foodId")
+        return submit(principal, "Match '$name'", listOf(Change.RememberMatch(name, food.id, food.name, food.defaultRole)))
+    }
 
     /** Scaled portions of a recipe for the given people at a date and occasion, without planning it. */
     fun portions(recipeId: String, personIds: List<String>, date: IsoDate, occasionId: String): Pair<EntryPortions?, List<PlanProblem>> {
@@ -176,7 +258,7 @@ class BatchWiseService(val store: FileStore, private val clock: Clock = Clock.sy
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
         val demands = calculator(s).demands(plan(from, to), problems)
-        val catalog = MapFoodCatalog(s.library.foods)
+        val catalog = catalog(s)
         val stock = s.data.inventory.mapNotNull { item ->
             val food = item.foodId?.let(catalog::food) ?: return@mapNotNull null
             item.quantity?.let(food::grams)?.let { Stock(food.id, it) }

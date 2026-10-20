@@ -18,6 +18,7 @@ import io.github.wellnoted.batchwise.server.auth.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp
+import io.github.wellnoted.batchwise.server.FoodChoice
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.store.AuditEvent
 import io.github.wellnoted.batchwise.server.store.Change
@@ -81,6 +82,9 @@ private data class ErrorBody(val error: String)
 
 @Serializable
 data class UrlImportRequest(val url: String)
+
+@Serializable
+data class ConfirmMatchRequest(val name: String, val foodId: String)
 
 @Serializable
 private data class Health(val status: String, val recipes: Int, val people: Int)
@@ -202,6 +206,29 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
             post("/library/import") {
                 val doc = BatchWiseJson.decode(call.receiveText())
                 call.respondJson(HttpStatusCode.OK, service.importLibrary(call.principal, doc))
+            }
+
+            get("/foods/search") {
+                service.requireRead(call.principal, Domain.RECIPES)
+                val q = call.request.queryParameters["q"] ?: throw IllegalArgumentException("q is required")
+                call.respondJson(HttpStatusCode.OK, service.searchFoods(q, call.request.queryParameters["limit"]?.toIntOrNull() ?: 10)
+                    .map { FoodChoice(it.foodId, it.name) }, ListSerializer(FoodChoice.serializer()))
+            }
+            get("/foods/{id}") {
+                service.requireRead(call.principal, Domain.RECIPES)
+                call.respondJson(HttpStatusCode.OK, service.catalog().food(call.parameters["id"]!!) ?: throw NotFoundException("food"),
+                    io.github.wellnoted.batchwise.core.food.Food.serializer())
+            }
+            // Match unmatched ingredients. ?apply=false previews. ?recipe=id limits it to one recipe.
+            post("/match") {
+                val q = call.request.queryParameters
+                if (q["apply"] == "false") service.requireRead(call.principal, Domain.RECIPES)
+                val report = service.matchRecipes(call.principal, q["recipe"]?.let(::listOf), apply = q["apply"] != "false")
+                call.respondJson(HttpStatusCode.OK, report)
+            }
+            post("/match/confirm") {
+                val req = call.receiveJson(ConfirmMatchRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.confirmMatch(call.principal, req.name, req.foodId))
             }
 
             get("/plan") {

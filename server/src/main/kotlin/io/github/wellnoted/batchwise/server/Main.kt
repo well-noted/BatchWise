@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.server
 
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
+import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.batchWiseModule
@@ -25,7 +26,8 @@ batchwise-server [command]
 
 Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PORT (8484),
              BATCHWISE_ALLOWED_HOSTS (extra Host names, e.g. your Tailscale name; * disables the check),
-             BATCHWISE_ADMIN_TOKEN (optional bootstrap token)
+             BATCHWISE_ADMIN_TOKEN (optional bootstrap token),
+             BATCHWISE_FOODS_DB (USDA foods.sqlite; default <data dir>/foods.sqlite)
 """
 
 fun main(args: Array<String>) {
@@ -40,7 +42,9 @@ fun main(args: Array<String>) {
 
 private fun serve(config: Config) {
     val store = FileStore(config.dataDir)
-    val service = BatchWiseService(store)
+    val usda = UsdaDatabase.open(config.foodsDb)
+    println(if (usda != null) "USDA foods: ${usda.size} from ${config.foodsDb}" else "No USDA database at ${config.foodsDb}; ingredient matching uses library foods only")
+    val service = BatchWiseService(store, usda)
     val fetcher = PageFetcher(allowPrivate = config.allowPrivateFetch)
     if (store.tokens.isEmpty() && config.adminToken == null) {
         println("No tokens yet. Create one for your phone with:  batchwise-server token create --name phone --admin")

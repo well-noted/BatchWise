@@ -27,6 +27,8 @@ data class ServerData(
     val proposals: List<Proposal> = emptyList(),
     /** What each shopping list has already sent to store carts. */
     val cartPushes: List<CartPush> = emptyList(),
+    /** Confirmed ingredient name → food id choices, so each name is only asked about once. */
+    val ingredientMatches: Map<String, String> = emptyMap(),
 )
 
 data class Snapshot(val library: BatchWiseDocument, val data: ServerData)

@@ -30,6 +30,7 @@ dependencies {
     implementation(libs.ktor.client.cio)
     implementation(libs.mcp.server)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.sqlite.jdbc)
     runtimeOnly(libs.slf4j.simple)
 
     testImplementation(libs.ktor.server.test.host)

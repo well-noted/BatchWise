@@ -5,7 +5,9 @@ import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.server.auth.Domain
@@ -50,6 +52,32 @@ sealed interface Change {
         override fun describe() = "Rate substitution ${feedback.substitutionId}: ${feedback.rating}"
         override fun apply(s: Snapshot) =
             s.copy(library = s.library.copy(substitutionFeedback = s.library.substitutionFeedback + feedback))
+    }
+
+    /**
+     * Remember that an ingredient name means a food, and apply it to every
+     * recipe line with that name that has no food yet. [role] is the food's
+     * default role, used for lines still at the import default (FLAVOR).
+     */
+    @Serializable @SerialName("remember_match")
+    data class RememberMatch(val name: String, val foodId: String, val foodName: String, val role: Role) : Change {
+        override val domain get() = Domain.RECIPES
+        override fun describe() = "Match '$name' → $foodName ($foodId)"
+        override fun apply(s: Snapshot): Snapshot {
+            val key = IngredientMatcher.normalizeName(name)
+            val recipes = s.library.recipes.map { r ->
+                if (r.ingredients.none { it.foodId == null && IngredientMatcher.normalizeName(it.name) == key }) r
+                else r.copy(ingredients = r.ingredients.map { ing ->
+                    if (ing.foodId == null && IngredientMatcher.normalizeName(ing.name) == key)
+                        ing.copy(foodId = foodId, role = if (ing.role == Role.FLAVOR) role else ing.role)
+                    else ing
+                })
+            }
+            return s.copy(
+                library = s.library.copy(recipes = recipes),
+                data = s.data.copy(ingredientMatches = s.data.ingredientMatches + (key to foodId)),
+            )
+        }
     }
 
     @Serializable @SerialName("upsert_plan_entry")

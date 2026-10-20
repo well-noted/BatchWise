@@ -24,6 +24,7 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
+import io.github.wellnoted.batchwise.server.MatchReport
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.SubmitResult
 import io.github.wellnoted.batchwise.server.auth.Access
@@ -71,6 +72,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Dates are ISO yyyy-MM-dd. Occasions are ids from the person's day template (get_household lists them), such as breakfast, lunch, dinner, snack1. You can also use a new id for an extra meal.
 - Portions are computed per person from their calorie and macro targets. Never hand-scale recipes; ask get_recipe with people=… instead.
 - Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending.
+- Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
 - Before planning a week, check get_inventory for items expiring soon and prefer recipes that use them.
 """
@@ -300,6 +302,43 @@ object BatchWiseMcp {
                     WebImportResult.NoStructuredData -> throw ToolInputException("that page has no schema.org recipe data; read it yourself and use save_recipe")
                 }
             },
+            ToolDef(
+                "search_foods", "Search the food database (USDA plus household foods) by name. Use it to find a food_id for an ingredient.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = { prop("query", "string", "e.g. 'greek yogurt nonfat'"); prop("limit", "integer", "Max results (default 10)") },
+                required = listOf("query"),
+            ) { a ->
+                buildJsonArray {
+                    service.searchFoods(a.str("query"), a.int("limit") ?: 10).forEach { c ->
+                        val food = service.catalog().food(c.foodId)
+                        addJsonObject {
+                            put("foodId", c.foodId); put("name", c.name)
+                            food?.let { f ->
+                                put("kcalPer100g", f.per100g.kcal); put("proteinPer100g", f.per100g.proteinG)
+                                put("category", f.category ?: ""); put("defaultRole", f.defaultRole.name)
+                            }
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "match_ingredients",
+                "Link recipe ingredients to foods so they can be portioned. Confident matches are applied; ambiguous names come back with candidates. Resolve those with confirm_ingredient_match.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("recipe_id", "string", "Only this recipe (default: all recipes)")
+                    prop("apply", "boolean", "Save confident matches (default true); false previews")
+                },
+            ) { a ->
+                val report = service.matchRecipes(p, a.strOrNull("recipe_id")?.let(::listOf), apply = a.bool("apply") != false)
+                ApiJson.encodeToJsonElement(MatchReport.serializer(), report.copy(needsReview = report.needsReview.take(50)))
+            },
+            ToolDef(
+                "confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe using that name and is remembered for future imports.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = { prop("name", "string", "Ingredient name exactly as in the recipe"); prop("food_id", "string", "Food id from search_foods or match_ingredients") },
+                required = listOf("name", "food_id"),
+            ) { a -> ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatch(p, a.str("name"), a.str("food_id"))) },
             ToolDef(
                 "get_plan", "Planned meals between two dates (inclusive), including past days.",
                 Domain.PLAN, Access.READ, readOnly = true,

@@ -18,6 +18,8 @@ data class Config(
     val adminToken: String?,
     /** Allow URL import from private addresses. Only for testing on a LAN. */
     val allowPrivateFetch: Boolean,
+    /** The USDA database from tools/usda-builder. Optional: without it, only library foods can be matched. */
+    val foodsDb: Path,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -30,6 +32,8 @@ data class Config(
                 env["BATCHWISE_ALLOWED_HOSTS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
             adminToken = env["BATCHWISE_ADMIN_TOKEN"]?.takeIf { it.isNotBlank() },
             allowPrivateFetch = env["BATCHWISE_ALLOW_PRIVATE_FETCH"].toBoolean(),
+            foodsDb = env["BATCHWISE_FOODS_DB"]?.let { Paths.get(it) }
+                ?: Paths.get(env["BATCHWISE_DATA_DIR"] ?: "data").resolve("foods.sqlite"),
         )
     }
 }

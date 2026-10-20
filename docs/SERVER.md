@@ -38,6 +38,26 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ALLOWED_HOSTS` | *(none)* | Comma-separated host names clients use, e.g. `nas.tail1234.ts.net`. MCP rejects other `Host` headers to block DNS-rebinding attacks. `localhost` is always allowed. `*` disables the check. |
 | `BATCHWISE_ADMIN_TOKEN` | *(none)* | Optional bootstrap admin token. Prefer `token create --admin`. |
 | `BATCHWISE_ALLOW_PRIVATE_FETCH` | `false` | Let URL import fetch LAN/tailnet addresses. Leave it off. |
+| `BATCHWISE_FOODS_DB` | `<data dir>/foods.sqlite` | The USDA food database (see below) |
+
+## Food database
+
+Recipes can only be portioned once their ingredients are linked to foods with
+nutrition data. Build the USDA database once with `tools/usda-builder` (about
+2 MB), then put `foods.sqlite` in the data directory and restart. The server
+logs how many foods it loaded.
+
+With the database in place:
+
+1. Run `POST /api/match`, or ask an agent to run `match_ingredients`. This
+   links every confident match across all recipes.
+2. Each remaining name comes back once, with candidates. Confirm it with
+   `POST /api/match/confirm`, or the agent's `confirm_ingredient_match`.
+3. Confirmed choices apply everywhere that name appears and are remembered for
+   future imports.
+
+Allergen traits on USDA foods are inferred from names and categories. They're
+marked unconfirmed until a person reviews them.
 
 ## Tokens and permissions
 
@@ -112,6 +132,7 @@ The server lists only the tools a token's scopes allow.
 | --- | --- |
 | `get_household` | People, daily targets, diets, day templates (occasion ids), stores |
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
+| `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
 | `search_recipes`, `get_recipe` | Find recipes. `get_recipe` with `people` returns each person's scaled portion. |
 | `save_recipe`, `fork_recipe` | Create recipes or versioned modifications |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
@@ -135,6 +156,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
 | Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
+| Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` |
 | Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
@@ -177,6 +199,3 @@ unavailable items, so check the cart against the list.
   with SQLite and a change log comes with the app's sync (milestone M3).
 - Undo of audited changes and an approval UI are app-side work, still to come.
   For now, approve with `POST /api/proposals/{id}/approve`.
-- Ingredients imported from URLs or the other app aren't matched to foods yet. Until
-  they are, those recipes can't be portioned. The USDA food database and the
-  matcher are next.
