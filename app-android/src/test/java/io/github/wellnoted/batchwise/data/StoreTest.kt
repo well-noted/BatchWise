@@ -101,6 +101,18 @@ class StoreTest {
     }
 
     @Test
+    fun multiDayAddIsOneUndoableBatch() {
+        val s = memoryStore()
+        val people = listOf(Attendee("thomas"), Attendee("ande"))
+        val days = listOf("2026-10-21", "2026-10-22").map { Planning.entry(it, "lunch", "r1", people) }
+        Planning.saveAll(s, days, "Tray Bake")
+        assertEquals(listOf("2026-10-21:lunch:ande+thomas", "2026-10-22:lunch:ande+thomas"), s.planEntries("2026-10-19", "2026-10-25").map { it.id })
+        assertEquals("Plan Tray Bake for 2 days", s.recentChanges(1).single().summary)
+        s.undo(s.latestUndoable()!!.localId)
+        assertTrue(s.planEntries("2026-10-19", "2026-10-25").isEmpty())
+    }
+
+    @Test
     fun deviceBookkeepingIsNotLogged() {
         val s = memoryStore()
         s.setChecked("2026-10-19..2026-10-25", "usda:1", true)

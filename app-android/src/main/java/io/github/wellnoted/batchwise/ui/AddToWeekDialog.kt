@@ -1,42 +1,62 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.data.Planning
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
-/** Pick a day, an occasion, the people and their servings. Past days are allowed. */
+private val LONG_DAY = DateTimeFormatter.ofPattern("EEEE, d MMM")
+
+/**
+ * Add a recipe to one or more days (cook once, eat over several days), for
+ * chosen people and servings. Past days are allowed.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddToWeekDialog(
@@ -45,62 +65,114 @@ fun AddToWeekDialog(
     initialDate: String,
     initialOccasion: String,
     initialAttendees: List<Attendee>,
+    imagePath: String? = null,
     onDismiss: () -> Unit,
-    onSave: (PlanEntry) -> Unit,
+    onSave: (List<PlanEntry>) -> Unit,
 ) {
-    var date by remember { mutableStateOf(Dates.parse(initialDate)) }
-    var week by remember { mutableStateOf(Dates.monday(Dates.parse(initialDate))) }
+    val start = Dates.parse(initialDate)
+    var week by remember { mutableStateOf(Dates.monday(start)) }
+    val days = remember { mutableStateListOf(start) }
     var occasion by remember { mutableStateOf(initialOccasion) }
-    val servings = remember {
-        mutableStateMapOf<String, Double>().apply { initialAttendees.forEach { put(it.personId, it.servings) } }
-    }
+    var choosingPeople by remember { mutableStateOf(false) }
+    val servings = remember { mutableStateMapOf<String, Double>().apply { initialAttendees.forEach { put(it.personId, it.servings) } } }
     val people = household.members().ifEmpty { household.people }
-    val occasions = household.occasionsOn(date.toString())
+    val occasions = household.occasionsOn(days.minOrNull()?.toString() ?: initialDate)
+    val today = Dates.today()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add to week") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(recipe.title, style = MaterialTheme.typography.titleSmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { week = week.minusWeeks(1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
-                    Text("Week of ${Dates.short(week)}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                    IconButton(onClick = { week = week.plusWeeks(1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { if (choosingPeople) choosingPeople = false else onDismiss() }) { Text(if (choosingPeople) "Back" else "Cancel") }
+                    Text(if (choosingPeople) "Who's eating" else "Add to plan", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (0L..6L).map { week.plusDays(it) }.forEach { d ->
-                        FilterChip(d == date, { date = d }, label = { Text(Dates.day(d).substringBeforeLast(' ')) })
+                HorizontalDivider()
+                if (choosingPeople) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        people.forEach { p ->
+                            val s = servings[p.id]
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name, style = MaterialTheme.typography.titleMedium)
+                                    Text("${p.dailyKcal().toInt()} kcal a day", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (s != null) {
+                                    IconButton(onClick = { servings[p.id] = (s - 0.5).coerceAtLeast(0.5) }) { Icon(Icons.Outlined.Remove, "Fewer servings") }
+                                    Text(AmountFormat.number(s, true))
+                                    IconButton(onClick = { servings[p.id] = s + 0.5 }) { Icon(Icons.Outlined.Add, "More servings") }
+                                }
+                                Switch(s != null, { on -> if (on) servings[p.id] = 1.0 else servings.remove(p.id) })
+                            }
+                            HorizontalDivider()
+                        }
+                        Text("Servings are per day: 2 means a double portion each day.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }
-                Text("Occasion", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    occasions.forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
-                }
-                Text("Who's eating", style = MaterialTheme.typography.labelLarge)
-                people.forEach { p ->
-                    val s = servings[p.id]
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(s != null, { on -> if (on) servings[p.id] = 1.0 else servings.remove(p.id) })
-                        Text(p.name, Modifier.weight(1f))
-                        if (s != null) {
-                            IconButton(onClick = { servings[p.id] = (s - 0.5).coerceAtLeast(0.5) }) { Icon(Icons.Outlined.Remove, "Fewer servings") }
-                            Text(AmountFormat.number(s, true))
-                            IconButton(onClick = { servings[p.id] = s + 0.5 }) { Icon(Icons.Outlined.Add, "More servings") }
+                } else {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            RecipeThumb(imagePath, 64)
+                            Column(Modifier.weight(1f)) {
+                                Text(occasions.firstOrNull { it.first == occasion }?.second ?: occasion, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(recipe.title, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().clickable { choosingPeople = true }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("People", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                people.filter { it.id in servings }.joinToString { it.name + (servings[it.id]?.takeIf { s -> s != 1.0 }?.let { s -> " ×${AmountFormat.number(s, true)}" } ?: "") }.ifEmpty { "Nobody" },
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
+                        }
+                        FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            occasions.forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { week = week.minusWeeks(1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
+                            Text(
+                                if (week == Dates.monday(today)) "This week" else "Week of ${Dates.short(week)}",
+                                Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                            )
+                            IconButton(onClick = { week = week.plusWeeks(1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
+                        }
+                        HorizontalDivider()
+                        (0L..6L).map { week.plusDays(it) }.forEach { d ->
+                            val on = d in days
+                            Row(
+                                Modifier.fillMaxWidth().clickable { if (on) days.remove(d) else days.add(d) }.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(dayLabel(d, today), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = if (on) FontWeight.SemiBold else null)
+                                Icon(
+                                    if (on) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+                                    tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        }
+                        val outside = days.filter { it < week || it > week.plusDays(6) }
+                        if (outside.isNotEmpty()) {
+                            Text("Also selected: " + outside.sorted().joinToString { Dates.short(it) }, Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
+                Button(
+                    enabled = servings.isNotEmpty() && days.isNotEmpty() && occasions.any { it.first == occasion },
+                    onClick = {
+                        if (choosingPeople) { choosingPeople = false; return@Button }
+                        val attendees = people.filter { it.id in servings }.map { Attendee(it.id, servings.getValue(it.id)) }
+                        onSave(days.sorted().map { d -> Planning.entry(d.toString(), occasion, recipe.id, attendees) })
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(),
+                ) { Text(if (choosingPeople) "Done" else if (days.size == 1) "Add to plan" else "Add to ${days.size} days") }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = servings.isNotEmpty() && occasions.any { it.first == occasion },
-                onClick = {
-                    val attendees = people.filter { it.id in servings }.map { Attendee(it.id, servings.getValue(it.id)) }
-                    onSave(Planning.entry(date.toString(), occasion, recipe.id, attendees))
-                },
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
+}
+
+private fun dayLabel(d: LocalDate, today: LocalDate) = when (d) {
+    today -> "Today"
+    today.plusDays(1) -> "Tomorrow"
+    today.minusDays(1) -> "Yesterday"
+    else -> LONG_DAY.format(d)
 }

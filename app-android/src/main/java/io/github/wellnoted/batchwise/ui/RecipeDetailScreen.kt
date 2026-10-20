@@ -250,15 +250,17 @@ fun RecipeDetailScreen(
                 initialDate = m.entry?.date ?: args.pick?.date ?: date,
                 initialOccasion = m.entry?.occasionId ?: args.pick?.occasionId ?: occasion,
                 initialAttendees = m.entry?.attendees ?: members.map { Attendee(it.id) },
+                imagePath = m.imagePath,
                 onDismiss = { adding = false },
-            ) { entry ->
+            ) { entries ->
                 adding = false
                 scope.launch {
                     val replacing = m.entry?.id ?: args.pick?.replacing
-                    val id = withContext(Dispatchers.IO) { Planning.save(c.store, entry, m.recipe.title, replacing) }
+                    val id = withContext(Dispatchers.IO) { Planning.saveAll(c.store, entries, m.recipe.title, replacing) }
+                    val entry = entries.first()
                     val label = m.household.occasionsOn(entry.date).firstOrNull { it.first == entry.occasionId }?.second ?: entry.occasionId
                     if (args.pick != null) onPlanned()
-                    undoable("Planned for ${Dates.day(Dates.parse(entry.date))} · $label", id)
+                    undoable(if (entries.size == 1) "Planned for ${Dates.day(Dates.parse(entry.date))} · $label" else "Planned $label on ${entries.size} days", id)
                 }
             }
         }

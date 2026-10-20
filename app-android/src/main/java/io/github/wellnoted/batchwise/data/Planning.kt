@@ -19,6 +19,14 @@ object Planning {
         listOfNotNull(replacing?.takeIf { it != entry.id }?.let(Change::DeletePlanEntry), Change.UpsertPlanEntry(entry)),
     )
 
+    /** Plans one recipe on several days at once (cook once, eat over N days), as one undoable batch. */
+    fun saveAll(store: Store, entries: List<PlanEntry>, title: String, replacing: String? = null): Long? {
+        if (entries.isEmpty()) return null
+        val drop = replacing?.takeIf { r -> entries.none { it.id == r } }?.let(Change::DeletePlanEntry)
+        val label = if (entries.size == 1) "${entries[0].date} ${entries[0].occasionId}" else "${entries.size} days"
+        return store.commit("Plan $title for $label", listOfNotNull(drop) + entries.map { Change.UpsertPlanEntry(it) })
+    }
+
     fun remove(store: Store, entry: PlanEntry, title: String): Long? =
         store.commit("Remove $title from ${entry.date} ${entry.occasionId}", listOf(Change.DeletePlanEntry(entry.id)))
 }
