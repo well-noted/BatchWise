@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.server
 
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.QrText
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import io.github.wellnoted.batchwise.server.auth.Tokens
@@ -9,6 +12,7 @@ import io.github.wellnoted.batchwise.server.web.batchWiseModule
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -16,6 +20,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
@@ -105,6 +110,49 @@ class PairingTest {
             val id = paired["deviceId"]!!.jsonPrimitive.content
             assertEquals(HttpStatusCode.OK, client.delete("/api/devices/$id") { bearerAuth("bw_bootstrap") }.status)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/devices") { bearerAuth(token) }.status)
+        }
+    }
+
+    @Test
+    fun householdInviteNamesThePersonAndSyncsOnPairing() {
+        val dir = Files.createTempDirectory("bw-invite")
+        val store = FileStore(dir)
+        val service = BatchWiseService(store)
+        runBlocking {
+            service.submit(Principal.admin("x", "x"), "seed", listOf(
+                Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
+                Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1800.0)),
+            ))
+        }
+        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_ADMIN_TOKEN" to "bw_bootstrap", "BATCHWISE_NAME" to "Home"))
+        testApplication {
+            application { batchWiseModule(service, config, PageFetcher()) }
+
+            assertEquals(HttpStatusCode.BadRequest, client.post("/api/pairing?person=nobody") { bearerAuth("bw_bootstrap") }.status)
+            val offer = Json.parseToJsonElement(client.post("/api/pairing?person=ande") { bearerAuth("bw_bootstrap") }.bodyAsText()).jsonObject
+            val p = params(offer["uri"]!!.jsonPrimitive.content)
+            assertEquals("ande", p["person"])
+            assertEquals("ande", offer["personId"]!!.jsonPrimitive.content)
+
+            val paired = Json.parseToJsonElement(
+                client.post("/api/pair") { setBody("""{"code":"${p["code"]}","deviceName":"Ande's Pixel","includeSnapshot":true}""") }.bodyAsText(),
+            ).jsonObject
+            assertEquals("ande", paired["personId"]!!.jsonPrimitive.content)
+            assertEquals("Ande", paired["personName"]!!.jsonPrimitive.content)
+            val snapshot = paired["snapshot"]!!.jsonObject
+            assertEquals(store.lastSeq.toString(), snapshot["seq"]!!.jsonPrimitive.content)
+            assertTrue(snapshot["data"].toString().contains("Thomas"), "the new phone gets the whole household")
+
+            val token = paired["token"]!!.jsonPrimitive.content
+            val listed = client.get("/api/devices") { bearerAuth(token) }.bodyAsText()
+            val device = Json.parseToJsonElement(listed).jsonArray.single().jsonObject
+            assertEquals("ande", device["personId"]!!.jsonPrimitive.content, listed)
+
+            // The phone renames itself later from its settings.
+            val renamed = client.patch("/api/devices/me") { bearerAuth(token); setBody("""{"name":"Ande's new Pixel"}""") }
+            assertEquals(HttpStatusCode.OK, renamed.status)
+            assertTrue(client.get("/api/devices") { bearerAuth(token) }.bodyAsText().contains("Ande's new Pixel"))
+            assertEquals(HttpStatusCode.BadRequest, client.patch("/api/devices/me") { bearerAuth(token); setBody("""{"name":"  "}""") }.status)
         }
     }
 

@@ -18,16 +18,20 @@ data class PairingCode(
     val usedAt: String? = null,
     /** The device token issued with this code. */
     val tokenId: String? = null,
+    /** The household member this invite is for, so the new phone knows who "me" is. */
+    val personId: String? = null,
 )
 
 object Pairing {
     /**
      * The QR payload. Apps register the `batchwise` scheme, and anything else
      * can read the same parameters:
-     * `batchwise://pair?v=1&url=<server base url>&code=<secret>&name=<server name>`.
+     * `batchwise://pair?v=1&url=<server base url>&code=<secret>&name=<server name>`,
+     * plus `&person=<person id>` when the invite is for a household member.
      */
-    fun uri(serverUrl: String, code: String, serverName: String): String =
-        "batchwise://pair?v=1&url=${enc(serverUrl.trimEnd('/'))}&code=${enc(code)}&name=${enc(serverName)}"
+    fun uri(serverUrl: String, code: String, serverName: String, personId: String? = null): String =
+        "batchwise://pair?v=1&url=${enc(serverUrl.trimEnd('/'))}&code=${enc(code)}&name=${enc(serverName)}" +
+            personId?.let { "&person=${enc(it)}" }.orEmpty()
 
     fun newCode(): String = "bwp_" + Tokens.generate().removePrefix("bw_")
 

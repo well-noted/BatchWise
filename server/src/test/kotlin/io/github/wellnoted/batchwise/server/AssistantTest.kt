@@ -1,0 +1,296 @@
+package io.github.wellnoted.batchwise.server
+
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
+import io.github.wellnoted.batchwise.server.assistant.AssistantService
+import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
+import io.github.wellnoted.batchwise.server.assistant.CodexAgent
+import io.github.wellnoted.batchwise.server.assistant.Launcher
+import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.auth.TokenRecord
+import io.github.wellnoted.batchwise.server.auth.Tokens
+import io.github.wellnoted.batchwise.server.store.FileStore
+import io.github.wellnoted.batchwise.server.web.PageFetcher
+import io.github.wellnoted.batchwise.server.web.batchWiseModule
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO as ClientCIO
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.ServerSocket
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Base64
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * Fake CLIs (Python, like the real tools' I/O) that really call the BatchWise MCP
+ * endpoint with the credentials the bridge hands them.
+ */
+private val FAKE_CLAUDE = """
+#!/usr/bin/env python3
+import json, sys, urllib.request, uuid, time, os
+args = sys.argv[1:]
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+if os.environ.get("FAKE_FAIL"):
+    print("simulated failure: not signed in", file=sys.stderr); sys.exit(1)
+assert "--tools=" in args and "--strict-mcp-config" in args and opt("--permission-mode") == "dontAsk", args
+assert opt("--allowedTools") == "mcp__batchwise", args
+assert "BatchWise" in open(opt("--append-system-prompt-file")).read(), args
+assert not any('"' in a or "\n" in a for a in args), "arguments must survive Windows quoting: %r" % args
+cfg = json.load(open(opt("--mcp-config")))["mcpServers"]["batchwise"]
+msg = json.loads(sys.stdin.readline())
+content = msg["message"]["content"]
+images = [c for c in content if c["type"] == "image"]
+text = [c for c in content if c["type"] == "text"][0]["text"]
+sid = opt("--resume") or "sess-" + uuid.uuid4().hex[:8]
+def emit(o): print(json.dumps(o), flush=True)
+emit({"type": "system", "subtype": "init", "session_id": sid, "tools": ["mcp__batchwise__set_meal"]})
+if "slow" in text:
+    emit({"type": "assistant", "session_id": sid, "message": {"content": [{"type": "text", "text": "Working on it"}]}})
+    time.sleep(30)
+def call(tool, arguments):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}).encode()
+    req = urllib.request.Request(cfg["url"], data=body, headers={**cfg["headers"], "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    res = json.load(urllib.request.urlopen(req))["result"]
+    return res["content"][0]["text"], bool(res.get("isError"))
+calls = [("set_meal", {"date": "2026-10-20", "occasion": "lunch", "people": ["thomas"], "external_name": "Chicken and rice bowl", "kcal": 440, "protein_g": 38})]
+if "guest" in text:
+    calls.append(("add_guest", {"name": "Ian", "sex": "male", "height_cm": 178, "weight_kg": 82}))
+for i, (tool, a) in enumerate(calls):
+    emit({"type": "assistant", "session_id": sid, "message": {"content": [{"type": "tool_use", "id": f"t{i}", "name": "mcp__batchwise__" + tool, "input": a}]}})
+    out, err = call(tool, a)
+    emit({"type": "user", "session_id": sid, "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": [{"type": "text", "text": out}], "is_error": err}]}})
+reply = f"Logged lunch: about 440 kcal. images={len(images)} resumed={opt('--resume') is not None} model={opt('--model')} context={text.splitlines()[0]}"
+emit({"type": "assistant", "session_id": sid, "message": {"content": [{"type": "text", "text": reply}]}})
+emit({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid})
+""".trimIndent()
+
+private val FAKE_CODEX = """
+#!/usr/bin/env python3
+import json, sys, urllib.request, uuid, os
+args = sys.argv[1:]
+assert args[0] == "app-server", args
+conf = dict(a.split("=", 1) for a in args[1:] if "=" in a)
+url = conf["mcp_servers.batchwise.url"]
+token = os.environ[conf["mcp_servers.batchwise.bearer_token_env_var"]]
+def send(o): print(json.dumps(o), flush=True)
+def recv():
+    return json.loads(sys.stdin.readline())
+thread = None
+images = 0
+while True:
+    m = recv()
+    method = m.get("method")
+    if method == "initialize": send({"id": m["id"], "result": {"userAgent": "fake"}})
+    elif method == "initialized": pass
+    elif method in ("thread/start", "thread/resume"):
+        p = m["params"]
+        assert p["sandbox"] == "read-only" and p["approvalPolicy"] == "never", p
+        thread = p.get("threadId") or "thr-" + uuid.uuid4().hex[:8]
+        send({"id": m["id"], "result": {"thread": {"id": thread}}})
+    elif method == "turn/start":
+        send({"id": m["id"], "result": {"turn": {"id": "turn-1"}}})
+        imgs = [i for i in m["params"]["input"] if i["type"] == "localImage"]
+        images = sum(1 for i in imgs if os.path.exists(i["path"]))
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "set_meal", "arguments": {"date": "2026-10-20", "occasion": "dinner", "people": ["thomas"], "external_name": "Tacos", "kcal": 700}}}).encode()
+        req = urllib.request.Request(url, data=body, headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+        res = json.load(urllib.request.urlopen(req))["result"]
+        send({"method": "item/completed", "params": {"threadId": thread, "turnId": "turn-1", "item": {"type": "mcpToolCall", "id": "c1", "server": "batchwise", "tool": "set_meal", "status": "completed", "arguments": {}, "result": {"content": res["content"]}}}})
+        # Ask for an approval the bridge must refuse.
+        send({"id": 99, "method": "item/commandExecution/requestApproval", "params": {"command": "rm -rf /"}})
+        reply = recv()
+        assert "error" in reply and reply["id"] == 99, reply
+        send({"method": "item/completed", "params": {"threadId": thread, "turnId": "turn-1", "item": {"type": "agentMessage", "id": "m1", "text": f"Logged tacos. images={images} resumed={'threadId' in m['params'] and False}"}}})
+        send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "turn-1", "status": "completed"}}})
+        break
+""".trimIndent()
+
+class AssistantTest {
+    private fun script(dir: Path, name: String, body: String): String {
+        val f = dir.resolve(name)
+        Files.writeString(f, body + "\n")
+        f.toFile().setExecutable(true)
+        return f.toString()
+    }
+
+    private class Running(val base: String, val store: FileStore, val client: HttpClient, val stop: () -> Unit)
+
+    private fun withBridge(env: Map<String, String> = emptyMap(), agents: (Path, Int) -> Map<String, AssistantAgent>, block: suspend (Running) -> Unit) {
+        val dir = Files.createTempDirectory("bw-assist")
+        val port = ServerSocket(0).use { it.localPort }
+        val store = FileStore(dir.resolve("data"))
+        runBlocking {
+            store.updateTokens {
+                listOf(
+                    TokenRecord("phone", "phone", Tokens.hash("bw_phone"), Tokens.parseScopes(listOf("all=direct")), admin = true, createdAt = "t"),
+                    TokenRecord("agent", "claude", Tokens.hash("bw_agent"), Tokens.DEFAULT_AGENT_SCOPES, createdAt = "t"),
+                )
+            }
+            BatchWiseService(store).submit(Principal.admin("x", "x"), "seed", listOf(
+                Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
+                Change.UpsertRecipe(Recipe("r1", "Rice", 1.0, listOf(RecipeIngredient("Rice")))),
+            ))
+        }
+        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.resolve("data").toString(), "BATCHWISE_PORT" to port.toString()) + env)
+        val assistant = AssistantService(agents(dir, port), "http://127.0.0.1:$port/mcp")
+        val server = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            batchWiseModule(BatchWiseService(store), config, PageFetcher(), assistant)
+        }.start(wait = false)
+        val client = HttpClient(ClientCIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 60_000 } }
+        try {
+            runBlocking { block(Running("http://127.0.0.1:$port", store, client) { server.stop(100, 500) }) }
+        } finally {
+            client.close(); server.stop(100, 500)
+        }
+    }
+
+    private fun claude(dir: Path, timeout: Long = 60) = mapOf("claude-code" to ClaudeCodeAgent(listOf(script(dir, "claude", FAKE_CLAUDE)), timeout))
+    private fun both(dir: Path) = claude(dir) + mapOf("codex" to CodexAgent(listOf(script(dir, "codex", FAKE_CODEX)), 60))
+
+    private suspend fun Running.turn(body: String, token: String = "bw_phone"): HttpResponse =
+        client.post("$base/api/assistant/turn") { bearerAuth(token); setBody(body) }
+
+    private fun json(r: String) = Json.parseToJsonElement(r).jsonObject
+
+    @Test
+    fun claudeTurnUsesToolsAndResumes() = withBridge(agents = { d, _ -> both(d) }) { s ->
+        val available = s.client.get("${s.base}/api/assistant") { bearerAuth("bw_phone") }.bodyAsText()
+        assertTrue(available.contains("claude-code") && available.contains("codex"), available)
+
+        val png = Base64.getEncoder().encodeToString(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3))
+        val r = s.turn("""{"agent":"claude-code","model":"sonnet","text":"Log this as my lunch","images":[{"mimeType":"image/png","base64":"$png"}],"today":"2026-10-20","timezone":"America/Phoenix"}""")
+        val body = r.bodyAsText()
+        assertEquals(200, r.status.value, body)
+        val out = json(body)
+        val sid = out["sessionId"]!!.jsonPrimitive.content
+        assertTrue(sid.startsWith("sess-"))
+        val text = out["text"]!!.jsonPrimitive.content
+        assertTrue(text.contains("images=1") && text.contains("model=sonnet") && text.contains("Today is 2026-10-20 (America/Phoenix)"), text)
+        val action = out["actions"]!!.jsonArray.single().jsonObject
+        assertEquals("set_meal", action["tool"]!!.jsonPrimitive.content)
+        assertTrue(action["summary"]!!.jsonPrimitive.content.startsWith("Plan 2026-10-20 lunch"), action.toString())
+
+        // The agent's change applied directly, audited under the assistant.
+        val entry = s.store.snapshot.data.plan.single()
+        assertEquals("2026-10-20", entry.date)
+        assertEquals("assistant", s.store.auditIndex.last().actorName)
+        assertFalse(body.contains("bw_"), "no token in the response")
+
+        val again = json(s.turn("""{"sessionId":"$sid","agent":"claude-code","text":"thanks"}""").bodyAsText())
+        assertEquals(sid, again["sessionId"]!!.jsonPrimitive.content)
+        assertTrue(again["text"]!!.jsonPrimitive.content.contains("resumed=True"))
+    }
+
+    @Test
+    fun assistantTokenIsScoped() = withBridge(agents = { d, _ -> claude(d) }) { s ->
+        // The assistant may read the household but not change it.
+        val out = json(s.turn("""{"agent":"claude-code","text":"add a guest please"}""").bodyAsText())
+        val actions = out["actions"]!!.jsonArray.map { it.jsonObject }
+        val guest = actions.first { it["tool"]!!.jsonPrimitive.content == "add_guest" }
+        assertTrue(guest["isError"]!!.jsonPrimitive.content == "true", guest.toString())
+        assertTrue(s.store.snapshot.data.household.people.none { it.name == "Ian" })
+    }
+
+    @Test
+    fun codexTurnRefusesApprovalsAndPassesImagesAsFiles() = withBridge(agents = { d, _ -> both(d) }) { s ->
+        val jpg = Base64.getEncoder().encodeToString(byteArrayOf(-1, -40, -1, 1, 2, 3))
+        val r = s.turn("""{"agent":"codex","text":"log dinner","images":[{"mimeType":"image/jpeg","base64":"$jpg"},{"mimeType":"image/jpeg","base64":"$jpg"}]}""")
+        val body = r.bodyAsText()
+        assertEquals(200, r.status.value, body)
+        val out = json(body)
+        assertTrue(out["sessionId"]!!.jsonPrimitive.content.startsWith("thr-"))
+        assertTrue(out["text"]!!.jsonPrimitive.content.contains("images=2"), body)
+        assertTrue(out["actions"]!!.jsonArray.single().jsonObject["summary"]!!.jsonPrimitive.content.startsWith("Plan 2026-10-20 dinner"))
+        assertEquals("Tacos", (s.store.snapshot.data.plan.single().source as io.github.wellnoted.batchwise.core.household.MealSource.External).name)
+    }
+
+    @Test
+    fun errorsAreClearJson() = withBridge(agents = { d, _ -> claude(d) }) { s ->
+        assertEquals(403, s.turn("""{"agent":"claude-code","text":"hi"}""", token = "bw_agent").status.value)
+        val unknown = s.turn("""{"agent":"codex","text":"hi"}""")
+        assertEquals(404, unknown.status.value)
+        assertTrue(unknown.bodyAsText().contains("offers claude-code"))
+        assertEquals(400, s.turn("""{"agent":"claude-code","text":"hi","images":[{"mimeType":"application/pdf","base64":"AAAA"}]}""").status.value)
+        assertEquals(400, s.turn("""{"agent":"claude-code","text":"hi","sessionId":"../../etc"}""").status.value)
+        val tooMany = (1..5).joinToString(",") { """{"mimeType":"image/jpeg","base64":"AAAA"}""" }
+        assertEquals(400, s.turn("""{"agent":"claude-code","text":"hi","images":[$tooMany]}""").status.value)
+    }
+
+    @Test
+    fun cliFailureAndTimeout() {
+        withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(listOf(failingClaude(d)), 60)) }) { s ->
+            val r = s.turn("""{"agent":"claude-code","text":"hi"}""")
+            assertEquals(502, r.status.value, r.bodyAsText())
+            assertTrue(r.bodyAsText().contains("not signed in"), r.bodyAsText())
+        }
+        withBridge(agents = { d, _ -> claude(d, timeout = 3) }) { s ->
+            val started = System.nanoTime()
+            val out = json(s.turn("""{"agent":"claude-code","text":"slow please"}""").bodyAsText())
+            assertTrue((System.nanoTime() - started) / 1e9 < 20, "the turn was cut off")
+            val text = out["text"]!!.jsonPrimitive.content
+            assertTrue(text.startsWith("Working on it") && text.contains("Stopped after 3 seconds"), text)
+        }
+    }
+
+    private fun failingClaude(dir: Path): String {
+        val f = dir.resolve("claude-fail")
+        Files.writeString(f, "#!/bin/sh\necho 'simulated failure: not signed in' >&2\nexit 1\n")
+        f.toFile().setExecutable(true)
+        return f.toString()
+    }
+
+    @Test
+    fun windowsNpmShimsResolveToTheRealProgram() {
+        val npm = Files.createTempDirectory("bw-npm")
+        Files.writeString(npm.resolve("claude.ps1"), "#!/usr/bin/env pwsh\n\$basedir=Split-Path \$MyInvocation.MyCommand.Definition -Parent\n" +
+            "& \"\$basedir/node_modules/@anthropic-ai/claude-code/bin/claude.exe\"   \$args\nexit \$LASTEXITCODE\n")
+        Files.writeString(npm.resolve("claude.cmd"), "@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n")
+        Files.writeString(npm.resolve("codex.cmd"), "IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n" +
+            "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n")
+        Files.writeString(npm.resolve("broken.ps1"), "Write-Host hi")
+        val exe = npm.resolve("node_modules/@anthropic-ai/claude-code/bin/claude.exe").toString()
+        val js = npm.resolve("node_modules/@openai/codex/bin/codex.js").toString()
+
+        assertEquals(listOf(exe), Launcher.resolve(npm.resolve("claude.ps1").toString(), windows = true))
+        assertEquals(listOf(exe), Launcher.resolve(npm.resolve("claude.cmd").toString(), windows = true))
+        assertEquals(listOf(exe), Launcher.resolve("claude", windows = true, path = npm.toString()), "found on PATH")
+        assertEquals(listOf("node", js), Launcher.resolve("codex", windows = true, path = npm.toString()))
+        Files.writeString(npm.resolve("node.exe"), "")
+        assertEquals(listOf(npm.resolve("node.exe").toString(), js), Launcher.resolve(npm.resolve("codex.cmd").toString(), windows = true))
+        assertFailsWith<IllegalArgumentException> { Launcher.resolve(npm.resolve("broken.ps1").toString(), windows = true) }
+        assertEquals(listOf("/usr/local/bin/claude"), Launcher.resolve("/usr/local/bin/claude", windows = false))
+    }
+
+    @Test
+    fun summariesComeFromToolResults() {
+        val applied = AssistantService.summarize("mcp__batchwise__save_recipe", """{"status":"applied","changes":["Save recipe 'Chicken and rice' (r9)"]}""", false)
+        assertEquals("Save recipe 'Chicken and rice' (r9)", applied.summary)
+        assertEquals("save_recipe", applied.tool)
+        val nested = AssistantService.summarize("map_products", """{"result":{"status":"proposed","changes":["a","b","c"]}}""", false)
+        assertEquals("Proposed: a (+2 more)", nested.summary)
+        assertEquals("Searched recipes", AssistantService.summarize("search_recipes", "[]", false).summary)
+        val err = AssistantService.summarize("set_meal", "Error: people is required", false)
+        assertTrue(err.isError)
+        assertEquals("people is required", err.summary)
+    }
+}

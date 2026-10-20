@@ -26,6 +26,8 @@ data class Config(
     val serverName: String,
     /** Walmart.io affiliate credentials. All three are needed for product search; without them it's off. */
     val walmart: WalmartIoConfig? = null,
+    /** Local agent CLIs the phone can chat with. Both are off unless a path is set. */
+    val assistant: AssistantConfig = AssistantConfig(),
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -43,6 +45,7 @@ data class Config(
             publicUrl = env["BATCHWISE_PUBLIC_URL"]?.takeIf { it.isNotBlank() }?.trimEnd('/'),
             serverName = env["BATCHWISE_NAME"]?.takeIf { it.isNotBlank() } ?: "BatchWise",
             walmart = WalmartIoConfig.fromEnv(env),
+            assistant = AssistantConfig.fromEnv(env),
         )
     }
 }
@@ -70,5 +73,25 @@ data class WalmartIoConfig(
                 env["BATCHWISE_WALMART_API_BASE"]?.takeIf { it.isNotBlank() } ?: io.github.wellnoted.batchwise.core.cart.WalmartIoItems.API_BASE,
             )
         }
+    }
+}
+
+data class AssistantConfig(
+    /** Path to the `claude` executable (Claude Code), or null to turn it off. */
+    val claude: String? = null,
+    /** Path to the `codex` executable, or null to turn it off. */
+    val codex: String? = null,
+    val timeoutSeconds: Long = 240,
+    val claudeArgs: List<String> = emptyList(),
+    val codexArgs: List<String> = emptyList(),
+) {
+    companion object {
+        fun fromEnv(env: Map<String, String>) = AssistantConfig(
+            claude = env["BATCHWISE_ASSISTANT_CLAUDE"]?.takeIf { it.isNotBlank() }?.trim(),
+            codex = env["BATCHWISE_ASSISTANT_CODEX"]?.takeIf { it.isNotBlank() }?.trim(),
+            timeoutSeconds = env["BATCHWISE_ASSISTANT_TIMEOUT_SECONDS"]?.toLongOrNull()?.coerceIn(10, 1800) ?: 240,
+            claudeArgs = env["BATCHWISE_ASSISTANT_CLAUDE_ARGS"].orEmpty().split(' ').filter { it.isNotBlank() },
+            codexArgs = env["BATCHWISE_ASSISTANT_CODEX_ARGS"].orEmpty().split(' ').filter { it.isNotBlank() },
+        )
     }
 }

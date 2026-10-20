@@ -13,6 +13,14 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
+import io.github.wellnoted.batchwise.server.assistant.AssistantAvailability
+import io.github.wellnoted.batchwise.server.assistant.AssistantException
+import io.github.wellnoted.batchwise.server.assistant.AssistantService
+import io.github.wellnoted.batchwise.server.assistant.AssistantTurnRequest
+import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
+import io.github.wellnoted.batchwise.server.assistant.CodexAgent
+import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
@@ -50,6 +58,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.patch
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -78,9 +87,10 @@ private val PrincipalKey = AttributeKey<Principal>("batchwise.principal")
 val ApplicationCall.principal: Principal get() = attributes[PrincipalKey]
 
 /** Resolves a bearer token to a principal. */
-class TokenAuth(private val service: BatchWiseService, private val config: Config) {
+class TokenAuth(private val service: BatchWiseService, private val config: Config, private val assistant: AssistantService? = null) {
     fun authenticate(authorization: String?): Principal? {
         val token = authorization?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim() ?: return null
+        assistant?.let { if (it.owns(token)) return it.principal }
         config.adminToken?.let { if (Tokens.matches(token, Tokens.hash(it))) return Principal.admin("env-admin", "admin") }
         val record = service.store.tokens.firstOrNull { Tokens.matches(token, it.hash) } ?: return null
         return Principal(record.id, record.name, record.scopes, record.admin)
@@ -97,9 +107,35 @@ data class UrlImportRequest(val url: String)
 data class ConfirmMatchRequest(val name: String, val foodId: String)
 
 @Serializable
-data class PairRequest(val code: String, val deviceName: String = "phone")
+data class PairRequest(
+    val code: String,
+    val deviceName: String = "phone",
+    /** True returns the whole household with the token, so the phone syncs in the same round trip. */
+    val includeSnapshot: Boolean = false,
+)
+
+@Serializable
+data class RenameDevice(val name: String)
 
 private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
+
+/** Builds the assistant from config, or null when no agent CLI is configured. */
+fun defaultAssistant(config: Config, log: (String) -> Unit = {}): AssistantService? {
+    val a = config.assistant
+    fun launcher(name: String, executable: String?): List<String>? = executable?.let {
+        runCatching { Launcher.resolve(it) }
+            .onSuccess { cmd -> log("$name: ${cmd.joinToString(" ")}") }
+            .onFailure { e -> log("$name: off. ${e.message}") }
+            .getOrNull()
+    }
+    val agents = buildMap<String, AssistantAgent> {
+        launcher("Claude Code", a.claude)?.let { put("claude-code", ClaudeCodeAgent(it, a.timeoutSeconds, a.claudeArgs)) }
+        launcher("Codex", a.codex)?.let { put("codex", CodexAgent(it, a.timeoutSeconds, a.codexArgs)) }
+    }
+    if (agents.isEmpty()) return null
+    // The agents run on this machine, so they reach MCP over loopback, which DNS-rebinding protection allows.
+    return AssistantService(agents, "http://127.0.0.1:${config.port}/mcp")
+}
 
 @Serializable
 data class ProductQuoteView(
@@ -138,12 +174,18 @@ data class AuditView(
 @Serializable
 private data class Health(val status: String, val recipes: Int, val people: Int)
 
-fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetcher: PageFetcher) {
-    val auth = TokenAuth(service, config)
+fun Application.batchWiseModule(
+    service: BatchWiseService,
+    config: Config,
+    fetcher: PageFetcher,
+    assistant: AssistantService? = defaultAssistant(config),
+) {
+    val auth = TokenAuth(service, config, assistant)
     val devices = Devices(service.store)
 
     install(StatusPages) {
         exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
+        exception<AssistantException> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "assistant error")) }
         exception<TooManyAttemptsException> { call, e -> call.respondJson(HttpStatusCode.TooManyRequests, ErrorBody(e.message ?: "slow down")) }
         exception<ConflictException> { call, e -> call.respondJson(HttpStatusCode.Conflict, ErrorBody(e.message ?: "conflict")) }
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
@@ -175,7 +217,10 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
         // A new phone redeems the code from a pairing QR here. Public: the code is the credential.
         post("/api/pair") {
             val req = call.receiveJson(PairRequest.serializer())
-            call.respondJson(HttpStatusCode.OK, devices.redeem(req.code, req.deviceName, config.serverName))
+            val paired = devices.redeem(req.code, req.deviceName, config.serverName)
+            val person = paired.personId?.let { service.snapshot.data.household.person(it) }
+            val snapshot = if (req.includeSnapshot) service.syncSnapshot(Principal.admin(paired.deviceId, paired.deviceName)) else null
+            call.respondJson(HttpStatusCode.OK, paired.copy(personId = person?.id, personName = person?.name, snapshot = snapshot))
         }
 
         route("/api") {
@@ -183,16 +228,37 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
             post("/pairing") {
                 requireAdmin(call.principal)
                 val minutes = call.request.queryParameters["minutes"]?.toLongOrNull() ?: 10
+                // A household invite: the QR also says which member the new phone belongs to.
+                val person = call.request.queryParameters["person"]?.let { id ->
+                    service.snapshot.data.household.person(id) ?: throw IllegalArgumentException("no household member '$id'")
+                }
                 val url = config.publicUrl ?: call.request.origin.let { o ->
                     val default = (o.scheme == "https" && o.serverPort == 443) || (o.scheme == "http" && o.serverPort == 80)
                     "${o.scheme}://${o.serverHost}" + if (default) "" else ":${o.serverPort}"
                 }
-                val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes))
+                val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes), person?.id)
                 call.respondJson(HttpStatusCode.OK, offer.copy(qrSvg = QrText.svg(offer.uri)))
             }
+            // The phone's chat with a local agent CLI (Claude Code or Codex) that works through the MCP tools.
+            get("/assistant") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, assistant?.availability() ?: AssistantAvailability(emptyList()))
+            }
+            post("/assistant/turn") {
+                requireAdmin(call.principal)
+                val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
+                call.respondJson(HttpStatusCode.OK, a.turn(call.receiveJson(AssistantTurnRequest.serializer())))
+            }
+
             get("/devices") {
                 requireAdmin(call.principal)
                 call.respondJson(HttpStatusCode.OK, devices.list(), ListSerializer(DeviceView.serializer()))
+            }
+            // `me` is the calling device, so a phone can rename itself from its settings.
+            patch("/devices/{id}") {
+                val id = call.parameters["id"]!!.let { if (it == "me") call.principal.id else it }
+                val req = call.receiveJson(RenameDevice.serializer())
+                call.respondJson(HttpStatusCode.OK, devices.rename(call.principal, id, req.name) ?: throw NotFoundException("device"))
             }
             delete("/devices/{id}") {
                 val removed = devices.revoke(call.principal, call.parameters["id"]!!)

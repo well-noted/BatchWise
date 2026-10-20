@@ -45,6 +45,10 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_WALMART_KEY_VERSION` | *(none)* | The key version Walmart.io shows for your uploaded public key |
 | `BATCHWISE_WALMART_PRIVATE_KEY` | *(none)* | Path to the matching private key (PEM) |
 | `BATCHWISE_WALMART_PUBLISHER_ID` | *(none)* | Optional Impact publisher id, only needed for referral fees |
+| `BATCHWISE_ASSISTANT_CLAUDE` | *(none)* | Path to the `claude` (Claude Code) executable, which turns on phone chat with Claude Code |
+| `BATCHWISE_ASSISTANT_CODEX` | *(none)* | Path to the `codex` executable, which turns on phone chat with Codex |
+| `BATCHWISE_ASSISTANT_TIMEOUT_SECONDS` | `240` | Longest a chat turn may run before it's stopped |
+| `BATCHWISE_ASSISTANT_CLAUDE_ARGS`, `…_CODEX_ARGS` | *(none)* | Extra space-separated arguments, e.g. `--max-turns 20` |
 
 ## Food database
 
@@ -98,6 +102,52 @@ against a stub that verifies the signature, but not yet against Walmart
 itself. If the first real search fails with a 401, check the consumer id and
 key version first.
 
+## Assistant bridge: chat from the phone (optional)
+
+The phone app's assistant can talk to **Claude Code** or **Codex** running on
+the server machine. It uses the subscription sign-in those tools already have,
+so no API key is needed. The agent works only through the BatchWise MCP
+tools: it can log a photo of lunch, plan meals, save recipes and map products.
+The phone syncs the results afterwards.
+
+1. **Install and sign in the CLI** on the machine that runs the server, as the
+   same user the server runs as. Run `claude` or `codex` once interactively to
+   sign in.
+2. **Point the server at the executable** and restart:
+   ```sh
+   BATCHWISE_ASSISTANT_CLAUDE=/home/me/.local/bin/claude
+   BATCHWISE_ASSISTANT_CODEX=/usr/local/bin/codex
+   ```
+   On Windows, any of these work: the `.exe`, npm's `claude.ps1` or
+   `claude.cmd` wrapper, or just `claude` / `codex` if it's on PATH. The
+   server reads npm's wrappers to find the real program (`claude.exe`, or
+   node plus `codex.js`). The log shows what it will run:
+   ```
+   Assistant bridge: Claude Code, Codex
+     Claude Code: C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe
+     Codex: node C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js
+   ```
+3. **Docker caveat:** the CLIs need their sign-in inside the container, so the
+   bridge is easiest when the server runs directly on your PC. Running it in
+   Docker means installing and signing in the CLI inside the image.
+
+Turns go through `POST /api/assistant/turn`, and `GET /api/assistant` lists
+the available agents. Only device tokens can use either.
+
+**How it's locked down:**
+
+| Concern | Safeguard |
+| --- | --- |
+| Tool access | Each turn runs the CLI in a fresh private temp directory with only the BatchWise MCP server. Claude Code runs with `--tools ""` (no shell, files or web), `--strict-mcp-config`, `--allowedTools mcp__batchwise` and `--permission-mode dontAsk`. Codex runs in a read-only sandbox with approvals off, and the bridge declines any approval request. |
+| Credentials | The agent gets its own token, held in memory and new on every server start. The phone's token is never passed on. For Claude Code the token sits in an owner-only file; for Codex it's an environment variable. Neither puts it on the command line. |
+| What it can change | That token can change recipes, the plan and lists **directly**, and every change is audited and undoable. It can only *read* the household and inventory. |
+| Abuse limits | At most 4 images of up to 5 MB each, two turns at once, one turn per conversation at a time, and long turns are stopped with a note. |
+
+Tested with Claude Code 2.1 (a real turn that logged a meal, resumed a
+conversation and read an image) and with Codex 0.163's app-server protocol
+(connecting to the MCP tools). A full Codex turn hasn't been run yet, because
+it needs a signed-in account.
+
 ## Pair a phone
 
 ```sh
@@ -118,14 +168,35 @@ secret.
   `--url`.
 - **Add a phone from a phone.** An already-paired phone can add another one:
   `POST /api/pairing` returns the same QR, including an SVG to display.
-- **Manage devices.** List them with `GET /api/devices`, and revoke a lost
-  phone with `DELETE /api/devices/{id}`.
+- **Invite a household member.** `POST /api/pairing?person=<person id>` (or
+  `pair --person Ande` on the CLI) makes the QR an invite for that person. The
+  new phone learns who "me" is and gets the whole household in the same
+  request, so sharing the household and connecting to the server are one scan.
+- **Manage devices.** List them with `GET /api/devices`. A phone renames itself
+  with `PATCH /api/devices/me {"name": …}` (household devices can rename any
+  device by id), and a lost phone is revoked with `DELETE /api/devices/{id}`.
 
 The QR holds
-`batchwise://pair?v=1&url=<server>&code=<secret>&name=<server name>`. The
-phone sends `POST /api/pair {"code": …, "deviceName": …}`, which is the only
-unauthenticated endpoint besides health, and gets back
-`{token, deviceId, deviceName, serverName}`.
+`batchwise://pair?v=1&url=<server>&code=<secret>&name=<server name>`, plus
+`&person=<person id>` for an invite. The phone sends
+`POST /api/pair {"code": …, "deviceName": …, "includeSnapshot": true}`, which is
+the only unauthenticated endpoint besides health, and gets back
+`{token, deviceId, deviceName, serverName, personId?, personName?, snapshot?}`.
+`snapshot` is the same `{seq, library, data}` as `GET /api/sync/snapshot`, so
+the phone continues with `GET /api/sync/changes?after=<seq>` (see SYNC.md).
+
+**Sharing from a phone, in the app:**
+
+1. The sharing phone pushes its pending changes (`POST /api/sync/push`), so
+   the invite reflects everything it has.
+2. It calls `POST /api/pairing?person=<id>` and shows `qrSvg`.
+3. The new phone scans it. It sends `deviceName` (default: the phone's own
+   name from Android settings, editable before confirming) and
+   `includeSnapshot: true`. It saves the server URL and token, sets "me" to
+   `personId`, and loads the snapshot. It's now synced.
+
+A phone with no server shares the household offline instead. That's the
+app's own format and doesn't involve this endpoint.
 
 ## Tokens and permissions
 
@@ -241,7 +312,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
-| Devices | `POST /pairing` · `POST /pair` (public) · `GET /devices` · `DELETE /devices/{id}` |
+| Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's export from the machine that has it:

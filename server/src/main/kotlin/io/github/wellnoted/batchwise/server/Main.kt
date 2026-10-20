@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.batchWiseModule
 import io.ktor.server.cio.CIO
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
@@ -26,10 +27,11 @@ batchwise-server [command]
                                          all=propose. --admin is for the household's own devices.
   token list                             List tokens (never shows the secrets)
   token revoke ID                        Revoke a token
-  pair [--url URL] [--minutes N] [--invert] [--ascii] [--svg FILE]
+  pair [--url URL] [--minutes N] [--person NAME|ID] [--invert] [--ascii] [--svg FILE]
                                          Show a QR code that pairs a phone with this server. It works once and
                                          expires after N minutes (default 10). URL is how phones reach the server
-                                         (default BATCHWISE_PUBLIC_URL). --invert suits light-on-dark terminals,
+                                         (default BATCHWISE_PUBLIC_URL). --person makes it an invite for that
+                                         household member. --invert suits light-on-dark terminals,
                                          --ascii suits consoles without Unicode, and --svg also writes an image.
 
 Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PORT (8484),
@@ -39,7 +41,8 @@ Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PO
              BATCHWISE_PUBLIC_URL (e.g. https://nas.tail1234.ts.net, used in pairing QR codes),
              BATCHWISE_NAME (shown on the phone when pairing; default BatchWise),
              BATCHWISE_WALMART_CONSUMER_ID, BATCHWISE_WALMART_KEY_VERSION, BATCHWISE_WALMART_PRIVATE_KEY
-             (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search
+             (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search,
+             BATCHWISE_ASSISTANT_CLAUDE / BATCHWISE_ASSISTANT_CODEX (paths to the CLIs): phone chat with a local agent
 """
 
 fun main(args: Array<String>) {
@@ -75,8 +78,22 @@ private fun serve(config: Config) {
     }
     println("BatchWise server on http://${config.host}:${config.port}  (data: ${config.dataDir.toAbsolutePath()})")
     println("MCP endpoint: /mcp   REST: /api   Allowed hosts: ${config.allowedHosts.joinToString()}")
-    embeddedServer(CIO, host = config.host, port = config.port) {
-        batchWiseModule(service, config, fetcher)
+    val launchers = mutableListOf<String>()
+    val assistant = io.github.wellnoted.batchwise.server.web.defaultAssistant(config) { launchers += it }
+    println(
+        if (assistant == null && launchers.isEmpty()) "Assistant bridge: off (set BATCHWISE_ASSISTANT_CLAUDE and/or BATCHWISE_ASSISTANT_CODEX to enable)"
+        else "Assistant bridge: " + (assistant?.availability()?.agents?.joinToString { it.name } ?: "off"),
+    )
+    launchers.forEach { println("  $it") }
+    embeddedServer(
+        CIO,
+        configure = {
+            connector { port = config.port; host = config.host }
+            // Assistant turns can take minutes; don't drop the phone's connection meanwhile.
+            connectionIdleTimeoutSeconds = (config.assistant.timeoutSeconds + 60).toInt()
+        },
+    ) {
+        batchWiseModule(service, config, fetcher, assistant)
     }.start(wait = true)
 }
 
@@ -121,7 +138,15 @@ private suspend fun pairCommand(config: Config, args: List<String>) {
         exitProcess(2)
     }
     val minutes = args.valueAfter("--minutes")?.toLongOrNull() ?: 10
-    val offer = Devices(FileStore(config.dataDir)).createPairing("cli", url, config.serverName, java.time.Duration.ofMinutes(minutes))
+    val store = FileStore(config.dataDir)
+    val person = args.valueAfter("--person")?.let { key ->
+        val people = store.snapshot.data.household.people
+        people.firstOrNull { it.id == key } ?: people.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: run {
+            System.err.println("No household member '$key'. Members: ${people.joinToString { "${it.name} (${it.id})" }.ifEmpty { "none yet" }}")
+            exitProcess(2)
+        }
+    }
+    val offer = Devices(store).createPairing("cli", url, config.serverName, java.time.Duration.ofMinutes(minutes), person?.id)
     args.valueAfter("--svg")?.let { file ->
         java.nio.file.Files.writeString(java.nio.file.Paths.get(file), QrText.svg(offer.uri))
         println("QR code written to $file. Open it and scan it from the screen.")
@@ -131,6 +156,7 @@ private suspend fun pairCommand(config: Config, args: List<String>) {
     val invert = "--invert" in args
     println(if ("--ascii" in args) QrText.ascii(offer.uri, invert) else QrText.terminal(offer.uri, invert))
     println("Server:  ${offer.serverUrl}")
+    person?.let { println("For:     ${it.name}") }
     println("Expires: ${offer.expiresAt} (works once)")
     println()
     println("Can't scan? Paste this link in the app instead:")
