@@ -31,6 +31,8 @@ data class TokenRecord(
     /** Device tokens for the household's own phones. They can approve proposals and manage the library. */
     val admin: Boolean = false,
     val createdAt: String,
+    /** For a phone paired from a household invite: whose phone it is. */
+    val personId: String? = null,
 )
 
 /** Who is making a request. */

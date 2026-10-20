@@ -57,6 +57,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.patch
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -105,7 +106,15 @@ data class UrlImportRequest(val url: String)
 data class ConfirmMatchRequest(val name: String, val foodId: String)
 
 @Serializable
-data class PairRequest(val code: String, val deviceName: String = "phone")
+data class PairRequest(
+    val code: String,
+    val deviceName: String = "phone",
+    /** True returns the whole household with the token, so the phone syncs in the same round trip. */
+    val includeSnapshot: Boolean = false,
+)
+
+@Serializable
+data class RenameDevice(val name: String)
 
 private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
 
@@ -201,7 +210,10 @@ fun Application.batchWiseModule(
         // A new phone redeems the code from a pairing QR here. Public: the code is the credential.
         post("/api/pair") {
             val req = call.receiveJson(PairRequest.serializer())
-            call.respondJson(HttpStatusCode.OK, devices.redeem(req.code, req.deviceName, config.serverName))
+            val paired = devices.redeem(req.code, req.deviceName, config.serverName)
+            val person = paired.personId?.let { service.snapshot.data.household.person(it) }
+            val snapshot = if (req.includeSnapshot) service.syncSnapshot(Principal.admin(paired.deviceId, paired.deviceName)) else null
+            call.respondJson(HttpStatusCode.OK, paired.copy(personId = person?.id, personName = person?.name, snapshot = snapshot))
         }
 
         route("/api") {
@@ -209,11 +221,15 @@ fun Application.batchWiseModule(
             post("/pairing") {
                 requireAdmin(call.principal)
                 val minutes = call.request.queryParameters["minutes"]?.toLongOrNull() ?: 10
+                // A household invite: the QR also says which member the new phone belongs to.
+                val person = call.request.queryParameters["person"]?.let { id ->
+                    service.snapshot.data.household.person(id) ?: throw IllegalArgumentException("no household member '$id'")
+                }
                 val url = config.publicUrl ?: call.request.origin.let { o ->
                     val default = (o.scheme == "https" && o.serverPort == 443) || (o.scheme == "http" && o.serverPort == 80)
                     "${o.scheme}://${o.serverHost}" + if (default) "" else ":${o.serverPort}"
                 }
-                val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes))
+                val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes), person?.id)
                 call.respondJson(HttpStatusCode.OK, offer.copy(qrSvg = QrText.svg(offer.uri)))
             }
             // The phone's chat with a local agent CLI (Claude Code or Codex) that works through the MCP tools.
@@ -230,6 +246,12 @@ fun Application.batchWiseModule(
             get("/devices") {
                 requireAdmin(call.principal)
                 call.respondJson(HttpStatusCode.OK, devices.list(), ListSerializer(DeviceView.serializer()))
+            }
+            // `me` is the calling device, so a phone can rename itself from its settings.
+            patch("/devices/{id}") {
+                val id = call.parameters["id"]!!.let { if (it == "me") call.principal.id else it }
+                val req = call.receiveJson(RenameDevice.serializer())
+                call.respondJson(HttpStatusCode.OK, devices.rename(call.principal, id, req.name) ?: throw NotFoundException("device"))
             }
             delete("/devices/{id}") {
                 val removed = devices.revoke(call.principal, call.parameters["id"]!!)

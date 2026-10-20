@@ -164,14 +164,35 @@ secret.
   `--url`.
 - **Add a phone from a phone.** An already-paired phone can add another one:
   `POST /api/pairing` returns the same QR, including an SVG to display.
-- **Manage devices.** List them with `GET /api/devices`, and revoke a lost
-  phone with `DELETE /api/devices/{id}`.
+- **Invite a household member.** `POST /api/pairing?person=<person id>` (or
+  `pair --person Ande` on the CLI) makes the QR an invite for that person. The
+  new phone learns who "me" is and gets the whole household in the same
+  request, so sharing the household and connecting to the server are one scan.
+- **Manage devices.** List them with `GET /api/devices`. A phone renames itself
+  with `PATCH /api/devices/me {"name": …}` (household devices can rename any
+  device by id), and a lost phone is revoked with `DELETE /api/devices/{id}`.
 
 The QR holds
-`batchwise://pair?v=1&url=<server>&code=<secret>&name=<server name>`. The
-phone sends `POST /api/pair {"code": …, "deviceName": …}`, which is the only
-unauthenticated endpoint besides health, and gets back
-`{token, deviceId, deviceName, serverName}`.
+`batchwise://pair?v=1&url=<server>&code=<secret>&name=<server name>`, plus
+`&person=<person id>` for an invite. The phone sends
+`POST /api/pair {"code": …, "deviceName": …, "includeSnapshot": true}`, which is
+the only unauthenticated endpoint besides health, and gets back
+`{token, deviceId, deviceName, serverName, personId?, personName?, snapshot?}`.
+`snapshot` is the same `{seq, library, data}` as `GET /api/sync/snapshot`, so
+the phone continues with `GET /api/sync/changes?after=<seq>` (see SYNC.md).
+
+**Sharing from a phone, in the app:**
+
+1. The sharing phone pushes its pending changes (`POST /api/sync/push`), so
+   the invite reflects everything it has.
+2. It calls `POST /api/pairing?person=<id>` and shows `qrSvg`.
+3. The new phone scans it. It sends `deviceName` (default: the phone's own
+   name from Android settings, editable before confirming) and
+   `includeSnapshot: true`. It saves the server URL and token, sets "me" to
+   `personId`, and loads the snapshot. It's now synced.
+
+A phone with no server shares the household offline instead. That's the
+app's own format and doesn't involve this endpoint.
 
 ## Tokens and permissions
 
@@ -287,7 +308,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
-| Devices | `POST /pairing` · `POST /pair` (public) · `GET /devices` · `DELETE /devices/{id}` |
+| Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's export from the machine that has it:
