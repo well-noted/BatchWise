@@ -1,0 +1,45 @@
+package io.github.wellnoted.batchwise.server.store
+
+import io.github.wellnoted.batchwise.core.state.Change
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class ProposalStatus { PENDING, APPROVED, REJECTED }
+
+@Serializable
+data class Proposal(
+    val id: String,
+    val actorId: String,
+    val actorName: String,
+    val summary: String,
+    val changes: List<Change>,
+    val status: ProposalStatus = ProposalStatus.PENDING,
+    val createdAt: String,
+    val decidedAt: String? = null,
+    val decidedBy: String? = null,
+)
+
+/**
+ * One applied batch of changes. It's the audit log, the undo record and the
+ * sync feed in one: [seq] increases by one per event, [applied] holds the
+ * changes exactly as applied, and [inverse] reverses them.
+ */
+@Serializable
+data class AuditEvent(
+    val at: String,
+    val actorId: String,
+    val actorName: String,
+    val summary: String,
+    /** Human-readable descriptions of [applied]. */
+    val changes: List<String>,
+    val proposalId: String? = null,
+    val id: String = "",
+    val seq: Long = 0,
+    val applied: List<Change> = emptyList(),
+    val inverse: List<Change> = emptyList(),
+    val keys: List<String> = emptyList(),
+    /** Set when this event undid another one. */
+    val undoOf: String? = null,
+    /** The device that originated the change, for sync. Null for server-side writes. */
+    val deviceId: String? = null,
+)

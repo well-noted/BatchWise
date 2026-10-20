@@ -29,14 +29,14 @@ import io.github.wellnoted.batchwise.core.shopping.ShoppingList
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.shopping.Stock
 import io.github.wellnoted.batchwise.server.auth.Access
-import io.github.wellnoted.batchwise.server.auth.Domain
+import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
-import io.github.wellnoted.batchwise.server.store.ServerData
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.store.Proposal
 import io.github.wellnoted.batchwise.server.store.ProposalStatus
-import io.github.wellnoted.batchwise.server.store.Snapshot
+import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlinx.serialization.Serializable
 import java.time.Clock
 import java.util.UUID
@@ -58,7 +58,7 @@ data class SubmitResult(
 )
 
 @Serializable
-data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data: ServerData)
+data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data: HouseholdData)
 
 @Serializable
 data class SyncEvent(val seq: Long, val id: String, val at: String, val actorName: String, val deviceId: String?, val summary: String, val changes: List<Change>)
@@ -151,25 +151,25 @@ class BatchWiseService(
             SubmitResult("applied", changes = described, auditId = e.id, seq = e.seq)
         } else {
             val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now())
-            store.update { s -> s.copy(data = s.data.copy(proposals = s.data.proposals + p)) to Unit }
+            store.updateProposals { it + p }
             SubmitResult("proposed", proposalId = p.id, changes = described)
         }
     }
 
     suspend fun decide(principal: Principal, proposalId: String, approve: Boolean): Proposal {
         if (!principal.admin) throw ForbiddenException("only household devices can approve or reject proposals")
-        val p = snapshot.data.proposals.firstOrNull { it.id == proposalId } ?: throw NotFoundException("proposal $proposalId")
+        val p = store.proposals.firstOrNull { it.id == proposalId } ?: throw NotFoundException("proposal $proposalId")
         require(p.status == ProposalStatus.PENDING) { "proposal is already ${p.status.name.lowercase()}" }
         val decided = p.copy(
             status = if (approve) ProposalStatus.APPROVED else ProposalStatus.REJECTED,
             decidedAt = now(), decidedBy = principal.name,
         )
-        fun mark(s: Snapshot) = s.copy(data = s.data.copy(proposals = s.data.proposals.map { if (it.id == p.id) decided else it }))
+        val mark = { list: List<Proposal> -> list.map { if (it.id == p.id) decided else it } }
         if (approve) {
             // Audited under the agent's name, since it authored the change, with the approver recorded on the proposal.
-            store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id, then = ::mark)
+            store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id, proposalsUpdate = mark)
         } else {
-            store.update { s -> mark(s) to Unit }
+            store.updateProposals(mark)
         }
         return decided
     }
@@ -207,7 +207,7 @@ class BatchWiseService(
     suspend fun syncSnapshot(principal: Principal): SyncSnapshot {
         requireDevice(principal)
         val (seq, s) = store.versioned()
-        return SyncSnapshot(seq, s.library, s.data.copy(proposals = emptyList(), cartPushes = s.data.cartPushes))
+        return SyncSnapshot(seq, s.library, s.data)
     }
 
     fun syncChanges(principal: Principal, after: Long, limit: Int): SyncChanges {

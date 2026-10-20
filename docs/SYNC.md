@@ -16,7 +16,7 @@ numbered event:
 
 - `seq` increases by exactly one per event and never repeats.
 - `changes` are the same `Change` objects used for proposals and undo
-  (`server/.../store/Changes.kt`). Each one is a whole-record upsert or delete:
+  (`core/.../state/Changes.kt`, shared by the app and the server). Each one is a whole-record upsert or delete:
   a recipe, a plan entry, an inventory item, a person and so on. So applying
   an event on a device is just applying its changes in order.
 - Undo is a normal event, the inverse changes. Devices don't need to know

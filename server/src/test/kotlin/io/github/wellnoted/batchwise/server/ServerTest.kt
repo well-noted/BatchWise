@@ -14,7 +14,7 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import io.github.wellnoted.batchwise.server.auth.Tokens
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.batchWiseModule

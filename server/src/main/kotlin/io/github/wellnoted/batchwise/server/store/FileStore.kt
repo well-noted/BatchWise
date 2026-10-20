@@ -1,16 +1,14 @@
 package io.github.wellnoted.batchwise.server.store
 
-import io.github.wellnoted.batchwise.core.cart.CartPush
-import io.github.wellnoted.batchwise.core.household.Household
-import io.github.wellnoted.batchwise.core.household.InventoryItem
-import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
@@ -19,26 +17,12 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
 
-/** Household-private state. The shareable library lives in [Snapshot.library]. */
-@Serializable
-data class ServerData(
-    val household: Household = Household(),
-    val plan: List<PlanEntry> = emptyList(),
-    val inventory: List<InventoryItem> = emptyList(),
-    val proposals: List<Proposal> = emptyList(),
-    /** What each shopping list has already sent to store carts. */
-    val cartPushes: List<CartPush> = emptyList(),
-    /** Confirmed ingredient name → food id choices, so each name is only asked about once. */
-    val ingredientMatches: Map<String, String> = emptyMap(),
-)
-
-data class Snapshot(val library: BatchWiseDocument, val data: ServerData)
-
 /**
  * Plain JSON files in one data directory:
  *
  * - `library.json`: recipes, foods and substitutions, in BatchWise format
- * - `household.json`: people, plan, inventory and proposals
+ * - `household.json`: people, plan, inventory and matches
+ * - `proposals.json`: agent changes awaiting approval
  * - `tokens.json`: hashed access tokens
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed
  *
@@ -57,6 +41,7 @@ class FileStore(private val dir: Path) {
     private val libraryFile = dir.resolve("library.json")
     private val dataFile = dir.resolve("household.json")
     private val tokensFile = dir.resolve("tokens.json")
+    private val proposalsFile = dir.resolve("proposals.json")
     private val auditFile = dir.resolve("audit.jsonl")
     private val index = mutableListOf<AuditIndex>()
 
@@ -68,13 +53,18 @@ class FileStore(private val dir: Path) {
     var tokens: List<TokenRecord>
         private set
 
+    @Volatile
+    var proposals: List<Proposal>
+        private set
+
     init {
         Files.createDirectories(dir)
         snapshot = Snapshot(
             library = if (Files.exists(libraryFile)) BatchWiseJson.decode(Files.readString(libraryFile)) else BatchWiseDocument(generator = "batchwise-server"),
-            data = read(dataFile, ServerData.serializer()) ?: ServerData(),
+            data = read(dataFile, HouseholdData.serializer()) ?: HouseholdData(),
         )
         tokens = read(tokensFile, ListSerializer(TokenRecord.serializer())) ?: emptyList()
+        proposals = read(proposalsFile, ListSerializer(Proposal.serializer())) ?: emptyList()
         // Rebuild the audit index. Events written before numbering existed get sequential numbers here.
         var n = 0L
         auditEvents { _, _ -> true }.forEach { e ->
@@ -97,13 +87,13 @@ class FileStore(private val dir: Path) {
     /**
      * Applies changes atomically: computes each change's inverse and keys
      * against the state just before it, persists the result, and appends a
-     * numbered audit event. [then] runs on the final state inside the same
-     * lock, e.g. to mark a proposal decided.
+     * numbered audit event. [proposalsUpdate] runs inside the same lock, e.g.
+     * to mark the proposal these changes came from as approved.
      */
     suspend fun commit(
         actorId: String, actorName: String, summary: String, changes: List<Change>,
         at: String, proposalId: String? = null, undoOf: String? = null, deviceId: String? = null,
-        then: (Snapshot) -> Snapshot = { it },
+        proposalsUpdate: ((List<Proposal>) -> List<Proposal>)? = null,
     ): AuditEvent = mutex.withLock {
         val before = snapshot
         var s = before
@@ -114,8 +104,8 @@ class FileStore(private val dir: Path) {
             inverses += c.inverse(s)
             s = c.apply(s)
         }
-        s = then(s)
         persist(before, s)
+        proposalsUpdate?.let { writeProposals(it(proposals)) }
         val event = AuditEvent(
             at = at, actorId = actorId, actorName = actorName, summary = summary,
             changes = changes.map { it.describe() }, proposalId = proposalId,
@@ -142,7 +132,14 @@ class FileStore(private val dir: Path) {
 
     private fun persist(before: Snapshot, after: Snapshot) {
         if (after.library != before.library) writeAtomic(libraryFile, BatchWiseJson.encode(after.library))
-        if (after.data != before.data) writeAtomic(dataFile, json.encodeToString(ServerData.serializer(), after.data))
+        if (after.data != before.data) writeAtomic(dataFile, json.encodeToString(HouseholdData.serializer(), after.data))
+    }
+
+    suspend fun updateProposals(block: (List<Proposal>) -> List<Proposal>) = mutex.withLock { writeProposals(block(proposals)) }
+
+    private fun writeProposals(next: List<Proposal>) {
+        writeAtomic(proposalsFile, json.encodeToString(ListSerializer(Proposal.serializer()), next))
+        proposals = next
     }
 
     suspend fun updateTokens(block: (List<TokenRecord>) -> List<TokenRecord>) = mutex.withLock {

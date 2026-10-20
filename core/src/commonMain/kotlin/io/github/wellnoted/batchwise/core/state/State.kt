@@ -1,0 +1,30 @@
+package io.github.wellnoted.batchwise.core.state
+
+import io.github.wellnoted.batchwise.core.cart.CartPush
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import kotlinx.serialization.Serializable
+
+/** The areas of data a change belongs to. Server tokens are scoped per domain. */
+@Serializable
+enum class Domain { RECIPES, PLAN, INVENTORY, HOUSEHOLD, LISTS }
+
+/** Household-private state. The shareable library lives in [Snapshot.library]. */
+@Serializable
+data class HouseholdData(
+    val household: Household = Household(),
+    val plan: List<PlanEntry> = emptyList(),
+    val inventory: List<InventoryItem> = emptyList(),
+    /** What each shopping list has already sent to store carts. */
+    val cartPushes: List<CartPush> = emptyList(),
+    /** Confirmed ingredient name → food id choices, so each name is only asked about once. */
+    val ingredientMatches: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Everything a household has: the same shape on the phone and on the server.
+ * [Change]s are the only way to move from one snapshot to the next.
+ */
+data class Snapshot(val library: BatchWiseDocument = BatchWiseDocument(), val data: HouseholdData = HouseholdData())

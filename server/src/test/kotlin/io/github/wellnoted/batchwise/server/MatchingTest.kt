@@ -7,7 +7,7 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.FileStore
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files

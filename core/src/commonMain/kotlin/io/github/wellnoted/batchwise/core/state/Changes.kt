@@ -1,4 +1,4 @@
-package io.github.wellnoted.batchwise.server.store
+package io.github.wellnoted.batchwise.core.state
 
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.InventoryItem
@@ -10,14 +10,14 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.shopping.Product
-import io.github.wellnoted.batchwise.server.auth.Domain
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * One atomic edit to server data. Every write, from a person, an agent or a
- * syncing device, goes through a Change. That's what makes proposals,
- * auditing, undo and sync uniform.
+ * One atomic edit to household data. Every write, on the phone or the server,
+ * from a person, an agent or a syncing device, goes through a Change. That's
+ * what makes proposals, auditing, undo and sync uniform. A phone records its
+ * local edits as Changes, and syncing is sending them.
  *
  * Every change can name the records it touches ([keys]), which is used for
  * undo safety and sync conflicts. It can also produce its exact inverse from
@@ -36,10 +36,10 @@ sealed interface Change {
     fun inverse(before: Snapshot): List<Change>
 
     @Serializable @SerialName("upsert_recipe")
-    data class UpsertRecipe(val recipe: Recipe) : Change {
+    data class UpsertRecipe(val recipe: Recipe, val position: Int? = null) : Change {
         override val domain get() = Domain.RECIPES
         override fun describe() = "Save recipe '${recipe.title}' (${recipe.id})"
-        override fun apply(s: Snapshot) = s.copy(library = s.library.copy(recipes = s.library.recipes.upsert(recipe) { it.id }))
+        override fun apply(s: Snapshot) = s.copy(library = s.library.copy(recipes = s.library.recipes.upsert(recipe, position) { it.id }))
         override fun keys(before: Snapshot) = setOf("recipe:${recipe.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.library.recipes.firstOrNull { it.id == recipe.id }?.let(::UpsertRecipe) ?: DeleteRecipe(recipe.id))
@@ -51,14 +51,14 @@ sealed interface Change {
         override fun describe() = "Delete recipe $id"
         override fun apply(s: Snapshot) = s.copy(library = s.library.copy(recipes = s.library.recipes.filterNot { it.id == id }))
         override fun keys(before: Snapshot) = setOf("recipe:$id")
-        override fun inverse(before: Snapshot) = listOfNotNull(before.library.recipes.firstOrNull { it.id == id }?.let(::UpsertRecipe))
+        override fun inverse(before: Snapshot) = before.library.recipes.restore { it.id == id }.map { (r, i) -> UpsertRecipe(r, i) }
     }
 
     @Serializable @SerialName("upsert_food")
-    data class UpsertFood(val food: Food) : Change {
+    data class UpsertFood(val food: Food, val position: Int? = null) : Change {
         override val domain get() = Domain.RECIPES
         override fun describe() = "Save food '${food.name}' (${food.id})"
-        override fun apply(s: Snapshot) = s.copy(library = s.library.copy(foods = s.library.foods.upsert(food) { it.id }))
+        override fun apply(s: Snapshot) = s.copy(library = s.library.copy(foods = s.library.foods.upsert(food, position) { it.id }))
         override fun keys(before: Snapshot) = setOf("food:${food.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.library.foods.firstOrNull { it.id == food.id }?.let(::UpsertFood) ?: DeleteFood(food.id))
@@ -70,15 +70,17 @@ sealed interface Change {
         override fun describe() = "Delete food $id"
         override fun apply(s: Snapshot) = s.copy(library = s.library.copy(foods = s.library.foods.filterNot { it.id == id }))
         override fun keys(before: Snapshot) = setOf("food:$id")
-        override fun inverse(before: Snapshot) = listOfNotNull(before.library.foods.firstOrNull { it.id == id }?.let(::UpsertFood))
+        override fun inverse(before: Snapshot) = before.library.foods.restore { it.id == id }.map { (f, i) -> UpsertFood(f, i) }
     }
 
     @Serializable @SerialName("substitution_feedback")
-    data class AddSubstitutionFeedback(val feedback: SubstitutionFeedback) : Change {
+    data class AddSubstitutionFeedback(val feedback: SubstitutionFeedback, val position: Int? = null) : Change {
         override val domain get() = Domain.RECIPES
         override fun describe() = "Rate substitution ${feedback.substitutionId}: ${feedback.rating}"
         override fun apply(s: Snapshot) =
-            s.copy(library = s.library.copy(substitutionFeedback = s.library.substitutionFeedback + feedback))
+            s.copy(library = s.library.copy(substitutionFeedback = s.library.substitutionFeedback.toMutableList().also {
+                it.add(position?.coerceIn(0, it.size) ?: it.size, feedback)
+            }))
         override fun keys(before: Snapshot) = setOf("substitution:${feedback.substitutionId}")
         override fun inverse(before: Snapshot) = listOf(RemoveSubstitutionFeedback(feedback))
     }
@@ -93,7 +95,8 @@ sealed interface Change {
             return if (i < 0) s else s.copy(library = s.library.copy(substitutionFeedback = list.filterIndexed { j, _ -> j != i }))
         }
         override fun keys(before: Snapshot) = setOf("substitution:${feedback.substitutionId}")
-        override fun inverse(before: Snapshot) = if (feedback in before.library.substitutionFeedback) listOf(AddSubstitutionFeedback(feedback)) else emptyList()
+        override fun inverse(before: Snapshot) = before.library.substitutionFeedback.lastIndexOf(feedback)
+            .takeIf { it >= 0 }?.let { listOf(AddSubstitutionFeedback(feedback, it)) } ?: emptyList()
     }
 
     /**
@@ -143,10 +146,10 @@ sealed interface Change {
     }
 
     @Serializable @SerialName("upsert_plan_entry")
-    data class UpsertPlanEntry(val entry: PlanEntry) : Change {
+    data class UpsertPlanEntry(val entry: PlanEntry, val position: Int? = null) : Change {
         override val domain get() = Domain.PLAN
         override fun describe() = "Plan ${entry.date} ${entry.occasionId}: ${entry.source} for ${entry.attendees.joinToString { it.personId }}"
-        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(entry) { it.id }))
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(entry, position) { it.id }))
         override fun keys(before: Snapshot) = setOf("plan:${entry.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.data.plan.firstOrNull { it.id == entry.id }?.let(::UpsertPlanEntry) ?: DeletePlanEntry(entry.id))
@@ -158,14 +161,14 @@ sealed interface Change {
         override fun describe() = "Remove plan entry $id"
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.filterNot { it.id == id }))
         override fun keys(before: Snapshot) = setOf("plan:$id")
-        override fun inverse(before: Snapshot) = listOfNotNull(before.data.plan.firstOrNull { it.id == id }?.let(::UpsertPlanEntry))
+        override fun inverse(before: Snapshot) = before.data.plan.restore { it.id == id }.map { (e, i) -> UpsertPlanEntry(e, i) }
     }
 
     @Serializable @SerialName("upsert_inventory_item")
-    data class UpsertInventoryItem(val item: InventoryItem) : Change {
+    data class UpsertInventoryItem(val item: InventoryItem, val position: Int? = null) : Change {
         override val domain get() = Domain.INVENTORY
         override fun describe() = "Inventory: ${item.name} ${item.quantity?.let { "${it.amount} ${it.unit}" } ?: ""}".trim()
-        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(inventory = s.data.inventory.upsert(item) { it.id }))
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(inventory = s.data.inventory.upsert(item, position) { it.id }))
         override fun keys(before: Snapshot) = setOf("inventory:${item.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.data.inventory.firstOrNull { it.id == item.id }?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(item.id))
@@ -177,15 +180,15 @@ sealed interface Change {
         override fun describe() = "Remove inventory item $id"
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(inventory = s.data.inventory.filterNot { it.id == id }))
         override fun keys(before: Snapshot) = setOf("inventory:$id")
-        override fun inverse(before: Snapshot) = listOfNotNull(before.data.inventory.firstOrNull { it.id == id }?.let(::UpsertInventoryItem))
+        override fun inverse(before: Snapshot) = before.data.inventory.restore { it.id == id }.map { (x, i) -> UpsertInventoryItem(x, i) }
     }
 
     @Serializable @SerialName("upsert_person")
-    data class UpsertPerson(val person: Person) : Change {
+    data class UpsertPerson(val person: Person, val position: Int? = null) : Change {
         override val domain get() = Domain.HOUSEHOLD
         override fun describe() = "Save person '${person.name}' (${person.kind})"
         override fun apply(s: Snapshot) =
-            s.copy(data = s.data.copy(household = s.data.household.copy(people = s.data.household.people.upsert(person) { it.id })))
+            s.copy(data = s.data.copy(household = s.data.household.copy(people = s.data.household.people.upsert(person, position) { it.id })))
         override fun keys(before: Snapshot) = setOf("person:${person.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.data.household.person(person.id)?.let(::UpsertPerson) ?: DeletePerson(person.id))
@@ -198,7 +201,7 @@ sealed interface Change {
         override fun apply(s: Snapshot) =
             s.copy(data = s.data.copy(household = s.data.household.copy(people = s.data.household.people.filterNot { it.id == id })))
         override fun keys(before: Snapshot) = setOf("person:$id")
-        override fun inverse(before: Snapshot) = listOfNotNull(before.data.household.person(id)?.let(::UpsertPerson))
+        override fun inverse(before: Snapshot) = before.data.household.people.restore { it.id == id }.map { (x, i) -> UpsertPerson(x, i) }
     }
 
     /** Sets a person's day schedule, or removes it when [schedule] is null. */
@@ -216,13 +219,12 @@ sealed interface Change {
     }
 
     @Serializable @SerialName("upsert_product")
-    data class UpsertProduct(val product: Product) : Change {
+    data class UpsertProduct(val product: Product, val position: Int? = null) : Change {
         override val domain get() = Domain.LISTS
         override fun describe() = "Map ${product.foodId} → ${product.name} at ${product.storeId}"
         override fun apply(s: Snapshot): Snapshot {
             val h = s.data.household
-            val others = h.products.filterNot { it.foodId == product.foodId && it.storeId == product.storeId }
-            return s.copy(data = s.data.copy(household = h.copy(products = others + product)))
+            return s.copy(data = s.data.copy(household = h.copy(products = h.products.upsert(product, position) { it.storeId + ":" + it.foodId })))
         }
         override fun keys(before: Snapshot) = setOf("product:${product.storeId}:${product.foodId}")
         override fun inverse(before: Snapshot) = listOf(
@@ -240,9 +242,8 @@ sealed interface Change {
             return s.copy(data = s.data.copy(household = h.copy(products = h.products.filterNot { it.foodId == foodId && it.storeId == storeId })))
         }
         override fun keys(before: Snapshot) = setOf("product:$storeId:$foodId")
-        override fun inverse(before: Snapshot) = listOfNotNull(
-            before.data.household.products.firstOrNull { it.foodId == foodId && it.storeId == storeId }?.let(::UpsertProduct),
-        )
+        override fun inverse(before: Snapshot) =
+            before.data.household.products.restore { it.foodId == foodId && it.storeId == storeId }.map { (p, i) -> UpsertProduct(p, i) }
     }
 
     /** Always buy [foodId] at [storeId]. Null removes the rule. */
@@ -260,49 +261,15 @@ sealed interface Change {
     }
 }
 
-private fun <T> List<T>.upsert(item: T, key: (T) -> String): List<T> {
+/** Replaces the item with the same key in place, or inserts it at [position] (the end when null). */
+private fun <T> List<T>.upsert(item: T, position: Int? = null, key: (T) -> String): List<T> {
     val k = key(item)
     val i = indexOfFirst { key(it) == k }
-    return if (i < 0) this + item else toMutableList().also { it[i] = item }
+    if (i >= 0) return toMutableList().also { it[i] = item }
+    val at = position?.coerceIn(0, size) ?: size
+    return toMutableList().also { it.add(at, item) }
 }
 
-@Serializable
-enum class ProposalStatus { PENDING, APPROVED, REJECTED }
-
-@Serializable
-data class Proposal(
-    val id: String,
-    val actorId: String,
-    val actorName: String,
-    val summary: String,
-    val changes: List<Change>,
-    val status: ProposalStatus = ProposalStatus.PENDING,
-    val createdAt: String,
-    val decidedAt: String? = null,
-    val decidedBy: String? = null,
-)
-
-/**
- * One applied batch of changes. It's the audit log, the undo record and the
- * sync feed in one: [seq] increases by one per event, [applied] holds the
- * changes exactly as applied, and [inverse] reverses them.
- */
-@Serializable
-data class AuditEvent(
-    val at: String,
-    val actorId: String,
-    val actorName: String,
-    val summary: String,
-    /** Human-readable descriptions of [applied]. */
-    val changes: List<String>,
-    val proposalId: String? = null,
-    val id: String = "",
-    val seq: Long = 0,
-    val applied: List<Change> = emptyList(),
-    val inverse: List<Change> = emptyList(),
-    val keys: List<String> = emptyList(),
-    /** Set when this event undid another one. */
-    val undoOf: String? = null,
-    /** The device that originated the change, for sync. Null for server-side writes. */
-    val deviceId: String? = null,
-)
+/** The first matching item with its index, for restoring a deleted record where it was. */
+private fun <T> List<T>.restore(match: (T) -> Boolean): List<Pair<T, Int>> =
+    indexOfFirst(match).takeIf { it >= 0 }?.let { listOf(this[it] to it) } ?: emptyList()

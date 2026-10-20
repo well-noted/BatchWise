@@ -28,9 +28,9 @@ import io.github.wellnoted.batchwise.server.MatchReport
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.SubmitResult
 import io.github.wellnoted.batchwise.server.auth.Access
-import io.github.wellnoted.batchwise.server.auth.Domain
+import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.web.ApiJson
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
@@ -512,7 +512,7 @@ object BatchWiseMcp {
                 null, Access.NONE, readOnly = true, schema = {},
             ) {
                 buildJsonArray {
-                    service.snapshot.data.proposals.filter { it.actorId == p.id }.takeLast(50).forEach { pr ->
+                    service.store.proposals.filter { it.actorId == p.id }.takeLast(50).forEach { pr ->
                         addJsonObject { put("id", pr.id); put("summary", pr.summary); put("status", pr.status.name.lowercase()); put("createdAt", pr.createdAt) }
                     }
                 }

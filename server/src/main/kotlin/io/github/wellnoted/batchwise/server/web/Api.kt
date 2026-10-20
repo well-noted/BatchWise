@@ -16,14 +16,14 @@ import io.github.wellnoted.batchwise.server.ConflictException
 import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.server.SyncPush
 import io.github.wellnoted.batchwise.server.NotFoundException
-import io.github.wellnoted.batchwise.server.auth.Domain
+import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp
 import io.github.wellnoted.batchwise.server.FoodChoice
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.store.AuditEvent
-import io.github.wellnoted.batchwise.server.store.Change
+import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.Proposal
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -315,13 +315,13 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
 
             get("/proposals") {
                 val status = call.request.queryParameters["status"]?.uppercase()
-                val mine = service.snapshot.data.proposals
+                val mine = service.store.proposals
                     .filter { call.principal.admin || it.actorId == call.principal.id }
                     .filter { status == null || it.status.name == status }
                 call.respondJson(HttpStatusCode.OK, mine.map(ProposalView::of), ListSerializer(ProposalView.serializer()))
             }
             get("/proposals/{id}") {
-                val p = service.snapshot.data.proposals.firstOrNull { it.id == call.parameters["id"] } ?: throw NotFoundException("proposal")
+                val p = service.store.proposals.firstOrNull { it.id == call.parameters["id"] } ?: throw NotFoundException("proposal")
                 if (!call.principal.admin && p.actorId != call.principal.id) throw ForbiddenException("not your proposal")
                 call.respondJson(HttpStatusCode.OK, p, Proposal.serializer())
             }
