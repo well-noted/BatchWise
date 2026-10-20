@@ -22,9 +22,16 @@ class PhotoCopier(private val resolver: ContentResolver, private val dir: File) 
     fun target(recipeId: String) = File(dir, "$recipeId.jpg")
 
     /** Copies one photo. A photo already on disk is kept, so a resumed import doesn't redo it. */
-    fun copy(recipeId: String, source: Uri?): Result {
-        val out = target(recipeId)
-        if (out.exists() && out.length() > 0) return Result.EXISTED
+    fun copy(recipeId: String, source: Uri?): Result = copyTo(target(recipeId), source, keepExisting = true)
+
+    /** A photo the user picked for a recipe. A fresh file name each time, so image caches show the new one. */
+    fun replace(recipeId: String, source: Uri): File? {
+        val out = File(dir, "$recipeId-${System.currentTimeMillis()}.jpg")
+        return out.takeIf { copyTo(it, source, keepExisting = false) == Result.COPIED }
+    }
+
+    private fun copyTo(out: File, source: Uri?, keepExisting: Boolean): Result {
+        if (keepExisting && out.exists() && out.length() > 0) return Result.EXISTED
         if (source == null) return Result.MISSING
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -25,6 +25,11 @@ class EntryView(
      * cooked ("Prep & Eat"). Later days eat the leftovers ("Eat").
      */
     val cookDay: Boolean,
+    /**
+     * An outside meal logged with its nutrition (MealSource.External), e.g. by
+     * an agent from a photo. Logged meals on or before today count as eaten.
+     */
+    val logged: Boolean = false,
 ) {
     fun kcalFor(personId: String): Int? = portions[personId]?.kcal?.let { Math.round(it).toInt() }
 }
@@ -51,8 +56,12 @@ class PlanView(
 
     /** What a person has marked eaten on a date, summed. */
     fun eatenOn(personId: String, date: IsoDate): Nutrients = Nutrients.sum(
-        on(date).filter { (it.entry.id to personId) in eaten }.mapNotNull { it.portions[personId] },
+        on(date).filter { isEaten(it, personId) }.mapNotNull { it.portions[personId] },
     )
+
+    /** Marked eaten on this phone, or a logged outside meal for a day that has come. */
+    fun isEaten(e: EntryView, personId: String): Boolean =
+        (e.entry.id to personId) in eaten || (e.logged && e.entry.date <= java.time.LocalDate.now().toString() && e.entry.attendees.any { it.personId == personId })
 
     /** What's planned for a person on a date, summed. */
     fun plannedOn(personId: String, date: IsoDate): Nutrients = Nutrients.sum(on(date).mapNotNull { it.portions[personId] })
@@ -76,16 +85,20 @@ class PlanView(
                 val recipeId = (e.source as? MealSource.FromRecipe)?.recipeId
                 val recipe = recipeId?.let(store::recipe)
                 val ep = runCatching { calc.portions(e, mutableListOf<PlanProblem>()) }.getOrNull()
+                val external = (e.source as? MealSource.External)?.nutrients
                 val portions = e.attendees.associate { a ->
-                    a.personId to ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p ->
-                        p.solution.rounded(servings = p.attendee.servings).nutrients
-                    }
+                    a.personId to (
+                        // An outside meal's nutrition is per person per serving.
+                        external?.let { it * a.servings }
+                            ?: ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p -> p.solution.rounded(servings = p.attendee.servings).nutrients }
+                        )
                 }
                 EntryView(
                     e, recipeId,
                     recipe?.title ?: (e.source as? MealSource.External)?.name ?: "Missing recipe",
                     recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
                     cookDay = recipeId != null && firstDay[recipeId] == e.date,
+                    logged = external != null,
                 )
             }
             return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites())

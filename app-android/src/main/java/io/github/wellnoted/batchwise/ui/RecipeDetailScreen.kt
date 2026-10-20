@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Delete
@@ -191,6 +192,17 @@ fun RecipeDetailScreen(
 
     val model by rememberQuery(args, date, occasion) { loadDetail(args, date, occasion) }
     val m = model
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch(Dispatchers.IO) {
+            val old = c.store.imagePath(args.recipeId)
+            val file = io.github.wellnoted.batchwise.importing.PhotoCopier(context.contentResolver, c.imagesDir).replace(args.recipeId, uri)
+            if (file != null) {
+                c.store.setImagePath(args.recipeId, file.path)
+                old?.let { java.io.File(it) }?.takeIf { it.parentFile == c.imagesDir && it.path != file.path }?.delete()
+            }
+        }
+    }
 
     ScreenScaffold(m?.recipe?.title ?: "Recipe", onBack) { pad ->
         if (m == null) return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -213,6 +225,9 @@ fun RecipeDetailScreen(
                         Text("Calories", style = MaterialTheme.typography.labelMedium)
                     }
                     ActionTile(Icons.Outlined.CalendarMonth, if (m.entry != null) "Edit plan" else "Add to plan") { adding = true }
+                    ActionTile(Icons.Outlined.PhotoCamera, if (m.imagePath == null) "Add photo" else "Photo") {
+                        pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                     if (m.entry != null) {
                         ActionTile(Icons.Outlined.SwapHoriz, "Swap") { onSwap(PickTarget(m.entry.date, m.entry.occasionId, m.entry.id)) }
                         ActionTile(Icons.Outlined.Delete, "Remove") {

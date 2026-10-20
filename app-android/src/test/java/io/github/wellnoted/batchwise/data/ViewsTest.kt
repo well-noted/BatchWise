@@ -73,4 +73,26 @@ class ViewsTest {
         assertEquals(2200.0, after.dayTarget("thomas", "2026-10-19")!!.kcal)
         assertEquals("🐵", after.avatar("thomas"))
     }
+
+    @Test
+    fun loggedOutsideMealsCountAsEaten() {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, foods)
+        store.commit("People", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0))))
+        val today = java.time.LocalDate.now().toString()
+        val meal = io.github.wellnoted.batchwise.core.household.PlanEntry(
+            "$today:lunch:thomas", today, "lunch",
+            io.github.wellnoted.batchwise.core.household.MealSource.External(
+                "Homemade lentil bowl (from a photo)",
+                io.github.wellnoted.batchwise.core.nutrition.Nutrients(kcal = 540.0, proteinG = 30.0, carbsTotalG = 60.0, fatG = 18.0),
+            ),
+            listOf(Attendee("thomas", 1.5)),
+        )
+        store.commit("Log lunch", listOf(Change.UpsertPlanEntry(meal)))
+        val view = PlanView.build(store, catalog, today, today)
+        val e = view.on(today).single()
+        assertTrue(e.logged)
+        assertEquals(810, e.kcalFor("thomas"), "per serving × 1.5 servings")
+        assertEquals(810.0, view.eatenOn("thomas", today).kcal, 0.5)
+    }
 }

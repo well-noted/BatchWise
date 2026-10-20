@@ -182,7 +182,7 @@ private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, 
 private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () -> Unit, onEaten: (Boolean) -> Unit, onSwap: () -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val label = v.household.occasionsOn(e.entry.date).firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
-    val eaten = personId != null && (e.entry.id to personId) in v.eaten
+    val eaten = personId != null && v.isEaten(e, personId)
     val attending = personId != null && e.entry.attendees.any { it.personId == personId }
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clickable(onClick = onOpen)) {
         Box {
@@ -191,7 +191,7 @@ private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () ->
                 else Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Restaurant, null, Modifier.size(48.dp)) }
             }
             Surface(Modifier.padding(12.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
-                Text(label + if (e.cookDay) " · cook" else " · leftovers", Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
+                Text(label + when { e.logged -> " · logged"; e.recipeId == null -> ""; e.cookDay -> " · cook"; else -> " · leftovers" }, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
             }
         }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
