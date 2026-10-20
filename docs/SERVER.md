@@ -39,6 +39,8 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ADMIN_TOKEN` | *(none)* | Optional bootstrap admin token. Prefer `token create --admin`. |
 | `BATCHWISE_ALLOW_PRIVATE_FETCH` | `false` | Let URL import fetch LAN/tailnet addresses. Leave it off. |
 | `BATCHWISE_FOODS_DB` | `<data dir>/foods.sqlite` | The USDA food database (see below) |
+| `BATCHWISE_PUBLIC_URL` | *(none)* | How phones reach the server, e.g. `https://nas.tail1234.ts.net`. Goes into pairing QR codes. |
+| `BATCHWISE_NAME` | `BatchWise` | Shown on the phone when pairing |
 
 ## Food database
 
@@ -59,6 +61,35 @@ With the database in place:
 Allergen traits on USDA foods are inferred from names and categories. They're
 marked unconfirmed until a person reviews them.
 
+## Pair a phone
+
+```sh
+# Docker: docker compose exec batchwise /opt/batchwise/bin/batchwise-server pair
+batchwise-server pair --url https://nas.tail1234.ts.net
+```
+
+This prints a QR code. In the app, go to **Settings → Connect to server** and
+scan it. The phone gets its own device token, and nobody types or copies a
+secret.
+
+- **One use, short-lived.** A code works once and expires after 10 minutes
+  (`--minutes N`, at most 60). Only its hash is stored.
+- **Display options.** `--invert` suits light-on-dark terminals. `--ascii`
+  suits consoles that can't show Unicode blocks. `--svg qr.svg` also writes an
+  image you can open and scan from the screen.
+- **Set your address once.** Set `BATCHWISE_PUBLIC_URL` and you can drop
+  `--url`.
+- **Add a phone from a phone.** An already-paired phone can add another one:
+  `POST /api/pairing` returns the same QR, including an SVG to display.
+- **Manage devices.** List them with `GET /api/devices`, and revoke a lost
+  phone with `DELETE /api/devices/{id}`.
+
+The QR holds
+`batchwise://pair?v=1&url=<server>&code=<secret>&name=<server name>`. The
+phone sends `POST /api/pair {"code": …, "deviceName": …}`, which is the only
+unauthenticated endpoint besides health, and gets back
+`{token, deviceId, deviceName, serverName}`.
+
 ## Tokens and permissions
 
 Every request needs `Authorization: Bearer <token>`. The only exception is
@@ -66,7 +97,7 @@ Every request needs `Authorization: Bearer <token>`. The only exception is
 
 ```sh
 # Docker: prefix with  docker compose exec batchwise /opt/batchwise/bin/batchwise-server
-batchwise-server token create --name phone --admin            # your own devices
+batchwise-server token create --name phone --admin            # a device, if you can't pair by QR
 batchwise-server token create --name claude                   # agent: all=propose (default)
 batchwise-server token create --name claude --scope all=propose --scope inventory=direct
 batchwise-server token list
@@ -168,6 +199,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
+| Devices | `POST /pairing` · `POST /pair` (public) · `GET /devices` · `DELETE /devices/{id}` |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's export from the machine that has it:
@@ -203,5 +235,5 @@ unavailable items, so check the cart against the list.
 ## Current limits
 
 - Storage is JSON files, which is fine for one household.
-- The app's approval and undo screens and its sync client are app-side work,
-  still to come. The server endpoints are ready.
+- The app's pairing scanner, approval and undo screens, and its sync client
+  are app-side work, still to come. The server endpoints are ready.

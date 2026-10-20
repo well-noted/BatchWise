@@ -18,6 +18,8 @@ java {
 application {
     mainClass.set("io.github.wellnoted.batchwise.server.MainKt")
     applicationName = "batchwise-server"
+    // The pairing QR code is printed with Unicode blocks, so make the console output UTF-8 regardless of locale.
+    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
 }
 
 dependencies {
@@ -31,6 +33,7 @@ dependencies {
     implementation(libs.mcp.server)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.sqlite.jdbc)
+    implementation(libs.qrcodegen)
     runtimeOnly(libs.slf4j.simple)
 
     testImplementation(libs.ktor.server.test.host)

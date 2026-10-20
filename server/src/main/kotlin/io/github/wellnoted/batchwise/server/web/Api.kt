@@ -13,11 +13,15 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.server.DeviceView
+import io.github.wellnoted.batchwise.server.Devices
+import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.server.SyncPush
 import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.auth.QrText
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp
 import io.github.wellnoted.batchwise.server.FoodChoice
@@ -33,6 +37,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.install
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.plugins.origin
 import io.ktor.server.request.header
 import io.ktor.server.request.path
 import io.ktor.server.request.receiveChannel
@@ -88,6 +93,11 @@ data class UrlImportRequest(val url: String)
 @Serializable
 data class ConfirmMatchRequest(val name: String, val foodId: String)
 
+@Serializable
+data class PairRequest(val code: String, val deviceName: String = "phone")
+
+private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
+
 /** A proposal without its full payload, for lists in the app's approval screen. */
 @Serializable
 data class ProposalView(
@@ -122,9 +132,11 @@ private data class Health(val status: String, val recipes: Int, val people: Int)
 
 fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetcher: PageFetcher) {
     val auth = TokenAuth(service, config)
+    val devices = Devices(service.store)
 
     install(StatusPages) {
         exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
+        exception<TooManyAttemptsException> { call, e -> call.respondJson(HttpStatusCode.TooManyRequests, ErrorBody(e.message ?: "slow down")) }
         exception<ConflictException> { call, e -> call.respondJson(HttpStatusCode.Conflict, ErrorBody(e.message ?: "conflict")) }
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
         exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
@@ -135,7 +147,7 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
     intercept(ApplicationCallPipeline.Plugins) {
         val call = context
         val path = call.request.path()
-        if (path == "/api/health" || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
+        if (path in PUBLIC_PATHS || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
         val p = auth.authenticate(call.request.header(HttpHeaders.Authorization))
         if (p == null) {
             call.response.header(HttpHeaders.WWWAuthenticate, "Bearer realm=\"batchwise\"")
@@ -152,7 +164,34 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
             call.respondJson(HttpStatusCode.OK, Health("ok", s.library.recipes.size, s.data.household.people.size))
         }
 
+        // A new phone redeems the code from a pairing QR here. Public: the code is the credential.
+        post("/api/pair") {
+            val req = call.receiveJson(PairRequest.serializer())
+            call.respondJson(HttpStatusCode.OK, devices.redeem(req.code, req.deviceName, config.serverName))
+        }
+
         route("/api") {
+            // An already-paired phone shows this as a QR code to add another phone.
+            post("/pairing") {
+                requireAdmin(call.principal)
+                val minutes = call.request.queryParameters["minutes"]?.toLongOrNull() ?: 10
+                val url = config.publicUrl ?: call.request.origin.let { o ->
+                    val default = (o.scheme == "https" && o.serverPort == 443) || (o.scheme == "http" && o.serverPort == 80)
+                    "${o.scheme}://${o.serverHost}" + if (default) "" else ":${o.serverPort}"
+                }
+                val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes))
+                call.respondJson(HttpStatusCode.OK, offer.copy(qrSvg = QrText.svg(offer.uri)))
+            }
+            get("/devices") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, devices.list(), ListSerializer(DeviceView.serializer()))
+            }
+            delete("/devices/{id}") {
+                val removed = devices.revoke(call.principal, call.parameters["id"]!!)
+                if (!removed) throw NotFoundException("device")
+                call.respondJson(HttpStatusCode.OK, buildJsonObject { put("revoked", call.parameters["id"]) })
+            }
+
             get("/household") {
                 service.requireRead(call.principal, Domain.HOUSEHOLD)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.household)

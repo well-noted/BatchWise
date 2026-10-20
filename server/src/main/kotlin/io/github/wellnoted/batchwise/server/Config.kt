@@ -20,6 +20,10 @@ data class Config(
     val allowPrivateFetch: Boolean,
     /** The USDA database from tools/usda-builder. Optional: without it, only library foods can be matched. */
     val foodsDb: Path,
+    /** The address phones use to reach this server, e.g. `https://nas.tail1234.ts.net`. Goes into pairing QR codes. */
+    val publicUrl: String?,
+    /** Shown on the phone when pairing. */
+    val serverName: String,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -34,6 +38,8 @@ data class Config(
             allowPrivateFetch = env["BATCHWISE_ALLOW_PRIVATE_FETCH"].toBoolean(),
             foodsDb = env["BATCHWISE_FOODS_DB"]?.let { Paths.get(it) }
                 ?: Paths.get(env["BATCHWISE_DATA_DIR"] ?: "data").resolve("foods.sqlite"),
+            publicUrl = env["BATCHWISE_PUBLIC_URL"]?.takeIf { it.isNotBlank() }?.trimEnd('/'),
+            serverName = env["BATCHWISE_NAME"]?.takeIf { it.isNotBlank() } ?: "BatchWise",
         )
     }
 }
