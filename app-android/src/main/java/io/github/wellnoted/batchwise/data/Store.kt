@@ -87,11 +87,17 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         _changes.value++
     }
 
-    private fun <T> write(body: () -> T): T {
+    private fun <T> write(body: () -> T): T = writeThen(null, body)
+
+    private fun <T> writeThen(after: (() -> Unit)?, body: () -> T): T {
         val result = db.transactionWithResult { body() }
         changed()
+        after?.invoke()
         return result
     }
+
+    /** Called after each logged commit, e.g. to schedule a sync. */
+    @Volatile var onCommit: (() -> Unit)? = null
 
     // ---- Changes ----
 
@@ -103,7 +109,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
      */
     fun commit(summary: String, changes: List<Change>, undoOf: Long? = null): Long? {
         if (changes.isEmpty()) return null
-        return write {
+        return writeThen(onCommit) {
             val before = narrowSnapshot(changes)
             var s = before
             val inverses = mutableListOf<List<Change>>()
@@ -236,6 +242,53 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun loggedChanges(localId: Long): List<Change> =
         q.changeEntry(localId).executeAsOneOrNull()?.let { AppJson.decodeFromString(CHANGES, it.changes_json) }.orEmpty()
+
+    // ---- Sync ----
+
+    /**
+     * Applies changes that came from the server (another device, an agent, an
+     * approved proposal or a server-side undo). Same path as [commit], but not
+     * logged: they aren't this device's edits, so they're neither undone nor pushed.
+     */
+    fun applyRemote(changes: List<Change>): Set<String> {
+        if (changes.isEmpty()) return emptySet()
+        return write {
+            val before = narrowSnapshot(changes)
+            var s = before
+            val keys = linkedSetOf<String>()
+            for (c in changes) {
+                keys += c.keys(s)
+                s = c.apply(s)
+            }
+            persist(before, s)
+            keys
+        }
+    }
+
+    /** One logged batch waiting to be pushed. */
+    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>)
+
+    fun outbox(limit: Long): List<OutboxBatch> =
+        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json)) }
+
+    fun outboxSize(): Long = q.unpushedCount().executeAsOne()
+
+    /** Marks batches as pushed. [serverSeq] is null for a batch the server skipped in a conflict. */
+    fun markPushed(results: List<Pair<Long, Long?>>) = write { results.forEach { (localId, seq) -> q.markPushed(seq, localId) } }
+
+    /** The record keys of this device's batch that became server event [seq], or null if it isn't ours. */
+    fun keysForServerSeq(seq: Long): Set<String>? =
+        q.keysForServerSeq(seq).executeAsList().takeIf { it.isNotEmpty() }?.flatMap { AppJson.decodeFromString(KEYS, it) }?.toSet()
+
+    /** True when there's nothing here yet, so a first sync can simply take the server's state. */
+    fun isEmpty(): Boolean = recipeCount() == 0L && q.changeLogCount().executeAsOne() == 0L && household() == null
+
+    /** Replaces all household data with a server snapshot (first sync on an empty device). */
+    fun replaceWith(snapshot: Snapshot) = write {
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeMatches()
+        synchronized(recipeCache) { recipeCache.clear() }
+        persist(Snapshot(), snapshot)
+    }
 
     // ---- Recipes ----
 

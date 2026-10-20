@@ -32,12 +32,14 @@ import kotlin.math.roundToInt
 private val WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
 @Composable
-fun MoreScreen(onHousehold: () -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit) {
+fun MoreScreen(onHousehold: () -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit) {
     val info by rememberQuery {
-        Triple(store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped })
+        Triple(store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped }) to
+            (store.meta(io.github.wellnoted.batchwise.data.SyncClient.META_URL).takeIf { syncConfigured() })
     }
     ScreenScaffold("More") { pad ->
-        val (h, recipes, review) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val (counts, server) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val (h, recipes, review) = counts
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
                 ListItem(
@@ -58,6 +60,20 @@ fun MoreScreen(onHousehold: () -> Unit, onImport: () -> Unit, onReview: () -> Un
                     modifier = Modifier.clickable(onClick = onReview),
                 )
                 HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Server sync") },
+                    supportingContent = { Text(server?.let { "Connected to $it" } ?: "Off. Connect to share with other phones and AI agents") },
+                    modifier = Modifier.clickable(onClick = onSync),
+                )
+                HorizontalDivider()
+                if (server != null) {
+                    ListItem(
+                        headlineContent = { Text("Agent proposals") },
+                        supportingContent = { Text("Approve or reject changes agents suggested") },
+                        modifier = Modifier.clickable(onClick = onProposals),
+                    )
+                    HorizontalDivider()
+                }
                 ListItem(
                     headlineContent = { Text("History and undo") },
                     supportingContent = { Text("Every change made on this phone") },

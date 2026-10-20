@@ -53,6 +53,8 @@ private object Routes {
     const val REVIEW = "review"
     const val HOUSEHOLD = "household"
     const val HISTORY = "history"
+    const val SYNC = "sync"
+    const val PROPOSALS = "proposals"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -150,6 +152,8 @@ fun BatchWiseApp() {
                     onImport = { nav.navigate(Routes.IMPORT) },
                     onReview = { nav.navigate(Routes.REVIEW) },
                     onHistory = { nav.navigate(Routes.HISTORY) },
+                    onSync = { nav.navigate(Routes.SYNC) },
+                    onProposals = { nav.navigate(Routes.PROPOSALS) },
                 )
             }
             composable(Routes.IMPORT) {
@@ -162,6 +166,8 @@ fun BatchWiseApp() {
             composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.HOUSEHOLD) { HouseholdScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.SYNC) { SyncScreen(onBack = { nav.popBackStack() }, onProposals = { nav.navigate(Routes.PROPOSALS) }) }
+            composable(Routes.PROPOSALS) { ProposalsScreen(onBack = { nav.popBackStack() }) }
         }
     }
 }

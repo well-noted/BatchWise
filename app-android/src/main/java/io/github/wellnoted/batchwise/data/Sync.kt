@@ -1,0 +1,214 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Snapshot
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+// ---- Wire format of docs/SYNC.md ----
+// TODO(core): these mirror the server's DTOs in BatchWiseService.kt. Moving them to core would keep the two in step.
+
+@Serializable
+data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data: HouseholdData)
+
+@Serializable
+data class SyncEvent(val seq: Long, val id: String, val at: String, val actorName: String, val deviceId: String? = null, val summary: String, val changes: List<Change>)
+
+@Serializable
+data class SyncChanges(val events: List<SyncEvent>, val lastSeq: Long)
+
+@Serializable
+data class SyncBatch(val summary: String, val at: String, val changes: List<Change>)
+
+@Serializable
+data class SyncPush(val deviceId: String, val baseSeq: Long, val batches: List<SyncBatch>)
+
+@Serializable
+data class SyncConflict(val batch: Int, val summary: String, val keys: List<String>, val winner: String, val serverEvents: List<String> = emptyList())
+
+@Serializable
+data class SyncPushResult(val applied: List<Long>, val conflicts: List<SyncConflict>, val lastSeq: Long)
+
+@Serializable
+data class ProposalView(
+    val id: String, val actorName: String, val summary: String, val status: String,
+    val createdAt: String, val decidedAt: String? = null, val decidedBy: String? = null, val changes: List<String>,
+)
+
+/** How the client reaches the server. Swappable so tests can talk to an in-process server. */
+interface SyncTransport {
+    fun get(path: String): String
+    fun post(path: String, body: String): String
+}
+
+class SyncHttpException(val code: Int, message: String) : IOException(message)
+
+/** HTTP with a bearer token. No extra libraries: the payloads are plain JSON. */
+class HttpTransport(baseUrl: String, private val token: String) : SyncTransport {
+    private val base = baseUrl.trim().trimEnd('/').let { if (it.endsWith("/api")) it else "$it/api" }
+
+    override fun get(path: String) = request("GET", path, null)
+    override fun post(path: String, body: String) = request("POST", path, body)
+
+    private fun request(method: String, path: String, body: String?): String {
+        val c = URL(base + path).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = method
+            c.connectTimeout = 15_000
+            c.readTimeout = 120_000
+            c.setRequestProperty("Authorization", "Bearer $token")
+            c.setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+            if (code !in 200..299) throw SyncHttpException(code, "HTTP $code from $path: ${text.take(300)}")
+            return text
+        } finally {
+            c.disconnect()
+        }
+    }
+}
+
+@Serializable
+data class SyncReport(
+    val at: String,
+    val tookSnapshot: Boolean = false,
+    val pushedBatches: Int = 0,
+    val pulledEvents: Int = 0,
+    val skippedOwnEvents: Int = 0,
+    val lastSeq: Long = 0,
+    /** Human-readable conflict notes, e.g. a batch the server skipped because someone else changed the same thing later. */
+    val conflicts: List<String> = emptyList(),
+    val error: String? = null,
+)
+
+/**
+ * The device side of docs/SYNC.md: push the outbox (unpushed change_log
+ * batches), then pull events after lastSeq and apply them.
+ *
+ * The device's own events come back in the feed. They're skipped, since
+ * they're already applied here, unless an event pulled earlier in the same
+ * pass touched the same records. Then the own event is re-applied so the
+ * local result matches the server's order. That saves re-downloading big
+ * batches such as an import.
+ */
+class SyncClient(private val store: Store, private val transport: SyncTransport, private val deviceId: String) {
+
+    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport {
+        var lastSeq = store.meta(META_LAST_SEQ)?.toLongOrNull()
+        if (lastSeq == null && store.isEmpty()) {
+            val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
+            store.replaceWith(Snapshot(snap.library, snap.data))
+            store.setMeta(META_LAST_SEQ, snap.seq.toString())
+            return SyncReport(now(), tookSnapshot = true, lastSeq = snap.seq)
+        }
+        lastSeq = lastSeq ?: 0
+        val conflicts = mutableListOf<String>()
+        var pushed = 0
+        var pulled = 0
+        var skipped = 0
+        // Push then pull, repeated while edits keep arriving mid-sync.
+        repeat(MAX_ROUNDS) {
+            val outbox = store.outbox(PUSH_BATCHES)
+            if (outbox.isNotEmpty()) {
+                val groups = coalesce(outbox)
+                val result = decode(
+                    transport.post(
+                        "/sync/push",
+                        AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
+                    ),
+                    SyncPushResult.serializer(),
+                )
+                val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
+                val seqs = result.applied.iterator()
+                store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } })
+                result.conflicts.forEach { c ->
+                    conflicts += if (c.winner == "server") "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
+                    else "“${c.summary}” replaced an older change made elsewhere."
+                }
+                pushed += outbox.size
+            }
+            val touched = hashSetOf<String>()
+            while (true) {
+                val page = decode(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"), SyncChanges.serializer())
+                if (page.events.isEmpty()) break
+                for (e in page.events) {
+                    val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
+                    if (own != null && own.none(touched::contains)) {
+                        skipped++
+                    } else {
+                        touched += store.applyRemote(e.changes)
+                        pulled++
+                    }
+                    lastSeq = e.seq
+                    store.setMeta(META_LAST_SEQ, e.seq.toString())
+                }
+            }
+            if (store.outboxSize() == 0L) return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
+        }
+        return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
+    }
+
+    // ---- Proposals (agents' changes awaiting approval) ----
+
+    fun pendingProposals(): List<ProposalView> =
+        decode(transport.get("/proposals?status=pending"), ListSerializer(ProposalView.serializer()))
+
+    /** Approves or rejects. An approved proposal becomes a server event, which the next pull applies here. */
+    fun decide(id: String, approve: Boolean) {
+        transport.post("/proposals/${URLEncoder.encode(id, "UTF-8")}/${if (approve) "approve" else "reject"}", "{}")
+    }
+
+    /**
+     * Joins runs of batches with the same summary (an import or a matching
+     * pass logs hundreds) into fewer pushes, up to [MAX_CHANGES_PER_PUSH]
+     * changes each. The server writes its whole library per event, so this
+     * matters. Undo or "Plan dinner" edits keep their own batch.
+     */
+    private fun coalesce(batches: List<Store.OutboxBatch>): List<List<Store.OutboxBatch>> {
+        val out = mutableListOf<MutableList<Store.OutboxBatch>>()
+        for (b in batches) {
+            val last = out.lastOrNull()
+            if (last != null && last.first().summary == b.summary && last.sumOf { it.changes.size } + b.changes.size <= MAX_CHANGES_PER_PUSH) last += b
+            else out += mutableListOf(b)
+        }
+        return out
+    }
+
+    private fun <T> decode(text: String, s: KSerializer<T>): T = AppJson.decodeFromString(s, text)
+
+    companion object {
+        const val META_URL = "sync_url"
+        const val META_TOKEN = "sync_token"
+        const val META_DEVICE = "sync_device_id"
+        const val META_LAST_SEQ = "sync_last_seq"
+        const val META_REPORT = "sync_last_report"
+
+        /** Logged batches read per push request. An import batch holds 25 recipes; see [coalesce]. */
+        const val PUSH_BATCHES = 40L
+        const val MAX_CHANGES_PER_PUSH = 250
+        const val PULL_EVENTS = 20
+        private const val MAX_ROUNDS = 50
+
+        fun deviceId(store: Store): String = store.meta(META_DEVICE) ?: ("phone-" + UUID.randomUUID().toString().take(8)).also { store.setMeta(META_DEVICE, it) }
+
+        /** A client for the configured server, or null when sync isn't set up. */
+        fun configured(store: Store): SyncClient? {
+            val url = store.meta(META_URL)?.takeIf { it.isNotBlank() } ?: return null
+            val token = store.meta(META_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
+            return SyncClient(store, HttpTransport(url, token), deviceId(store))
+        }
+    }
+}

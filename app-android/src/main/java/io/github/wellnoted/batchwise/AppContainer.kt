@@ -8,6 +8,8 @@ import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.Matching
 import io.github.wellnoted.batchwise.data.Store
+import io.github.wellnoted.batchwise.data.SyncClient
+import io.github.wellnoted.batchwise.data.SyncWorker
 import io.github.wellnoted.batchwise.data.UsdaDatabase
 import io.github.wellnoted.batchwise.db.AppDatabase
 import java.io.File
@@ -25,6 +27,21 @@ class AppContainer(context: Context) {
     val matching = Matching(store, catalog)
 
     val imagesDir = File(app.filesDir, "images")
+
+    init {
+        // Every logged edit goes to the server shortly after, when sync is set up.
+        store.onCommit = { if (syncConfigured()) SyncWorker.soon(app) }
+    }
+
+    fun syncConfigured() = !store.meta(SyncClient.META_URL).isNullOrBlank() && !store.meta(SyncClient.META_TOKEN).isNullOrBlank()
+
+    /** Called once per process start. */
+    fun onStart() {
+        if (syncConfigured()) {
+            SyncWorker.schedulePeriodic(app)
+            SyncWorker.soon(app, 0)
+        }
+    }
 
     companion object {
         private const val FOODS_ASSET = "foods.sqlite"
@@ -52,6 +69,11 @@ class AppContainer(context: Context) {
 
 class BatchWiseApplication : Application() {
     val container by lazy { AppContainer(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        Thread { container.onStart() }.start()
+    }
 }
 
 val Context.container: AppContainer get() = (applicationContext as BatchWiseApplication).container

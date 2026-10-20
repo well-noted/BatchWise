@@ -88,4 +88,8 @@ dependencies {
     testImplementation(libs.sqldelight.sqlite.driver)
     testImplementation(libs.sqlite.jdbc)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Sync tests run the real server in-process and talk to it over HTTP.
+    testImplementation(project(":server"))
+    testImplementation(platform(libs.ktor.bom))
+    testImplementation(libs.ktor.server.cio)
 }

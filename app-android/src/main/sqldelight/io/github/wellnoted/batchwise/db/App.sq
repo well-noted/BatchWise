@@ -94,7 +94,9 @@ CREATE TABLE change_log (
     keys TEXT NOT NULL,
     pushed INTEGER NOT NULL DEFAULT 0,
     -- Set when this batch undid another one.
-    undo_of INTEGER
+    undo_of INTEGER,
+    -- The server's event number once pushed and applied there.
+    server_seq INTEGER
 );
 
 CREATE TABLE meta (
@@ -275,6 +277,36 @@ SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL;
 
 recentChanges:
 SELECT local_id, at, summary, pushed, undo_of FROM change_log ORDER BY local_id DESC LIMIT ?;
+
+unpushed:
+SELECT local_id, at, summary, changes_json FROM change_log WHERE pushed = 0 ORDER BY local_id LIMIT ?;
+
+unpushedCount:
+SELECT count(*) FROM change_log WHERE pushed = 0;
+
+markPushed:
+UPDATE change_log SET pushed = 1, server_seq = ? WHERE local_id = ?;
+
+keysForServerSeq:
+SELECT keys FROM change_log WHERE server_seq = ?;
+
+changeLogCount:
+SELECT count(*) FROM change_log;
+
+wipeRecipes:
+DELETE FROM recipe;
+
+wipeFoods:
+DELETE FROM food;
+
+wipePlan:
+DELETE FROM plan_entry;
+
+wipeInventory:
+DELETE FROM inventory_item;
+
+wipeMatches:
+DELETE FROM ingredient_match;
 
 -- meta
 
