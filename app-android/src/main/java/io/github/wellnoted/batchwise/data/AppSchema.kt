@@ -16,7 +16,7 @@ import io.github.wellnoted.batchwise.db.AppDatabase
  * Later changes: bump [VERSION] and add a step to [migrate].
  */
 object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
-    const val VERSION = 2L
+    const val VERSION = 3L
 
     override val version: Long = VERSION
 
@@ -24,6 +24,7 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
 
     override fun migrate(driver: SqlDriver, oldVersion: Long, newVersion: Long, vararg callbacks: AfterVersion): QueryResult.Value<Unit> {
         if (oldVersion < 2) repairToV2(driver)
+        if (oldVersion < 3) upgradeToV3(driver)
         callbacks.filter { it.afterVersion in oldVersion until newVersion }.forEach { it.block(driver) }
         return QueryResult.Unit
     }
@@ -45,6 +46,12 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
         statements.forEach { driver.execute(null, it, 0) }
         addColumnIfMissing(driver, "change_log", "undo_of", "INTEGER")
         addColumnIfMissing(driver, "change_log", "server_seq", "INTEGER")
+    }
+
+    /** Version 3: recipe.parent_id, filled from each recipe's json. */
+    fun upgradeToV3(driver: SqlDriver) {
+        addColumnIfMissing(driver, "recipe", "parent_id", "TEXT")
+        driver.execute(null, "UPDATE recipe SET parent_id = json_extract(json, '$.parentId') WHERE parent_id IS NULL", 0)
     }
 
     private fun addColumnIfMissing(driver: SqlDriver, table: String, column: String, type: String) {

@@ -354,6 +354,10 @@ class AgentSession(
             - For restaurant food, packaged food or a quick snack, estimate nutrition directly from the photo without building a recipe.
             - Never invent food ids or recipe ids; get them from the tools.
 
+            Recipes:
+            - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
+            - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
+
             Keep replies short and plain. After logging or saving, state what you did and the estimate (kcal and P/C/F).
         """.trimIndent()
     }

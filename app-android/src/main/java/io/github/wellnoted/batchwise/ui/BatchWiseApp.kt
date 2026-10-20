@@ -164,6 +164,11 @@ fun BatchWiseApp() {
                     onReview = { nav.navigate(Routes.REVIEW) },
                     onSwap = { nav.navigate(Routes.pick(it)) },
                     onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
+                    onVersion = { id ->
+                        // Another version of the dish replaces this screen, keeping the day and meal it was opened for.
+                        nav.popBackStack()
+                        nav.navigate(Routes.detail(id, args.date, args.occasionId, pick = args.pick))
+                    },
                 )
             }
             composable(Destination.Lists.route) { ShoppingScreen() }

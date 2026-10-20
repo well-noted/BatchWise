@@ -8,7 +8,6 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
-import io.github.wellnoted.batchwise.ui.MealKind
 import io.github.wellnoted.batchwise.ui.Measures
 import io.github.wellnoted.batchwise.ui.WeightUnits
 import kotlin.test.Test
@@ -35,12 +34,15 @@ class ViewsTest {
 
     @Test
     fun mealKindsAreGuessedFromTitles() {
-        assertEquals(MealKind.BREAKFAST, MealKind.of("Blueberry Overnight Oats"))
-        assertEquals(MealKind.SNACK, MealKind.of("Peanut Butter Energy Bites"))
-        assertNull(MealKind.of("Chicken Cacciatore"))
-        assertTrue(MealKind.fits(MealKind.DINNER, "Chicken Cacciatore"))
-        assertTrue(MealKind.fits(MealKind.LUNCH, "Chicken Cacciatore"))
-        assertFalse(MealKind.fits(MealKind.DINNER, "Protein Pancakes"))
+        assertEquals(MealCategory.BREAKFAST, MealCategory.guess("Blueberry Overnight Oats"))
+        assertEquals(MealCategory.SNACK, MealCategory.guess("Peanut Butter Energy Bites"))
+        assertEquals(MealCategory.MAIN, MealCategory.guess("Chicken Cacciatore"))
+        assertNull(MealCategory.tagged(emptySet()))
+        // A tag set by a person or an agent wins over the title guess.
+        assertEquals(MealCategory.SNACK, MealCategory.of(setOf("meal:snack"), "Protein Pancakes"))
+        assertEquals(MealCategory.MAIN, MealCategory.parse("Lunch/Dinner"))
+        assertFalse(MealCategory.MAIN.occasions.contains("breakfast"))
+        assertTrue("lunch" in MealCategory.MAIN.occasions && "dinner" in MealCategory.MAIN.occasions)
     }
 
     @Test

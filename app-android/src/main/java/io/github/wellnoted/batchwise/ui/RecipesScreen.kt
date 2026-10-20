@@ -37,6 +37,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import io.github.wellnoted.batchwise.data.MealCategory
+import io.github.wellnoted.batchwise.data.RecipeGroups
 import io.github.wellnoted.batchwise.data.RecipeSummary
 import java.io.File
 
@@ -45,14 +47,17 @@ data class PickTarget(val date: String, val occasionId: String, val replacing: S
 
 @Composable
 fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> Unit, onBack: (() -> Unit)? = null) {
-    val all by rememberQuery { store.summaries() }
+    val all by rememberQuery { store.summaries().let { it to RecipeGroups.of(it) } }
     var query by rememberSaveable { mutableStateOf("") }
     var mealPrepOnly by rememberSaveable { mutableStateOf(false) }
     var needsMatching by rememberSaveable { mutableStateOf(false) }
     var showVariants by rememberSaveable { mutableStateOf(false) }
+    // Picking for a slot starts on that meal's category; "All" still lets you pick, say, a snack for lunch.
+    var category by rememberSaveable { mutableStateOf(pick?.let { p -> MealCategory.entries.firstOrNull { p.occasionId in it.occasions } }) }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val list = all
+    val list = all?.first
+    val groups = all?.second.orEmpty()
     val title = if (pick != null) "Pick for ${Dates.day(Dates.parse(pick.date))}" else "Recipes"
     ScreenScaffold(title, onBack) { pad ->
         if (list == null) return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -64,16 +69,20 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
             ) { Button(onClick = onImport) { Text("Import export folder") } }
         }
         val tags = remember(list) {
-            list.flatMap { it.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter { it != "meal-prep" }.take(12)
+            list.flatMap { it.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+                .filter { it != "meal-prep" && !it.startsWith("meal:") && !it.startsWith(RecipeGroups.VARIANT_TAG) }.take(12)
         }
         val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val shown = remember(list, words, mealPrepOnly, needsMatching, showVariants, tag) {
-            list.filter { r ->
-                (showVariants || r.variantOf == null) &&
-                    (!mealPrepOnly || "meal-prep" in r.tags) &&
-                    (!needsMatching || r.unmatchedCount > 0) &&
-                    (tag == null || tag in r.tags) &&
-                    words.all { it in r.searchText }
+        val versions = remember(groups) { groups.associate { it.canonical.id to it.size } }
+        val shown = remember(groups, words, mealPrepOnly, needsMatching, showVariants, tag, category) {
+            fun matches(r: RecipeSummary) = (!mealPrepOnly || "meal-prep" in r.tags) &&
+                (!needsMatching || r.unmatchedCount > 0) &&
+                (tag == null || tag in r.tags) &&
+                words.all { it in r.searchText }
+            groups.filter { g -> category == null || g.category == category }.flatMap { g ->
+                // One row per dish: the original if it matches, else the first version that does (a search for "coconut yogurt" finds the dairy-free one).
+                if (showVariants) g.members.filter(::matches)
+                else listOfNotNull(g.members.firstOrNull(::matches))
             }
         }
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -87,19 +96,21 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
             ) {
+                item { FilterChip(category == null, { category = null }, label = { Text("All") }) }
+                items(MealCategory.entries) { k -> FilterChip(category == k, { category = if (category == k) null else k }, label = { Text(k.label, maxLines = 1, softWrap = false) }) }
                 item { FilterChip(mealPrepOnly, { mealPrepOnly = !mealPrepOnly }, label = { Text("Meal prep") }) }
                 item { FilterChip(needsMatching, { needsMatching = !needsMatching }, label = { Text("Needs matching") }) }
-                item { FilterChip(showVariants, { showVariants = !showVariants }, label = { Text("Show size variants") }) }
+                item { FilterChip(showVariants, { showVariants = !showVariants }, label = { Text("Every version") }) }
                 items(tags) { t -> FilterChip(tag == t, { tag = if (tag == t) null else t }, label = { Text(t) }) }
             }
             Text(
-                "${shown.size} recipes" + if (!showVariants) " · ${list.count { it.variantOf != null }} size variants hidden" else "",
+                "${shown.size} ${if (showVariants) "recipes" else "dishes"}" + if (!showVariants) " · ${list.size - groups.size} other versions grouped under their dish" else "",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
             LazyColumn(Modifier.fillMaxSize()) {
                 items(shown, key = { it.id }) { r ->
-                    RecipeRow(r) { onOpen(r.id) }
+                    RecipeRow(r, versions[r.id] ?: 0, showVariants && r.id !in versions) { onOpen(r.id) }
                     HorizontalDivider()
                 }
             }
@@ -108,7 +119,7 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
 }
 
 @Composable
-private fun RecipeRow(r: RecipeSummary, onClick: () -> Unit) {
+private fun RecipeRow(r: RecipeSummary, versions: Int, otherVersion: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -122,7 +133,8 @@ private fun RecipeRow(r: RecipeSummary, onClick: () -> Unit) {
                 if (r.unmatchedCount > 0) {
                     Chip("needs matching", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                 }
-                if (r.variantOf != null) Chip("size variant")
+                if (versions > 1 && !otherVersion) Chip("$versions versions")
+                if (otherVersion) Chip("other version")
             }
         }
     }

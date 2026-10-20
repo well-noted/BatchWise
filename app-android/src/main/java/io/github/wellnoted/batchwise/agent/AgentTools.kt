@@ -20,6 +20,8 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.AppJson
 import io.github.wellnoted.batchwise.data.RangeList
+import io.github.wellnoted.batchwise.data.MealCategory
+import io.github.wellnoted.batchwise.data.RecipeGroups
 import io.github.wellnoted.batchwise.data.Stores
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -56,8 +58,15 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec(
             "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
         ) {},
-        spec("search_recipes", "Find recipes by words in the title or ingredients. Use it before saving a new recipe, to reuse an existing one when it clearly matches.") {
+        spec("search_recipes", "Find dishes by words in the title or ingredients, one result per dish with its other versions listed. Use it before saving a new recipe, to reuse an existing one when it clearly matches.") {
             str("query", "Words to look for, e.g. 'lentil soup' or 'chicken rice'", required = true); int("limit", "Max results (default 10)")
+            str("category", "Only this category: breakfast, main (lunch/dinner) or snack")
+        },
+        spec("list_uncategorized", "Dishes whose category (breakfast, main or snack) has only been guessed from the title, with the guess. Work through them with categorize_recipes.") {
+            int("limit", "Max dishes (default 50)"); int("offset", "Skip this many (default 0)")
+        },
+        spec("categorize_recipes", "File dishes under breakfast, main (lunch/dinner) or snack. Applies to every version of each dish. It only decides where a dish shows when browsing: any recipe can still be planned for any meal and is portioned for that meal.") {
+            strArray("recipe_ids", "Recipe ids", required = true); str("category", "breakfast, main or snack; 'none' goes back to the title guess", required = true)
         },
         spec("get_recipe", "A recipe's ingredients and steps. With people, also each person's portion scaled to their target for that date and occasion, with its nutrition.") {
             str("id", "Recipe id", required = true); strArray("people", "Person ids"); str("date", "yyyy-MM-dd (default today)"); str("occasion", "Occasion id (default dinner)")
@@ -67,12 +76,15 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         },
         spec(
             "save_recipe",
-            "Create or replace a recipe. Ingredient quantities are for the recipe's full servings. Units: G, KG, ML, L, TSP, TBSP, CUP, OZ, LB, FL_OZ, ITEM, CLOVE, SLICE, CAN, PINCH. Roles: PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED. Give each ingredient a foodId from search_foods so it can be portioned.",
+            "Create or replace a recipe. To make a variation of an existing dish (dairy-free, higher protein, a different sauce), get_recipe it, change what differs, and save it with a new id plus variant_of (the original's id) and variant_label (a few words, e.g. 'Dairy-free'); it then shows as a version of that dish. Ingredient quantities are for the recipe's full servings. Units: G, KG, ML, L, TSP, TBSP, CUP, OZ, LB, FL_OZ, ITEM, CLOVE, SLICE, CAN, PINCH. Roles: PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED. Give each ingredient a foodId from search_foods so it can be portioned.",
         ) {
             obj(
                 "recipe", "BatchWise recipe: {id, title, servings, intro?, tags?, prepMinutes?, ingredients:[{name, foodId?, quantity?, unit?, prep?, role}], steps:[{text}]}",
                 required = true,
             )
+            str("variant_of", "Id of the recipe this is a variation of")
+            str("variant_label", "Short name for the variation, e.g. 'Dairy-free'")
+            str("category", "breakfast, main (lunch/dinner) or snack")
         },
         spec(
             "set_meal",
@@ -111,6 +123,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         when (name) {
             "get_household" -> household()
             "search_recipes" -> searchRecipes(input)
+            "list_uncategorized" -> listUncategorized(input)
+            "categorize_recipes" -> categorize(input)
             "get_recipe" -> getRecipe(input)
             "search_foods" -> searchFoods(input)
             "save_recipe" -> saveRecipe(input)
@@ -155,11 +169,49 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     private fun searchRecipes(a: JsonObject): ToolOutcome {
         val words = a.str("query").lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val limit = (a.int("limit") ?: 10).coerceIn(1, 30)
-        val hits = store.summaries().filter { r -> words.all { it in r.searchText } }
-            .sortedByDescending { r -> words.count { it in r.title.lowercase() } }.take(limit)
+        val only = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputError("category is breakfast, main or snack") }
+        val groups = RecipeGroups.of(store.summaries())
+        val hits = groups.mapNotNull { g ->
+            if (only != null && g.category != only) return@mapNotNull null
+            g.members.firstOrNull { r -> words.all { it in r.searchText } }?.let { g to it }
+        }.sortedByDescending { (_, r) -> words.count { it in r.title.lowercase() } }.take(limit)
         return ToolOutcome(buildJsonArray {
-            hits.forEach { r -> add(buildJsonObject { put("id", r.id); put("title", r.title); r.prepMinutes?.let { put("prepMinutes", it) }; put("unmatchedIngredients", r.unmatchedCount) }) }
+            hits.forEach { (g, r) ->
+                add(buildJsonObject {
+                    put("id", r.id); put("title", r.title); r.prepMinutes?.let { put("prepMinutes", it) }; put("unmatchedIngredients", r.unmatchedCount)
+                    put("category", g.category.name.lowercase())
+                    if (g.size > 1) {
+                        val labels = RecipeGroups.labels(g, store::recipe)
+                        put("versions", buildJsonArray { g.members.forEach { v -> add(buildJsonObject { put("id", v.id); put("label", labels[v.id] ?: v.title) }) } })
+                    }
+                })
+            }
         }, "Searched recipes for “${a.str("query")}” (${hits.size})")
+    }
+
+    private fun listUncategorized(a: JsonObject): ToolOutcome {
+        val limit = (a.int("limit") ?: 50).coerceIn(1, 200)
+        val offset = (a.int("offset") ?: 0).coerceAtLeast(0)
+        val open = RecipeGroups.of(store.summaries()).filter { it.categorySet == null }.map { it.canonical }
+        val page = open.drop(offset).take(limit)
+        return ToolOutcome(buildJsonObject {
+            put("total", open.size)
+            put("dishes", buildJsonArray {
+                page.forEach { r -> add(buildJsonObject { put("id", r.id); put("title", r.title); put("guess", MealCategory.guess(r.title).name.lowercase()) }) }
+            })
+        }, "Listed ${page.size} of ${open.size} uncategorized dishes")
+    }
+
+    private fun categorize(a: JsonObject): ToolOutcome {
+        val ids = a.strings("recipe_ids").ifEmpty { throw ToolInputError("recipe_ids is required") }
+        ids.forEach { if (store.recipe(it) == null) throw ToolInputError("no recipe $it") }
+        val raw = a.str("category")
+        val category = if (raw.equals("none", true)) null else MealCategory.parse(raw) ?: throw ToolInputError("category is breakfast, main, snack or none")
+        val changes = MealCategory.set(store, ids, category)
+        return ToolOutcome(
+            buildJsonObject { put("categorized", ids.size); put("category", category?.name?.lowercase() ?: "none") },
+            "Filed ${ids.size} dish${if (ids.size == 1) "" else "es"} under ${category?.label ?: "the title guess"}", changes.lastOrNull(),
+        )
     }
 
     private fun getRecipe(a: JsonObject): ToolOutcome {
@@ -201,13 +253,29 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
 
     private fun saveRecipe(a: JsonObject): ToolOutcome {
         val o = a["recipe"] as? JsonObject ?: throw ToolInputError("recipe object is required")
-        val recipe = runCatching { AppJson.decodeFromJsonElement(Recipe.serializer(), o) }
+        val parsed = runCatching { AppJson.decodeFromJsonElement(Recipe.serializer(), o) }
             .getOrElse { throw ToolInputError("recipe isn't valid BatchWise JSON: ${it.message?.take(300)}") }
+        val parent = a.strOrNull("variant_of")?.let { store.recipe(it) ?: throw ToolInputError("no recipe $it to make a variation of") }
+        if (parent != null && parent.id == parsed.id) throw ToolInputError("a variation needs its own id, not the original's")
+        val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputError("category is breakfast, main or snack") }
+            ?: parent?.let { MealCategory.tagged(it.tags) }
+        val label = a.strOrNull("variant_label")
+        val recipe = parsed.copy(
+            parentId = parent?.id ?: parsed.parentId,
+            tags = parsed.tags.filterNot { t -> (label != null && t.startsWith(RecipeGroups.VARIANT_TAG)) || (category != null && MealCategory.entries.any { it.tag == t }) }.toSet() +
+                listOfNotNull(label?.let { RecipeGroups.VARIANT_TAG + it }, category?.tag),
+        )
         val unknown = recipe.ingredients.mapNotNull { it.foodId }.filter { catalog.food(it) == null }
         if (unknown.isNotEmpty()) throw ToolInputError("unknown foodId(s): ${unknown.joinToString()}; use search_foods")
-        val id = store.commit("Assistant saved recipe ${recipe.title}", listOf(Change.UpsertRecipe(recipe)))
+        val id = store.commit(
+            if (parent != null) "Assistant saved ${label ?: "a variation"} of ${parent.title}" else "Assistant saved recipe ${recipe.title}",
+            listOf(Change.UpsertRecipe(recipe)),
+        )
         val portionable = matching.isPortionable(recipe)
-        return ToolOutcome(buildJsonObject { put("saved", recipe.id); put("portionable", portionable) }, "Saved recipe ${recipe.title}", id)
+        return ToolOutcome(
+            buildJsonObject { put("saved", recipe.id); put("portionable", portionable); parent?.let { put("variant_of", it.id) } },
+            if (parent != null) "Saved ${label ?: recipe.title} as a version of ${parent.title}" else "Saved recipe ${recipe.title}", id,
+        )
     }
 
     private fun setMeal(a: JsonObject): ToolOutcome {

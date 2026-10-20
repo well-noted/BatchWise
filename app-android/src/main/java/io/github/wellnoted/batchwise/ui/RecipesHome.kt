@@ -25,9 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,50 +42,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.data.MealCategory
+import io.github.wellnoted.batchwise.data.RecipeGroups
 import io.github.wellnoted.batchwise.data.RecipeSummary
 import java.io.File
 
-/** The four occasion tabs. Lunch and dinner draw from the same pool of mains. */
-enum class MealKind(val label: String, val occasionId: String) {
-    BREAKFAST("Breakfast", "breakfast"), LUNCH("Lunch", "lunch"), DINNER("Dinner", "dinner"), SNACK("Snack", "snack1");
-
-    companion object {
-        private val BREAKFAST_WORDS = Regex(
-            """\b(oat|oats|oatmeal|porridge|pancakes?|waffles?|granola|muesli|smoothie|parfait|toast|omelet+e?|frittata|scramble|breakfast|overnight|chia|bagel|crepes?|shakshuka|hash|egg muffins?)\b""",
-            RegexOption.IGNORE_CASE,
-        )
-        private val SNACK_WORDS = Regex(
-            """\b(bites?|balls?|bars?|energy|dip|hummus|cookies?|brownies?|snacks?|popcorn|trail mix|crackers|muffins?|fat bombs?|chips|jerky)\b""",
-            RegexOption.IGNORE_CASE,
-        )
-
-        /**
-         * The other app's export has no meal type, so this guesses from the
-         * title. Recipes you've planned at an occasion also show under it.
-         */
-        fun of(title: String): MealKind? = when {
-            SNACK_WORDS.containsMatchIn(title) -> SNACK
-            BREAKFAST_WORDS.containsMatchIn(title) -> BREAKFAST
-            else -> null // a main: lunch or dinner
-        }
-
-        fun fits(kind: MealKind, title: String): Boolean {
-            val k = of(title)
-            return if (kind == LUNCH || kind == DINNER) k == null else k == kind
-        }
-    }
-}
-
-private class HomeModel(val summaries: List<RecipeSummary>, val favorites: Set<String>, val plannedAt: Map<String, Map<String, Int>>)
+/** [groups] is one entry per dish; [versions] counts each dish's versions by canonical id. */
+private class HomeModel(val summaries: List<RecipeSummary>, val categories: Map<String, MealCategory>, val versions: Map<String, Int>, val favorites: Set<String>, val plannedAt: Map<String, Map<String, Int>>)
 
 @Composable
 fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, onSearch: () -> Unit, onImport: () -> Unit) {
-    var kind by rememberSaveable { mutableStateOf(MealKind.LUNCH) }
+    var kind by rememberSaveable { mutableStateOf(MealCategory.MAIN) }
     val model by rememberQuery {
         val plannedAt = store.planEntries("0000-01-01", "9999-12-31")
             .mapNotNull { e -> (e.source as? MealSource.FromRecipe)?.recipeId?.let { it to e.occasionId } }
             .groupBy({ it.second }, { it.first }).mapValues { (_, ids) -> ids.groupingBy { it }.eachCount() }
-        HomeModel(store.summaries().filter { it.variantOf == null }, store.favorites(), plannedAt)
+        // Each dish once: other versions are on its recipe screen.
+        val groups = RecipeGroups.of(store.summaries())
+        val canonicalOf = groups.flatMap { g -> g.members.map { it.id to g.canonical.id } }.toMap()
+        HomeModel(
+            groups.map { it.canonical }, groups.associate { it.canonical.id to it.category }, groups.associate { it.canonical.id to it.size },
+            store.favorites().mapNotNull(canonicalOf::get).toSet(),
+            plannedAt.mapValues { (_, counts) -> counts.entries.groupBy({ canonicalOf[it.key] ?: it.key }, { it.value }).mapValues { it.value.sum() } },
+        )
     }
     ScreenScaffold("Recipes", actions = { IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search recipes", tint = MaterialTheme.colorScheme.primary) } }) { pad ->
         val m = model ?: return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -96,9 +73,10 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
                 Button(onClick = onImport) { Text("Import export folder") }
             }
         }
-        val pool = remember(m, kind) { m.summaries.filter { MealKind.fits(kind, it.title) } }
+        val pool = remember(m, kind) { m.summaries.filter { m.categories[it.id] == kind } }
         val byId = remember(m) { m.summaries.associateBy { it.id } }
-        val planned = m.plannedAt[kind.occasionId].orEmpty().entries.sortedByDescending { it.value }.mapNotNull { byId[it.key] }
+        val planned = kind.occasions.flatMap { m.plannedAt[it].orEmpty().entries }.groupBy({ it.key }, { it.value })
+            .mapValues { it.value.sum() }.entries.sortedByDescending { it.value }.mapNotNull { byId[it.key] }
         val sections = listOf(
             "Planned for ${kind.label.lowercase()} before" to planned,
             "Favorite" to pool.filter { it.id in m.favorites } + m.summaries.filter { it.id in m.favorites && it !in pool },
@@ -109,12 +87,9 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
 
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    MealKind.entries.forEachIndexed { i, k ->
-                        SegmentedButton(kind == k, { kind = k }, SegmentedButtonDefaults.itemShape(i, MealKind.entries.size), icon = {}) {
-                            Text(k.label, maxLines = 1)
-                        }
-                    }
+                // Chips size to their labels, so "Breakfast" and "Lunch/Dinner" are never cut off.
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MealCategory.entries.forEach { k -> FilterChip(kind == k, { kind = k }, label = { Text(k.label, maxLines = 1, softWrap = false) }) }
                 }
             }
             sections.forEach { (title, list) ->
@@ -125,14 +100,14 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
                     }
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(list.take(20), key = { "$title/${it.id}" }) { r ->
-                            RecipeCard(r, onOpen = { onOpen(r.id) }, onAdd = { onQuickAdd(r.id, kind.occasionId) })
+                            RecipeCard(r, m.versions[r.id] ?: 1, onOpen = { onOpen(r.id) }, onAdd = { onQuickAdd(r.id, kind.occasionId) })
                         }
                     }
                 }
             }
             item {
                 Text(
-                    "${pool.size} ${kind.label.lowercase()} recipes. The export has no meal types, so breakfasts and snacks are guessed from titles.",
+                    "${pool.size} ${kind.label.lowercase()} dishes. Untagged recipes are sorted by their titles; set a recipe's category on its page, or ask the assistant. Any recipe can be planned for any meal.",
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -144,7 +119,7 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
 private fun <T> List<T>.shuffledStable(seed: Int) = shuffled(java.util.Random(seed.toLong() * 7919))
 
 @Composable
-private fun RecipeCard(r: RecipeSummary, onOpen: () -> Unit, onAdd: () -> Unit) {
+private fun RecipeCard(r: RecipeSummary, versions: Int, onOpen: () -> Unit, onAdd: () -> Unit) {
     Card(Modifier.width(260.dp).clickable(onClick = onOpen)) {
         Box {
             Surface(Modifier.fillMaxWidth().height(150.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -160,6 +135,7 @@ private fun RecipeCard(r: RecipeSummary, onOpen: () -> Unit, onAdd: () -> Unit) 
             Text(r.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(40.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 r.prepMinutes?.let { Text("$it min", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (versions > 1) Chip("$versions versions")
                 if (r.unmatchedCount > 0) Chip("needs matching", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
             }
         }

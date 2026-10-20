@@ -80,6 +80,8 @@ import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.CookedSplit
+import io.github.wellnoted.batchwise.data.MealCategory
+import io.github.wellnoted.batchwise.data.RecipeGroups
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.Planning
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +127,11 @@ private class DetailModel(
     val conflicts: List<String>,
     /** Each member's kcal target for this occasion, to split a cooked batch when the recipe has no nutrition. */
     val targets: Map<String, Double>,
+    /** Every version of this dish (recipe id → label), when there's more than one. */
+    val versions: Map<String, String>,
+    val category: MealCategory,
+    /** False when the category is only guessed from the title. */
+    val categorySet: Boolean,
 ) {
     val portionable get() = resolved.perServing.kcal > 0
     val unmatched get() = resolved.warnings.count { it.issue == ResolveIssue.UNMATCHED_FOOD }
@@ -162,6 +169,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         portions?.portions.orEmpty().map { PersonWeek(it.attendee.personId, emptyList(), 1, it) }
     }
     val foods = resolved.lines.mapNotNull { it.food }
+    val group = RecipeGroups.groupOf(recipe.id, store.summaries())
     return DetailModel(
         recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
@@ -175,6 +183,9 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
             }
         },
         household.members().associate { p -> p.id to (calc.targetFor(p.id, date, occasionId)?.kcal ?: 1.0) },
+        group?.takeIf { it.size > 1 }?.let { g -> RecipeGroups.labels(g, store::recipe) }.orEmpty(),
+        group?.category ?: MealCategory.of(recipe.tags, recipe.title),
+        (group?.categorySet ?: MealCategory.tagged(recipe.tags)) != null,
     )
 }
 
@@ -186,6 +197,7 @@ fun RecipeDetailScreen(
     onReview: () -> Unit,
     onSwap: (PickTarget) -> Unit,
     onPlanned: () -> Unit,
+    onVersion: (String) -> Unit = {},
 ) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
@@ -250,7 +262,7 @@ fun RecipeDetailScreen(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     m.recipe.prepMinutes?.let { Chip("$it min") }
                     if (m.recipe.storage.freezable) Chip("freezable")
-                    m.recipe.tags.forEach { Chip(it) }
+                    m.recipe.tags.filterNot { it.startsWith("meal:") || it.startsWith(RecipeGroups.VARIANT_TAG) }.forEach { Chip(it) }
                     m.allergens.sortedBy { it.ordinal }.forEach {
                         Chip(
                             it.name.lowercase().replace('_', ' ') + if (m.allergensUnconfirmed) " (unconfirmed)" else "",
@@ -258,6 +270,29 @@ fun RecipeDetailScreen(
                         )
                     }
                 }
+                if (m.versions.isNotEmpty()) {
+                    Text("Versions", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        m.versions.forEach { (id, label) ->
+                            FilterChip(id == m.recipe.id, { if (id != m.recipe.id) onVersion(id) }, label = { Text(label) })
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("For", style = MaterialTheme.typography.titleSmall)
+                    MealCategory.entries.forEach { k ->
+                        FilterChip(m.category == k, {
+                            scope.launch {
+                                val ids = withContext(Dispatchers.IO) { MealCategory.set(c.store, listOf(m.recipe.id), k) }
+                                UndoBus.offer("Filed under ${k.label}", ids.lastOrNull())
+                            }
+                        }, label = { Text(k.label, maxLines = 1, softWrap = false) })
+                    }
+                }
+                Text(
+                    (if (m.categorySet) "" else "Guessed from the title. ") + "Only where it shows when browsing: plan it for any meal and it's portioned for that meal.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (m.conflicts.isNotEmpty()) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

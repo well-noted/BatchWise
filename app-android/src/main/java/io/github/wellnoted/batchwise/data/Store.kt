@@ -36,6 +36,8 @@ data class RecipeSummary(
     val imagePath: String?,
     val prepMinutes: Int?,
     val variantOf: String?,
+    /** Set when this recipe is a fork or variation of another ([io.github.wellnoted.batchwise.core.recipe.Recipe.parentId]). */
+    val parentId: String? = null,
 )
 
 @Serializable
@@ -317,6 +319,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 prep_minutes = recipe.prepMinutes?.toLong(),
                 variant_of = existing?.variant_of,
                 json = AppJson.encodeToString(Recipe.serializer(), recipe),
+                parent_id = recipe.parentId,
             ),
         )
         synchronized(recipeCache) { recipeCache[recipe.id] = recipe }
@@ -345,7 +348,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             id = it.id, title = it.title, searchText = it.search_text,
             tags = it.tags.split('|').filter(String::isNotEmpty).toSet(),
             unmatchedCount = it.unmatched_count.toInt(), imagePath = it.image_path,
-            prepMinutes = it.prep_minutes?.toInt(), variantOf = it.variant_of,
+            prepMinutes = it.prep_minutes?.toInt(), variantOf = it.variant_of, parentId = it.parent_id,
         )
     }
 

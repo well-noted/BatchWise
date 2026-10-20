@@ -15,7 +15,9 @@ CREATE TABLE recipe (
     prep_minutes INTEGER,
     -- Set on a size variant: the id of the canonical recipe it repeats.
     variant_of TEXT,
-    json TEXT NOT NULL
+    json TEXT NOT NULL,
+    -- Recipe.parentId, so lists can group forks and variations without decoding json. Last, to match upgraded databases.
+    parent_id TEXT
 );
 
 CREATE INDEX recipe_title ON recipe(title);
@@ -127,7 +129,7 @@ CREATE TABLE meta (
 -- recipe
 
 upsertRecipe:
-INSERT OR REPLACE INTO recipe(id, title, search_text, tags, source_kind, external_id, unmatched_count, image_path, prep_minutes, variant_of, json)
+INSERT OR REPLACE INTO recipe(id, title, search_text, tags, source_kind, external_id, unmatched_count, image_path, prep_minutes, variant_of, json, parent_id)
 VALUES ?;
 
 recipeJson:
@@ -143,7 +145,7 @@ recipeIds:
 SELECT id FROM recipe;
 
 recipeSummaries:
-SELECT id, title, search_text, tags, unmatched_count, image_path, prep_minutes, variant_of FROM recipe ORDER BY title COLLATE NOCASE, id;
+SELECT id, title, search_text, tags, unmatched_count, image_path, prep_minutes, variant_of, parent_id FROM recipe ORDER BY title COLLATE NOCASE, id;
 
 recipeCount:
 SELECT count(*) FROM recipe;
