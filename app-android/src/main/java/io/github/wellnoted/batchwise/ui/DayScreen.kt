@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Restaurant
@@ -66,7 +67,7 @@ import kotlin.math.roundToInt
  * planned meal with Eaten and Swap.
  */
 @Composable
-fun DayScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
+fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     var dateText by rememberSaveable { mutableStateOf(Dates.today().toString()) }
@@ -76,6 +77,7 @@ fun DayScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
 
     ScreenScaffold(
         dayTitle(date),
+        actions = { IconButton(onClick = onAssistant) { Icon(Icons.Outlined.AutoAwesome, "Ask the assistant", tint = MaterialTheme.colorScheme.primary) } },
         floating = {
             val v = view
             if (v != null) FloatingActionButton(onClick = {

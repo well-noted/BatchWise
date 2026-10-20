@@ -78,6 +78,8 @@ dependencies {
     // Pairing: draw the QR another phone scans, and scan one (Google's code scanner needs no camera permission).
     implementation(libs.qrcodegen)
     implementation(libs.play.services.code.scanner)
+    // In-app assistant: Claude through the official SDK; OpenAI, Gemini and Ollama over their HTTP APIs.
+    implementation(libs.anthropic.java)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

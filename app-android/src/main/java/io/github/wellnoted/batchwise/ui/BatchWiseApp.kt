@@ -59,6 +59,8 @@ private object Routes {
     const val PROPOSALS = "proposals"
     const val PRODUCTS = "products"
     const val FIX_MATCH = "fix-match"
+    const val ASSISTANT = "assistant"
+    const val ASSISTANT_SETTINGS = "assistant-settings"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -121,6 +123,7 @@ fun BatchWiseApp() {
             }
             composable(Destination.Day.route) {
                 DayScreen(
+                    onAssistant = { nav.navigate(Routes.ASSISTANT) },
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
                 )
@@ -173,6 +176,7 @@ fun BatchWiseApp() {
                     onSync = { nav.navigate(Routes.SYNC) },
                     onProposals = { nav.navigate(Routes.PROPOSALS) },
                     onProducts = { nav.navigate(Routes.PRODUCTS) },
+                    onAssistant = { nav.navigate(Routes.ASSISTANT_SETTINGS) },
                 )
             }
             composable(Routes.IMPORT) {
@@ -184,6 +188,8 @@ fun BatchWiseApp() {
             }
             composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }, onFix = { nav.navigate(Routes.FIX_MATCH) }) }
             composable(Routes.FIX_MATCH) { FixMatchScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.ASSISTANT) { AssistantScreen(onBack = { nav.popBackStack() }, onSettings = { nav.navigate(Routes.ASSISTANT_SETTINGS) }) }
+            composable(Routes.ASSISTANT_SETTINGS) { AssistantSettingsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PERSON) { e -> PersonScreen(e.arg("id")?.takeIf { it != "new" }, onBack = { nav.popBackStack() }) }
             composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.SYNC) { SyncScreen(onBack = { nav.popBackStack() }, onProposals = { nav.navigate(Routes.PROPOSALS) }) }

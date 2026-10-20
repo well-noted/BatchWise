@@ -1,0 +1,339 @@
+package io.github.wellnoted.batchwise.agent
+
+import io.github.wellnoted.batchwise.data.AppCatalog
+import io.github.wellnoted.batchwise.data.Matching
+import io.github.wellnoted.batchwise.data.Store
+import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanCalculator
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
+import io.github.wellnoted.batchwise.core.scaling.rounded
+import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.AppJson
+import io.github.wellnoted.batchwise.data.RangeList
+import io.github.wellnoted.batchwise.data.Stores
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import kotlin.math.roundToInt
+
+/** A tool the assistant can call: provider-neutral name, description and JSON Schema for its input. */
+data class ToolSpec(val name: String, val description: String, val schema: JsonObject)
+
+/** What a tool did: the JSON handed back to the model, and a short line for the chat (with an undo when it changed data). */
+data class ToolOutcome(val result: JsonElement, val summary: String, val undoId: Long? = null, val isError: Boolean = false)
+
+class ToolInputError(message: String) : Exception(message)
+
+/**
+ * The BatchWise actions an assistant can take, run against this phone's own
+ * data. Writes go through Store.commit, so each one is undoable from History
+ * and syncs like any other edit. The names and shapes follow the server's MCP
+ * tools, so prompts work the same either way.
+ */
+class AgentTools(private val store: Store, private val catalog: AppCatalog, private val matching: Matching) {
+
+    val specs: List<ToolSpec> = listOf(
+        spec(
+            "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
+        ) {},
+        spec("search_recipes", "Find recipes by words in the title or ingredients. Use it before saving a new recipe, to reuse an existing one when it clearly matches.") {
+            str("query", "Words to look for, e.g. 'lentil soup' or 'chicken rice'", required = true); int("limit", "Max results (default 10)")
+        },
+        spec("get_recipe", "A recipe's ingredients and steps. With people, also each person's portion scaled to their target for that date and occasion, with its nutrition.") {
+            str("id", "Recipe id", required = true); strArray("people", "Person ids"); str("date", "yyyy-MM-dd (default today)"); str("occasion", "Occasion id (default dinner)")
+        },
+        spec("search_foods", "Search the food database (USDA plus household foods) for a food id to use in a recipe ingredient. Returns calories and macros per 100 g.") {
+            str("query", "e.g. 'greek yogurt nonfat' or 'chicken breast raw'", required = true); int("limit", "Max results (default 8)")
+        },
+        spec(
+            "save_recipe",
+            "Create or replace a recipe. Ingredient quantities are for the recipe's full servings. Units: G, KG, ML, L, TSP, TBSP, CUP, OZ, LB, FL_OZ, ITEM, CLOVE, SLICE, CAN, PINCH. Roles: PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED. Give each ingredient a foodId from search_foods so it can be portioned.",
+        ) {
+            obj(
+                "recipe", "BatchWise recipe: {id, title, servings, intro?, tags?, prepMinutes?, ingredients:[{name, foodId?, quantity?, unit?, prep?, role}], steps:[{text}]}",
+                required = true,
+            )
+        },
+        spec(
+            "set_meal",
+            "Plan or log what people eat at one occasion on a date. Give exactly one of recipe_id (portions are then sized to each person's target) or external_name with estimated kcal and macros per person per serving (for logging what was actually eaten, e.g. from a photo, or eating out). Replaces any entry for the same date, occasion and people.",
+        ) {
+            str("date", "yyyy-MM-dd", required = true); str("occasion", "Occasion id, e.g. lunch", required = true); strArray("people", "Person ids", required = true)
+            str("recipe_id", "Cook this recipe"); str("external_name", "Or: what was eaten")
+            num("kcal", "kcal per person per serving, for external_name"); num("protein_g", "Protein g"); num("carbs_g", "Carbs g"); num("fat_g", "Fat g")
+            num("servings", "Portions per person (default 1)"); str("note", "Optional note, e.g. the recipe id a logged meal came from")
+        },
+        spec("get_plan", "Planned and logged meals between two dates (inclusive), past days allowed.") {
+            str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
+        },
+        spec("remove_meal", "Remove a planned or logged meal by its entry id (from get_plan).") { str("entry_id", "Entry id", required = true) },
+        spec("build_shopping_list", "The shopping list for meals planned between two dates, grouped by store and aisle, with mapped products and prices.") {
+            str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
+        },
+        spec("list_pending_matches", "Ingredient names in recipes that have no food yet, most-used first, with candidate foods.") { int("limit", "Max names (default 30)") },
+        spec("confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe line with that name that has no food yet, and is remembered.") {
+            str("name", "Ingredient name exactly as in recipes", required = true); str("food_id", "Food id from search_foods", required = true)
+        },
+        spec("map_product", "Remember which store product to buy for a food, for package rounding and cart links. For Walmart, product is the walmart.com link or item id. store_id 'home' means the household grows or always has it (never bought); then name says what to use.") {
+            str("food_id", "Food id", required = true); str("store_id", "Store id (default walmart)"); str("product", "Walmart link/item id, or another store's SKU")
+            str("name", "Product name as sold", required = true); num("package_amount", "Package size, e.g. 2.5"); str("package_unit", "e.g. LB, G, FL_OZ, ITEM"); int("price_cents", "Price per package in cents")
+        },
+    )
+
+    fun execute(name: String, input: JsonObject): ToolOutcome = try {
+        when (name) {
+            "get_household" -> household()
+            "search_recipes" -> searchRecipes(input)
+            "get_recipe" -> getRecipe(input)
+            "search_foods" -> searchFoods(input)
+            "save_recipe" -> saveRecipe(input)
+            "set_meal" -> setMeal(input)
+            "get_plan" -> getPlan(input)
+            "remove_meal" -> removeMeal(input)
+            "build_shopping_list" -> shoppingList(input)
+            "list_pending_matches" -> pendingMatches(input)
+            "confirm_ingredient_match" -> confirmMatch(input)
+            "map_product" -> mapProduct(input)
+            else -> throw ToolInputError("unknown tool $name")
+        }
+    } catch (e: Exception) {
+        ToolOutcome(buildJsonObject { put("error", e.message ?: e::class.simpleName) }, "$name failed: ${e.message}", isError = true)
+    }
+
+    // ---- Tools ----
+
+    private fun household(): ToolOutcome {
+        val h = store.household() ?: throw ToolInputError("no household set up yet")
+        val today = java.time.LocalDate.now().toString()
+        return ToolOutcome(buildJsonObject {
+            put("today", today)
+            putJsonArray("people") {
+                h.people.forEach { p ->
+                    val t = p.dailyTarget()
+                    add(buildJsonObject {
+                        put("id", p.id); put("name", p.name); put("kind", p.kind.name.lowercase())
+                        put("dailyKcal", t.kcal.roundToInt()); put("proteinG", t.proteinG.roundToInt()); put("carbsG", t.carbsG.roundToInt()); put("fatG", t.fatG.roundToInt())
+                        put("macroProfile", p.macroProfile.name)
+                        putJsonArray("restrictions") { p.restrictions.forEach { r -> add("${r.rule.name} (${r.severity.name.lowercase()})") } }
+                        putJsonArray("occasionsToday") { h.templateFor(p.id, today).occasions.forEach { o -> add("${o.id}: ${o.label}") } }
+                    })
+                }
+            }
+        }, "Read the household")
+    }
+
+    private fun searchRecipes(a: JsonObject): ToolOutcome {
+        val words = a.str("query").lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val limit = (a.int("limit") ?: 10).coerceIn(1, 30)
+        val hits = store.summaries().filter { r -> words.all { it in r.searchText } }
+            .sortedByDescending { r -> words.count { it in r.title.lowercase() } }.take(limit)
+        return ToolOutcome(buildJsonArray {
+            hits.forEach { r -> add(buildJsonObject { put("id", r.id); put("title", r.title); r.prepMinutes?.let { put("prepMinutes", it) }; put("unmatchedIngredients", r.unmatchedCount) }) }
+        }, "Searched recipes for “${a.str("query")}” (${hits.size})")
+    }
+
+    private fun getRecipe(a: JsonObject): ToolOutcome {
+        val r = store.recipe(a.str("id")) ?: throw ToolInputError("no recipe ${a.str("id")}")
+        val people = a.strings("people")
+        val date = a.strOrNull("date")?.let(::requireIsoDate) ?: java.time.LocalDate.now().toString()
+        val occasion = a.strOrNull("occasion") ?: "dinner"
+        val portions = if (people.isEmpty()) null else runCatching {
+            PlanCalculator(store.household() ?: error("no household"), store::recipe, catalog)
+                .portions(PlanEntry("preview", date, occasion, MealSource.FromRecipe(r.id), people.map { Attendee(it) }))
+        }.getOrNull()
+        return ToolOutcome(buildJsonObject {
+            put("recipe", AppJson.encodeToJsonElement(Recipe.serializer(), r))
+            if (people.isNotEmpty()) putJsonArray("portions") {
+                portions?.portions?.forEach { p ->
+                    val rp = p.solution.rounded(servings = p.attendee.servings)
+                    add(buildJsonObject {
+                        put("personId", p.attendee.personId); nutrients(rp.nutrients); put("targetKcal", p.target.kcal.roundToInt())
+                        putJsonArray("ingredients") { rp.lines.forEach { l -> add((l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name) } }
+                    })
+                } ?: add(buildJsonObject { put("note", "This recipe can't be portioned yet: its ingredients need foods.") })
+            }
+        }, "Read ${r.title}")
+    }
+
+    private fun searchFoods(a: JsonObject): ToolOutcome {
+        val limit = (a.int("limit") ?: 8).coerceIn(1, 20)
+        val hits = matching.matcher().rank(a.str("query"), limit).mapNotNull { catalog.food(it.foodId) }
+        return ToolOutcome(buildJsonArray {
+            hits.forEach { f ->
+                add(buildJsonObject {
+                    put("foodId", f.id); put("name", f.name); f.category?.let { put("category", it) }
+                    putJsonObject("per100g") { nutrients(f.per100g) }
+                    if (f.unitWeightsG.isNotEmpty()) putJsonObject("gramsPer") { f.unitWeightsG.forEach { (k, v) -> put(k, v.roundToInt()) } }
+                })
+            }
+        }, "Searched foods for “${a.str("query")}”")
+    }
+
+    private fun saveRecipe(a: JsonObject): ToolOutcome {
+        val o = a["recipe"] as? JsonObject ?: throw ToolInputError("recipe object is required")
+        val recipe = runCatching { AppJson.decodeFromJsonElement(Recipe.serializer(), o) }
+            .getOrElse { throw ToolInputError("recipe isn't valid BatchWise JSON: ${it.message?.take(300)}") }
+        val unknown = recipe.ingredients.mapNotNull { it.foodId }.filter { catalog.food(it) == null }
+        if (unknown.isNotEmpty()) throw ToolInputError("unknown foodId(s): ${unknown.joinToString()}; use search_foods")
+        val id = store.commit("Assistant saved recipe ${recipe.title}", listOf(Change.UpsertRecipe(recipe)))
+        val portionable = matching.isPortionable(recipe)
+        return ToolOutcome(buildJsonObject { put("saved", recipe.id); put("portionable", portionable) }, "Saved recipe ${recipe.title}", id)
+    }
+
+    private fun setMeal(a: JsonObject): ToolOutcome {
+        val people = a.strings("people").sorted().ifEmpty { throw ToolInputError("people is required") }
+        val h = store.household() ?: throw ToolInputError("no household")
+        people.forEach { if (h.person(it) == null) throw ToolInputError("unknown person $it; call get_household") }
+        val recipeId = a.strOrNull("recipe_id")
+        val external = a.strOrNull("external_name")
+        if ((recipeId == null) == (external == null)) throw ToolInputError("give exactly one of recipe_id or external_name")
+        val source = if (recipeId != null) {
+            MealSource.FromRecipe(store.recipe(recipeId)?.id ?: throw ToolInputError("no recipe $recipeId"))
+        } else MealSource.External(
+            external!!,
+            a.num("kcal")?.let { Nutrients(kcal = it, proteinG = a.num("protein_g") ?: 0.0, carbsTotalG = a.num("carbs_g") ?: 0.0, fatG = a.num("fat_g") ?: 0.0) },
+        )
+        val date = requireIsoDate(a.str("date"))
+        val occasion = a.str("occasion")
+        val entry = PlanEntry("$date:$occasion:${people.joinToString("+")}", date, occasion, source, people.map { Attendee(it, a.num("servings") ?: 1.0) }, a.strOrNull("note"))
+        val label = external ?: store.recipe(recipeId!!)?.title ?: recipeId
+        val id = store.commit("Assistant set $occasion on $date: $label", listOf(Change.UpsertPlanEntry(entry)))
+        return ToolOutcome(buildJsonObject { put("entryId", entry.id); put("status", "applied") }, "Set $occasion on $date: $label", id)
+    }
+
+    private fun getPlan(a: JsonObject): ToolOutcome {
+        val from = requireIsoDate(a.str("from"))
+        val to = a.strOrNull("to")?.let(::requireIsoDate) ?: from
+        val entries = store.planEntries(from, to)
+        return ToolOutcome(buildJsonArray {
+            entries.forEach { e ->
+                add(buildJsonObject {
+                    put("entryId", e.id); put("date", e.date); put("occasion", e.occasionId)
+                    when (val s = e.source) {
+                        is MealSource.FromRecipe -> { put("recipeId", s.recipeId); put("title", store.recipe(s.recipeId)?.title ?: "?") }
+                        is MealSource.External -> { put("external", s.name); s.nutrients?.let { putJsonObject("perPersonPerServing") { nutrients(it) } } }
+                        is MealSource.Leftover -> put("leftover", s.inventoryItemId)
+                        MealSource.Skip -> put("skip", true)
+                    }
+                    putJsonArray("people") { e.attendees.forEach { at -> add("${at.personId}×${at.servings}") } }
+                })
+            }
+        }, "Read the plan $from to $to")
+    }
+
+    private fun removeMeal(a: JsonObject): ToolOutcome {
+        val id = a.str("entry_id")
+        val date = id.substringBefore(':')
+        store.planEntries(date, date).firstOrNull { it.id == id } ?: throw ToolInputError("no entry $id")
+        val undo = store.commit("Assistant removed $id", listOf(Change.DeletePlanEntry(id)))
+        return ToolOutcome(buildJsonObject { put("removed", id) }, "Removed $id", undo)
+    }
+
+    private fun shoppingList(a: JsonObject): ToolOutcome {
+        val from = requireIsoDate(a.str("from"))
+        val to = a.strOrNull("to")?.let(::requireIsoDate) ?: from
+        val l = RangeList.build(store, catalog, from, to)
+        return ToolOutcome(buildJsonObject {
+            putJsonObject("stores") {
+                l.grouped().forEach { (store, sections) ->
+                    putJsonObject(store) {
+                        sections.forEach { (section, items) ->
+                            putJsonArray(section) { items.forEach { i -> add(i.name + l.amount(i).let { if (it.isEmpty()) "" else ": $it" } + " [${i.key}]") } }
+                        }
+                    }
+                }
+            }
+            putJsonArray("checkYouHave") { l.pantry.forEach { add(it.name) } }
+            putJsonArray("fromHome") { l.fromHome.forEach { add(it.name + (it.product?.let { p -> ": ${p.name}" } ?: "")) } }
+            putJsonArray("problems") { l.problems.forEach { add(it) } }
+        }, "Built the shopping list $from to $to")
+    }
+
+    private fun pendingMatches(a: JsonObject): ToolOutcome {
+        val limit = (a.int("limit") ?: 30).coerceIn(1, 100)
+        val q = store.reviewQueue().filter { !it.skipped }.take(limit)
+        return ToolOutcome(buildJsonArray {
+            q.forEach { r -> add(buildJsonObject { put("name", r.displayName); put("occurrences", r.occurrences); putJsonArray("candidates") { r.candidates.forEach { cd -> add("${cd.foodId}: ${cd.name}") } } }) }
+        }, "Listed ${q.size} unmatched ingredient names")
+    }
+
+    private fun confirmMatch(a: JsonObject): ToolOutcome {
+        val name = a.str("name")
+        val food = catalog.food(a.str("food_id")) ?: throw ToolInputError("no food ${a.str("food_id")}")
+        val id = matching.confirm(name, food.id)
+        return ToolOutcome(buildJsonObject { put("matched", IngredientMatcher.normalizeName(name)); put("foodId", food.id) }, "Matched “$name” → ${food.name}", id)
+    }
+
+    private fun mapProduct(a: JsonObject): ToolOutcome {
+        val foodId = a.str("food_id")
+        val food = catalog.food(foodId) ?: throw ToolInputError("no food $foodId")
+        val storeId = a.strOrNull("store_id") ?: "walmart"
+        val raw = a.strOrNull("product")
+        val sku = when {
+            storeId == "walmart" -> io.github.wellnoted.batchwise.core.cart.WalmartLinkCart.itemIdFrom(raw ?: "") ?: throw ToolInputError("couldn't find a Walmart item id in '$raw'")
+            else -> raw
+        }
+        val unit = a.strOrNull("package_unit")?.let { MeasureUnit.parse(it) ?: runCatching { MeasureUnit.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputError("unknown unit $it") }
+        val qty = if (storeId == Stores.HOME) Quantity(1.0, MeasureUnit.ITEM)
+        else Quantity(a.num("package_amount") ?: throw ToolInputError("package_amount is required"), unit ?: throw ToolInputError("package_unit is required"))
+        val product = Product(food.id, storeId, a.str("name"), qty, sku = sku, priceCents = a.int("price_cents")?.toLong())
+        val id = store.commit("Assistant mapped ${food.name} at $storeId", listOf(Change.UpsertProduct(product)))
+        return ToolOutcome(buildJsonObject { put("mapped", food.id); put("store", storeId) }, "Mapped ${food.name} → ${product.name}", id)
+    }
+
+    // ---- Helpers ----
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.nutrients(n: Nutrients) {
+        put("kcal", n.kcal.roundToInt()); put("proteinG", n.proteinG.round1()); put("carbsG", n.carbsTotalG.round1()); put("fatG", n.fatG.round1())
+        put("fiberG", n.fiberG.round1()); put("sugarG", n.sugarG.round1()); put("sodiumMg", n.sodiumMg.roundToInt())
+    }
+
+    private fun Double.round1() = kotlin.math.round(this * 10) / 10
+
+    private fun JsonObject.strOrNull(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    private fun JsonObject.str(k: String) = strOrNull(k) ?: throw ToolInputError("$k is required")
+    private fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.doubleOrNull
+    private fun JsonObject.int(k: String) = (this[k] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.roundToInt() }
+    private fun JsonObject.strings(k: String) = (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+
+    /** A small builder for JSON Schema objects. */
+    private class SchemaBuilder {
+        val props = linkedMapOf<String, JsonObject>()
+        val required = mutableListOf<String>()
+        private fun add(name: String, schema: JsonObject, req: Boolean) { props[name] = schema; if (req) required += name }
+        fun str(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "string"); put("description", d) }, required)
+        fun num(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "number"); put("description", d) }, required)
+        fun int(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "integer"); put("description", d) }, required)
+        fun strArray(n: String, d: String, required: Boolean = false) =
+            add(n, buildJsonObject { put("type", "array"); put("description", d); putJsonObject("items") { put("type", "string") } }, required)
+        fun obj(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "object"); put("description", d) }, required)
+    }
+
+    private fun spec(name: String, description: String, build: SchemaBuilder.() -> Unit): ToolSpec {
+        val b = SchemaBuilder().apply(build)
+        return ToolSpec(name, description, buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") { b.props.forEach { (k, v) -> put(k, v) } }
+            if (b.required.isNotEmpty()) putJsonArray("required") { b.required.forEach { add(it) } }
+        })
+    }
+}

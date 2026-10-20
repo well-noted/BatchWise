@@ -21,6 +21,7 @@ exifinterface = "1.4.2"
 junit = "4.13.2"
 qrcodegen = "1.8.0"
 code-scanner = "16.1.0"
+anthropic = "2.73.0"
 
 [libraries]
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
@@ -45,6 +46,7 @@ ktor-server-test-host = { module = "io.ktor:ktor-server-test-host" }
 mcp-server = { module = "io.modelcontextprotocol:kotlin-sdk-server", version.ref = "mcp" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 qrcodegen = { module = "io.nayuki:qrcodegen", version.ref = "qrcodegen" }
+anthropic-java = { module = "com.anthropic:anthropic-java", version.ref = "anthropic" }
 play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "code-scanner" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 

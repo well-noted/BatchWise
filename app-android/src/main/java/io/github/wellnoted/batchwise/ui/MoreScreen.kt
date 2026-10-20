@@ -40,7 +40,7 @@ private data class ProfileInfo(
 )
 
 @Composable
-fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit) {
+fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit) {
     val info by rememberQuery {
         ProfileInfo(
             store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
@@ -71,6 +71,12 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                     headlineContent = { Text("Import another app's export") },
                     supportingContent = { Text("$recipes recipes on this phone") },
                     modifier = Modifier.clickable(onClick = onImport),
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Assistant") },
+                    supportingContent = { Text("Claude, OpenAI, Gemini or Ollama with your API key, or your subscription through your computer") },
+                    modifier = Modifier.clickable(onClick = onAssistant),
                 )
                 HorizontalDivider()
                 ListItem(
