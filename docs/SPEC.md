@@ -402,7 +402,7 @@ Resources: the household profile, macro targets, and the food database lookup.
 | **M0 — Foundations** | Repo, Gradle multi-module, CI. `:core` models, unit conversion, USDA asset builder, scaling and balancing engine with thorough tests. |
 | **M1 — Standalone app MVP** | People, friends and guests. Macro profiles. Day templates and compensation. Recipe library and forks. Importers (app export, URL, BatchWise JSON). Planner. Scaled recipe view. Shopping lists (any range, multi-store, exports). **Walmart cart link and product mapping.** |
 | **M2 — Kitchen** | Batch cook mode and scheduler. Inventory, leftovers and freezer. Substitutions and feedback. Notifications. |
-| **M3 — Server & agents** | Docker server, REST, MCP, scopes, proposals, audit, undo and the sync protocol (**server side done**; see docs/SYNC.md). Still to come: QR pairing and the app's sync client. |
+| **M3 — Server & agents** | Docker server, REST, MCP, scopes, proposals, audit, undo and the sync protocol (**server side done**; see docs/SYNC.md). QR pairing is done too. Still to come: the app's sync client. |
 | **M4 — Commerce** | Walmart.io product search and prices. Kroger cart, Instacart, deals, package rounding from live products. Receipt import. |
 | **M5 — Public release** | Onboarding, docs, F-Droid / Play builds, contributor guide. |
 

@@ -13,14 +13,21 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.server.DeviceView
+import io.github.wellnoted.batchwise.server.Devices
+import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
-import io.github.wellnoted.batchwise.server.SyncPush
+import io.github.wellnoted.batchwise.core.state.ProposalView
+import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.auth.QrText
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp
 import io.github.wellnoted.batchwise.server.FoodChoice
+import io.github.wellnoted.batchwise.server.UnmappedFood
+import io.github.wellnoted.batchwise.server.foodChoice
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.store.AuditEvent
 import io.github.wellnoted.batchwise.core.state.Change
@@ -33,6 +40,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.install
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.plugins.origin
 import io.ktor.server.request.header
 import io.ktor.server.request.path
 import io.ktor.server.request.receiveChannel
@@ -88,19 +96,29 @@ data class UrlImportRequest(val url: String)
 @Serializable
 data class ConfirmMatchRequest(val name: String, val foodId: String)
 
-/** A proposal without its full payload, for lists in the app's approval screen. */
 @Serializable
-data class ProposalView(
-    val id: String, val actorName: String, val summary: String, val status: String,
-    val createdAt: String, val decidedAt: String?, val decidedBy: String?, val changes: List<String>,
+data class PairRequest(val code: String, val deviceName: String = "phone")
+
+private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
+
+@Serializable
+data class ProductQuoteView(
+    val sku: String, val name: String, val brand: String?, val storeBrand: Boolean, val priceCents: Long?,
+    val unitPriceCents: Double?, val unitPriceUnit: String?, val packageAmount: Double?, val packageUnit: String?,
+    val available: Boolean?, val url: String?,
 ) {
     companion object {
-        fun of(p: Proposal) = ProposalView(
-            p.id, p.actorName, p.summary, p.status.name.lowercase(), p.createdAt, p.decidedAt, p.decidedBy,
-            p.changes.map { it.describe() }.let { d -> if (d.size > 50) d.take(50) + "… and ${d.size - 50} more" else d },
+        fun of(q: io.github.wellnoted.batchwise.core.cart.ProductQuote) = ProductQuoteView(
+            q.sku, q.name, q.brand, q.storeBrand, q.priceCents, q.unitPriceCents, q.unitPriceUnit?.label,
+            q.packageQuantity?.amount, q.packageQuantity?.unit?.name, q.available, q.url,
         )
     }
 }
+
+fun Proposal.view() = ProposalView(
+    id, actorName, summary, status.name.lowercase(), createdAt, decidedAt, decidedBy,
+    changes.map { it.describe() }.let { d -> if (d.size > 50) d.take(50) + "… and ${d.size - 50} more" else d },
+)
 
 /** An audit event without its (possibly huge) payload. */
 @Serializable
@@ -122,9 +140,11 @@ private data class Health(val status: String, val recipes: Int, val people: Int)
 
 fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetcher: PageFetcher) {
     val auth = TokenAuth(service, config)
+    val devices = Devices(service.store)
 
     install(StatusPages) {
         exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
+        exception<TooManyAttemptsException> { call, e -> call.respondJson(HttpStatusCode.TooManyRequests, ErrorBody(e.message ?: "slow down")) }
         exception<ConflictException> { call, e -> call.respondJson(HttpStatusCode.Conflict, ErrorBody(e.message ?: "conflict")) }
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
         exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
@@ -135,7 +155,7 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
     intercept(ApplicationCallPipeline.Plugins) {
         val call = context
         val path = call.request.path()
-        if (path == "/api/health" || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
+        if (path in PUBLIC_PATHS || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
         val p = auth.authenticate(call.request.header(HttpHeaders.Authorization))
         if (p == null) {
             call.response.header(HttpHeaders.WWWAuthenticate, "Bearer realm=\"batchwise\"")
@@ -152,7 +172,34 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
             call.respondJson(HttpStatusCode.OK, Health("ok", s.library.recipes.size, s.data.household.people.size))
         }
 
+        // A new phone redeems the code from a pairing QR here. Public: the code is the credential.
+        post("/api/pair") {
+            val req = call.receiveJson(PairRequest.serializer())
+            call.respondJson(HttpStatusCode.OK, devices.redeem(req.code, req.deviceName, config.serverName))
+        }
+
         route("/api") {
+            // An already-paired phone shows this as a QR code to add another phone.
+            post("/pairing") {
+                requireAdmin(call.principal)
+                val minutes = call.request.queryParameters["minutes"]?.toLongOrNull() ?: 10
+                val url = config.publicUrl ?: call.request.origin.let { o ->
+                    val default = (o.scheme == "https" && o.serverPort == 443) || (o.scheme == "http" && o.serverPort == 80)
+                    "${o.scheme}://${o.serverHost}" + if (default) "" else ":${o.serverPort}"
+                }
+                val offer = devices.createPairing(call.principal.name, url, config.serverName, java.time.Duration.ofMinutes(minutes))
+                call.respondJson(HttpStatusCode.OK, offer.copy(qrSvg = QrText.svg(offer.uri)))
+            }
+            get("/devices") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, devices.list(), ListSerializer(DeviceView.serializer()))
+            }
+            delete("/devices/{id}") {
+                val removed = devices.revoke(call.principal, call.parameters["id"]!!)
+                if (!removed) throw NotFoundException("device")
+                call.respondJson(HttpStatusCode.OK, buildJsonObject { put("revoked", call.parameters["id"]) })
+            }
+
             get("/household") {
                 service.requireRead(call.principal, Domain.HOUSEHOLD)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.household)
@@ -244,12 +291,23 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
                 service.requireRead(call.principal, Domain.RECIPES)
                 val q = call.request.queryParameters["q"] ?: throw IllegalArgumentException("q is required")
                 call.respondJson(HttpStatusCode.OK, service.searchFoods(q, call.request.queryParameters["limit"]?.toIntOrNull() ?: 10)
-                    .map { FoodChoice(it.foodId, it.name) }, ListSerializer(FoodChoice.serializer()))
+                    .map { foodChoice(it.foodId, it.name, service.catalog()) }, ListSerializer(FoodChoice.serializer()))
             }
             get("/foods/{id}") {
                 service.requireRead(call.principal, Domain.RECIPES)
                 call.respondJson(HttpStatusCode.OK, service.catalog().food(call.parameters["id"]!!) ?: throw NotFoundException("food"),
                     io.github.wellnoted.batchwise.core.food.Food.serializer())
+            }
+            get("/products/search") {
+                service.requireRead(call.principal, Domain.LISTS)
+                val q = call.request.queryParameters
+                val quotes = service.priceProvider(q["store"] ?: "walmart").search(q["q"] ?: throw IllegalArgumentException("q is required"), q["limit"]?.toIntOrNull() ?: 10)
+                call.respondJson(HttpStatusCode.OK, quotes.map(ProductQuoteView::of), ListSerializer(ProductQuoteView.serializer()))
+            }
+            get("/foods/unmapped") {
+                service.requireRead(call.principal, Domain.LISTS)
+                val q = call.request.queryParameters
+                call.respondJson(HttpStatusCode.OK, service.unmappedFoods(q["from"], q["to"], q["limit"]?.toIntOrNull() ?: 100), ListSerializer(UnmappedFood.serializer()))
             }
             // Match unmatched ingredients. ?apply=false previews. ?recipe=id limits it to one recipe.
             post("/match") {
@@ -318,7 +376,7 @@ fun Application.batchWiseModule(service: BatchWiseService, config: Config, fetch
                 val mine = service.store.proposals
                     .filter { call.principal.admin || it.actorId == call.principal.id }
                     .filter { status == null || it.status.name == status }
-                call.respondJson(HttpStatusCode.OK, mine.map(ProposalView::of), ListSerializer(ProposalView.serializer()))
+                call.respondJson(HttpStatusCode.OK, mine.map { it.view() }, ListSerializer(ProposalView.serializer()))
             }
             get("/proposals/{id}") {
                 val p = service.store.proposals.firstOrNull { it.id == call.parameters["id"] } ?: throw NotFoundException("proposal")

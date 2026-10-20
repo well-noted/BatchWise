@@ -23,25 +23,24 @@ class RangeList(
     val household: Household,
     val entryCount: Int,
     val storeNames: Map<String, String> = emptyMap(),
+    /** Staples the builder kept off the list ([ShoppingList.onHand]), with what to use from home. */
+    val fromHome: List<ListItem> = emptyList(),
 ) {
     /** Checkoffs and cart pushes are keyed by the range. */
     val key: String get() = listKey(from, to)
 
-    val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck && it.storeId != Stores.HOME }.sortedBy { it.name.lowercase() }
-
-    /** Things the household grows or always has, with what to use instead of buying. */
-    val fromHome: List<ListItem> get() = list.items.filter { it.storeId == Stores.HOME }.sortedBy { it.name.lowercase() }
+    val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck }.sortedBy { it.name.lowercase() }
 
     /** The same list narrowed to the items one recipe needs. Amounts stay the totals for the range. */
     fun only(recipeId: String?): RangeList {
         val r = recipes.firstOrNull { it.id == recipeId } ?: return this
         val items = list.items.filter { i -> i.sources.any { it in r.entryIds } }
-        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount, storeNames)
+        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount, storeNames, fromHome.filter { it.sources.any(r.entryIds::contains) })
     }
 
     /** Store name → section → items, without the pantry checks. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
-        list.items.filterNot { it.pantryCheck || it.storeId == Stores.HOME }.let { ShoppingList(it, emptyList()).grouped() }
+        list.items.filterNot { it.pantryCheck }.let { ShoppingList(it, emptyList()).grouped() }
             .mapKeys { (id, _) -> storeName(id) }
 
     /** Every store the household uses, for the "Buy at" picker. */
@@ -94,19 +93,21 @@ class RangeList(
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog)
             val demands = calc.demands(entries, problems)
-            val built = ShoppingListBuilder(catalog).build(
+            val list = ShoppingListBuilder(catalog).build(
                 demands, household.routing,
                 inventory = emptyList(), products = household.products,
             )
-            // Foods the household grows or always stocks are never bought.
-            val home = household.products.filter { it.storeId == Stores.HOME }.associateBy { it.foodId }
-            val list = ShoppingList(
-                built.items.map { item ->
-                    val p = item.foodId?.let(home::get) ?: return@map item
-                    item.copy(storeId = Stores.HOME, product = p, packages = null)
-                },
-                built.coveredByInventory,
-            )
+            // The builder lists on-hand staples by name only; give them their food and what to use from home.
+            val onHand = list.onHand.toSet()
+            val homeProducts = household.products.filter { it.storeId == Stores.HOME }.associateBy { it.foodId }
+            val fromHome = demands.filter { it.foodId != null }.groupBy { it.foodId!! }.mapNotNull { (foodId, ds) ->
+                val name = catalog.food(foodId)?.name ?: ds.first().name
+                if (name !in onHand) return@mapNotNull null
+                ListItem(
+                    key = foodId, name = name, foodId = foodId, storeId = Stores.HOME, section = "",
+                    neededGrams = null, needed = null, product = homeProducts[foodId], sources = ds.mapNotNull { it.sourceRef }.distinct(),
+                )
+            }.sortedBy { it.name.lowercase() }
             val notes = mutableListOf<String>()
             entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().forEach { id ->
                 val r = store.recipe(id) ?: return@forEach
@@ -127,7 +128,7 @@ class RangeList(
                 val r = id?.let(store::recipe) ?: return@mapNotNull null
                 RangeRecipe(r.id, r.title, store.imagePath(r.id), es.map { it.id }.toSet())
             }.sortedBy { it.title.lowercase() }
-            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, Stores.localNames(store))
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, Stores.localNames(store), fromHome)
         }
     }
 }

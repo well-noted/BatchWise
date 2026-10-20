@@ -62,7 +62,12 @@ data class ListItem(
     val pantryCheck: Boolean = false,
 )
 
-data class ShoppingList(val items: List<ListItem>, val coveredByInventory: List<String>) {
+data class ShoppingList(
+    val items: List<ListItem>,
+    val coveredByInventory: List<String>,
+    /** Staples kept on hand (routed or mapped to [HOME_STORE]), which are never bought. */
+    val onHand: List<String> = emptyList(),
+) {
     /** Items grouped by store, then by section, both in a stable order. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
         items.groupBy { it.storeId }.toSortedMap().mapValues { (_, xs) ->
@@ -83,14 +88,22 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
     ): ShoppingList {
         val stock = if (subtractInventory) inventory.groupBy { it.foodId }.mapValues { (_, s) -> s.sumOf { it.grams } } else emptyMap()
         val covered = mutableListOf<String>()
+        val onHand = mutableListOf<String>()
         val items = mutableListOf<ListItem>()
+        val homeFoods = products.filter { it.storeId == HOME_STORE }.map { it.foodId }.toSet()
 
         demands.groupBy { it.foodId ?: "name:" + normalizeName(it.name) }.forEach { (key, group) ->
             val first = group.first()
             val food = first.foodId?.let(catalog::food)
-            val storeId = storeOverrides[key] ?: first.foodId?.let { rules.byFood[it] } ?: rules.defaultStoreId
+            // A move by the user wins, then a routing rule, then an on-hand mapping, then the default store.
+            val storeId = storeOverrides[key] ?: first.foodId?.let { rules.byFood[it] }
+                ?: first.foodId?.takeIf { it in homeFoods }?.let { HOME_STORE } ?: rules.defaultStoreId
             val section = food?.storeSection ?: "Other"
             val name = food?.name ?: first.name
+            if (storeId == HOME_STORE) {
+                onHand += name
+                return@forEach
+            }
             val sources = group.mapNotNull { it.sourceRef }.distinct()
             val measured = group.mapNotNull { it.quantity }
 
@@ -126,10 +139,16 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
             }
             items += ListItem(key, name, food.id, storeId, section, need, needed, product, packages, sources)
         }
-        return ShoppingList(items, covered)
+        return ShoppingList(items, covered, onHand)
     }
 
     companion object {
+        /**
+         * A pseudo-store meaning "always have it, never buy it", for staples like
+         * salt or oil. Route a food here, or map a product here, to keep it off lists.
+         */
+        const val HOME_STORE = "home"
+
         fun normalizeName(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
     }
 }

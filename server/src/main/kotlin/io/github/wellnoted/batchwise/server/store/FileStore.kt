@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.server.auth.PairingCode
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +25,7 @@ import java.util.UUID
  * - `household.json`: people, plan, inventory and matches
  * - `proposals.json`: agent changes awaiting approval
  * - `tokens.json`: hashed access tokens
+ * - `pairing.json`: hashed one-time pairing codes
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed
  *
  * Writes are serialised by a mutex and land atomically (temp file + rename),
@@ -42,6 +44,7 @@ class FileStore(private val dir: Path) {
     private val dataFile = dir.resolve("household.json")
     private val tokensFile = dir.resolve("tokens.json")
     private val proposalsFile = dir.resolve("proposals.json")
+    private val pairingFile = dir.resolve("pairing.json")
     private val auditFile = dir.resolve("audit.jsonl")
     private val index = mutableListOf<AuditIndex>()
 
@@ -50,8 +53,28 @@ class FileStore(private val dir: Path) {
         private set
 
     @Volatile
-    var tokens: List<TokenRecord>
-        private set
+    private var tokensCache: List<TokenRecord> = emptyList()
+
+    @Volatile
+    private var tokensStamp: Long = -1
+
+    /**
+     * Access tokens. Reloaded when `tokens.json` changes on disk, so tokens
+     * created with the CLI work without restarting the server.
+     */
+    val tokens: List<TokenRecord>
+        get() {
+            val stamp = stamp(tokensFile)
+            if (stamp != tokensStamp) {
+                tokensCache = read(tokensFile, ListSerializer(TokenRecord.serializer())) ?: emptyList()
+                tokensStamp = stamp
+            }
+            return tokensCache
+        }
+
+    /** Pairing codes, read fresh each time because the CLI writes them too. */
+    val pairingCodes: List<PairingCode>
+        get() = read(pairingFile, ListSerializer(PairingCode.serializer())) ?: emptyList()
 
     @Volatile
     var proposals: List<Proposal>
@@ -63,7 +86,6 @@ class FileStore(private val dir: Path) {
             library = if (Files.exists(libraryFile)) BatchWiseJson.decode(Files.readString(libraryFile)) else BatchWiseDocument(generator = "batchwise-server"),
             data = read(dataFile, HouseholdData.serializer()) ?: HouseholdData(),
         )
-        tokens = read(tokensFile, ListSerializer(TokenRecord.serializer())) ?: emptyList()
         proposals = read(proposalsFile, ListSerializer(Proposal.serializer())) ?: emptyList()
         // Rebuild the audit index. Events written before numbering existed get sequential numbers here.
         var n = 0L
@@ -118,6 +140,38 @@ class FileStore(private val dir: Path) {
         event
     }
 
+    /** One batch for [commitAll]. */
+    data class Pending(val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String, val deviceId: String? = null)
+
+    /**
+     * Commits several batches under one lock with a single write of the data
+     * files. Each batch still becomes its own numbered audit event. This keeps
+     * a phone's first sync, hundreds of batches, from rewriting the whole
+     * library once per batch.
+     */
+    suspend fun commitAll(pending: List<Pending>): List<AuditEvent> = mutex.withLock {
+        val before = snapshot
+        var s = before
+        val events = pending.mapIndexed { i, p ->
+            val inverses = mutableListOf<List<Change>>()
+            val keys = linkedSetOf<String>()
+            for (c in p.changes) {
+                keys += c.keys(s)
+                inverses += c.inverse(s)
+                s = c.apply(s)
+            }
+            AuditEvent(
+                at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
+                changes = p.changes.map { it.describe() }, id = UUID.randomUUID().toString(), seq = lastSeq + 1 + i,
+                applied = p.changes, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId,
+            )
+        }
+        persist(before, s)
+        events.forEach(::appendAudit)
+        snapshot = s
+        events
+    }
+
     /** The current state together with the sequence number it reflects, read consistently. */
     suspend fun versioned(): Pair<Long, Snapshot> = mutex.withLock { lastSeq to snapshot }
 
@@ -142,11 +196,24 @@ class FileStore(private val dir: Path) {
         proposals = next
     }
 
-    suspend fun updateTokens(block: (List<TokenRecord>) -> List<TokenRecord>) = mutex.withLock {
-        val next = block(tokens)
+    suspend fun updateTokens(block: (List<TokenRecord>) -> List<TokenRecord>) = mutex.withLock { writeTokens(block(tokens)) }
+
+    /** Updates tokens and pairing codes together, e.g. to redeem a code for a new device token. */
+    suspend fun <T> updateAuth(block: (List<TokenRecord>, List<PairingCode>) -> Triple<List<TokenRecord>, List<PairingCode>, T>): T =
+        mutex.withLock {
+            val (t, p, result) = block(tokens, pairingCodes)
+            writeAtomic(pairingFile, json.encodeToString(ListSerializer(PairingCode.serializer()), p))
+            writeTokens(t)
+            result
+        }
+
+    private fun writeTokens(next: List<TokenRecord>) {
         writeAtomic(tokensFile, json.encodeToString(ListSerializer(TokenRecord.serializer()), next))
-        tokens = next
+        tokensCache = next
+        tokensStamp = stamp(tokensFile)
     }
+
+    private fun stamp(file: Path): Long = if (Files.exists(file)) Files.getLastModifiedTime(file).toMillis() xor Files.size(file) else 0
 
     fun readAudit(limit: Int): List<AuditEvent> {
         val from = index.size - limit

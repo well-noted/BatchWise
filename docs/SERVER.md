@@ -39,6 +39,12 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ADMIN_TOKEN` | *(none)* | Optional bootstrap admin token. Prefer `token create --admin`. |
 | `BATCHWISE_ALLOW_PRIVATE_FETCH` | `false` | Let URL import fetch LAN/tailnet addresses. Leave it off. |
 | `BATCHWISE_FOODS_DB` | `<data dir>/foods.sqlite` | The USDA food database (see below) |
+| `BATCHWISE_PUBLIC_URL` | *(none)* | How phones reach the server, e.g. `https://nas.tail1234.ts.net`. Goes into pairing QR codes. |
+| `BATCHWISE_NAME` | `BatchWise` | Shown on the phone when pairing |
+| `BATCHWISE_WALMART_CONSUMER_ID` | *(none)* | Walmart.io consumer id. Product search is on when this, the key version and the key are all set. |
+| `BATCHWISE_WALMART_KEY_VERSION` | *(none)* | The key version Walmart.io shows for your uploaded public key |
+| `BATCHWISE_WALMART_PRIVATE_KEY` | *(none)* | Path to the matching private key (PEM) |
+| `BATCHWISE_WALMART_PUBLISHER_ID` | *(none)* | Optional Impact publisher id, only needed for referral fees |
 
 ## Food database
 
@@ -59,6 +65,68 @@ With the database in place:
 Allergen traits on USDA foods are inferred from names and categories. They're
 marked unconfirmed until a person reviews them.
 
+## Walmart product search (optional)
+
+With Walmart.io affiliate API access, agents can search Walmart's catalog and
+see each product's price, package size, unit price and whether it's a store
+brand. Mapping 250 foods then takes minutes instead of hours of browsing.
+Without it, everything else still works: you map products by pasting
+walmart.com links, and cart links need no key.
+
+1. **Make a key pair** on the server machine:
+   ```sh
+   openssl genrsa -out walmart_private.pem 2048
+   openssl rsa -in walmart_private.pem -pubout -out walmart_public.pem
+   ```
+   Both PKCS#8 (`BEGIN PRIVATE KEY`) and older PKCS#1 (`BEGIN RSA PRIVATE KEY`)
+   files work. The key must not have a passphrase.
+2. **Upload the public key.** In the walmart.io dashboard, create an
+   application and upload `walmart_public.pem`. Walmart.io gives you a
+   **consumer id** and a **key version**.
+3. **Configure the server.** Keep the private key next to your data (for
+   Docker, inside the mounted `./data`) and readable only by the server.
+   ```yaml
+   BATCHWISE_WALMART_CONSUMER_ID: "…"
+   BATCHWISE_WALMART_KEY_VERSION: "1"
+   BATCHWISE_WALMART_PRIVATE_KEY: "/data/walmart_private.pem"
+   ```
+   On start, the server logs `Walmart.io product search: on`. The key itself is
+   never logged.
+
+The request signing follows Walmart's published scheme. It has been tested
+against a stub that verifies the signature, but not yet against Walmart
+itself. If the first real search fails with a 401, check the consumer id and
+key version first.
+
+## Pair a phone
+
+```sh
+# Docker: docker compose exec batchwise /opt/batchwise/bin/batchwise-server pair
+batchwise-server pair --url https://nas.tail1234.ts.net
+```
+
+This prints a QR code. In the app, go to **Settings → Connect to server** and
+scan it. The phone gets its own device token, and nobody types or copies a
+secret.
+
+- **One use, short-lived.** A code works once and expires after 10 minutes
+  (`--minutes N`, at most 60). Only its hash is stored.
+- **Display options.** `--invert` suits light-on-dark terminals. `--ascii`
+  suits consoles that can't show Unicode blocks. `--svg qr.svg` also writes an
+  image you can open and scan from the screen.
+- **Set your address once.** Set `BATCHWISE_PUBLIC_URL` and you can drop
+  `--url`.
+- **Add a phone from a phone.** An already-paired phone can add another one:
+  `POST /api/pairing` returns the same QR, including an SVG to display.
+- **Manage devices.** List them with `GET /api/devices`, and revoke a lost
+  phone with `DELETE /api/devices/{id}`.
+
+The QR holds
+`batchwise://pair?v=1&url=<server>&code=<secret>&name=<server name>`. The
+phone sends `POST /api/pair {"code": …, "deviceName": …}`, which is the only
+unauthenticated endpoint besides health, and gets back
+`{token, deviceId, deviceName, serverName}`.
+
 ## Tokens and permissions
 
 Every request needs `Authorization: Bearer <token>`. The only exception is
@@ -66,7 +134,7 @@ Every request needs `Authorization: Bearer <token>`. The only exception is
 
 ```sh
 # Docker: prefix with  docker compose exec batchwise /opt/batchwise/bin/batchwise-server
-batchwise-server token create --name phone --admin            # your own devices
+batchwise-server token create --name phone --admin            # a device, if you can't pair by QR
 batchwise-server token create --name claude                   # agent: all=propose (default)
 batchwise-server token create --name claude --scope all=propose --scope inventory=direct
 batchwise-server token list
@@ -139,6 +207,7 @@ The server lists only the tools a token's scopes allow.
 | `get_household` | People, daily targets, diets, day templates (occasion ids), stores |
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
 | `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
+| `list_pending_matches`, `confirm_ingredient_matches` | Page through names still needing a food, with candidates' kcal, protein and category, and confirm many at once |
 | `search_recipes`, `get_recipe` | Find recipes. `get_recipe` with `people` returns each person's scaled portion. |
 | `save_recipe`, `fork_recipe` | Create recipes or versioned modifications |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
@@ -146,7 +215,10 @@ The server lists only the tools a token's scopes allow.
 | `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
 | `build_shopping_list` | Any date range, past days included, minus inventory, grouped by store and aisle |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list |
-| `map_product` | Remember a product (e.g. paste a walmart.com link) for a food |
+| `search_products` | Search Walmart (when configured) with price, size, unit price and store-brand flag, by relevance or cheapest per unit |
+| `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
+| `list_unmapped_foods` | Foods recipes use that have no product yet, most-used first |
+| `route_food` | Always buy a food at a store (e.g. H Mart), or `home` |
 | `rate_substitution` | Feedback that ranks future substitutions |
 | `list_my_proposals` | Status of this agent's pending changes |
 
@@ -162,12 +234,14 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
 | Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
+| Products | `GET /products/search?q=&store=` · `GET /foods/unmapped?from=&to=` |
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` |
 | Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
+| Devices | `POST /pairing` · `POST /pair` (public) · `GET /devices` · `DELETE /devices/{id}` |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's export from the machine that has it:
@@ -203,5 +277,5 @@ unavailable items, so check the cart against the list.
 ## Current limits
 
 - Storage is JSON files, which is fine for one household.
-- The app's approval and undo screens and its sync client are app-side work,
-  still to come. The server endpoints are ready.
+- The app's pairing scanner, approval and undo screens, and its sync client
+  are app-side work, still to come. The server endpoints are ready.

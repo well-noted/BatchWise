@@ -25,7 +25,7 @@ object Stores {
      * garden" for Italian seasoning. Agents can set it with map_product
      * (store_id "home").
      */
-    const val HOME = "home"
+    const val HOME = io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder.HOME_STORE
     const val HOME_NAME = "From home"
 
     private const val META_NAMES = "store_names"

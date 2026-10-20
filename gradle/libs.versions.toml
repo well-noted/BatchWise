@@ -19,6 +19,7 @@ coil = "3.6.3"
 coroutines = "1.11.0"
 exifinterface = "1.4.2"
 junit = "4.13.2"
+qrcodegen = "1.8.0"
 
 [libraries]
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
@@ -42,6 +43,7 @@ ktor-client-cio = { module = "io.ktor:ktor-client-cio" }
 ktor-server-test-host = { module = "io.ktor:ktor-server-test-host" }
 mcp-server = { module = "io.modelcontextprotocol:kotlin-sdk-server", version.ref = "mcp" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
+qrcodegen = { module = "io.nayuki:qrcodegen", version.ref = "qrcodegen" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 
 sqldelight-android-driver = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }

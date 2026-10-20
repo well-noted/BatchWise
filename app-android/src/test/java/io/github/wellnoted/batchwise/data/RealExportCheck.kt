@@ -52,7 +52,7 @@ class RealExportCheck {
             io.github.wellnoted.batchwise.server.foods.UsdaDatabase.open(foods.toPath()),
         )
         val port = java.net.ServerSocket(0).use { it.localPort }
-        val config = io.github.wellnoted.batchwise.server.Config(dir, "127.0.0.1", port, listOf("127.0.0.1"), "bw_t", false, foods.toPath())
+        val config = io.github.wellnoted.batchwise.server.Config(dir, "127.0.0.1", port, listOf("127.0.0.1"), "bw_t", false, foods.toPath(), null, "Test")
         val engine = io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO, host = "127.0.0.1", port = port) {
             batchWiseModule(service, config, PageFetcher(false))
         }.start(wait = false)

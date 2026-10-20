@@ -151,13 +151,29 @@ object RecipeMatching {
      * food's default role, so imported recipes become balanceable. Lines that
      * already have a food are left alone.
      */
-    fun apply(recipe: Recipe, matcher: IngredientMatcher, catalog: FoodCatalog): RecipeMatchResult {
+    fun apply(recipe: Recipe, matcher: IngredientMatcher, catalog: FoodCatalog): RecipeMatchResult =
+        apply(recipe, catalog, matcher::match)
+
+    /**
+     * Matches every distinct unmatched name across [recipes] once, then
+     * applies the results to each recipe. Use this for whole-library passes:
+     * 4,600 recipes share only a few hundred names.
+     */
+    fun applyAll(recipes: List<Recipe>, matcher: IngredientMatcher, catalog: FoodCatalog): List<RecipeMatchResult> {
+        val byName = recipes.asSequence().flatMap { it.ingredients.asSequence() }.filter { it.foodId == null }
+            .map { it.name }.distinctBy(IngredientMatcher::normalizeName)
+            .associate { IngredientMatcher.normalizeName(it) to matcher.match(it) }
+        return recipes.map { r -> apply(r, catalog) { name -> byName.getValue(IngredientMatcher.normalizeName(name)) } }
+    }
+
+    /** As [apply], with matches supplied by [lookup], e.g. a cache of per-name results. */
+    fun apply(recipe: Recipe, catalog: FoodCatalog, lookup: (String) -> IngredientMatch): RecipeMatchResult {
         var matched = 0
         val review = linkedMapOf<String, IngredientMatch>()
         val unitProblems = mutableListOf<String>()
         val ingredients = recipe.ingredients.map { ing ->
             if (ing.foodId != null) return@map ing
-            val m = matcher.match(ing.name)
+            val m = lookup(ing.name)
             val food = m.foodId?.let(catalog::food)
             if (food == null) {
                 review.getOrPut(IngredientMatcher.normalizeName(ing.name)) { m }

@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.server
 
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
+import io.github.wellnoted.batchwise.core.cart.PriceProvider
 import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.cart.CartPushes
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
@@ -30,6 +31,13 @@ import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.shopping.Stock
 import io.github.wellnoted.batchwise.server.auth.Access
 import io.github.wellnoted.batchwise.core.state.Domain
+import io.github.wellnoted.batchwise.core.state.SyncBatch
+import io.github.wellnoted.batchwise.core.state.SyncChanges
+import io.github.wellnoted.batchwise.core.state.SyncConflict
+import io.github.wellnoted.batchwise.core.state.SyncEvent
+import io.github.wellnoted.batchwise.core.state.SyncPush
+import io.github.wellnoted.batchwise.core.state.SyncPushResult
+import io.github.wellnoted.batchwise.core.state.SyncSnapshot
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Change
@@ -57,33 +65,6 @@ data class SubmitResult(
     val seq: Long? = null,
 )
 
-@Serializable
-data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data: HouseholdData)
-
-@Serializable
-data class SyncEvent(val seq: Long, val id: String, val at: String, val actorName: String, val deviceId: String?, val summary: String, val changes: List<Change>)
-
-@Serializable
-data class SyncChanges(val events: List<SyncEvent>, val lastSeq: Long)
-
-@Serializable
-data class SyncBatch(val summary: String, val at: String, val changes: List<Change>)
-
-@Serializable
-data class SyncPush(val deviceId: String, val baseSeq: Long, val batches: List<SyncBatch>)
-
-@Serializable
-data class SyncConflict(
-    val batch: Int,
-    val summary: String,
-    val keys: List<String>,
-    /** "server" means the device's batch was skipped. "device" means it applied over the newer-looking server change. */
-    val winner: String,
-    val serverEvents: List<String>,
-)
-
-@Serializable
-data class SyncPushResult(val applied: List<Long>, val conflicts: List<SyncConflict>, val lastSeq: Long)
 
 @Serializable
 data class PortionView(
@@ -99,7 +80,24 @@ data class PortionView(
 )
 
 @Serializable
-data class FoodChoice(val foodId: String, val name: String)
+data class UnmappedFood(val foodId: String, val name: String, val storeId: String, val recipes: Int)
+
+/** A food offered as a match, with enough detail for an agent or a person to pick without another lookup. */
+@Serializable
+data class FoodChoice(
+    val foodId: String,
+    val name: String,
+    val kcalPer100g: Double? = null,
+    val proteinPer100g: Double? = null,
+    val category: String? = null,
+    /** "foundation", "sr_legacy" or null for household foods. */
+    val dataType: String? = null,
+)
+
+fun foodChoice(foodId: String, name: String, catalog: FoodCatalog): FoodChoice {
+    val f = catalog.food(foodId)
+    return FoodChoice(foodId, name, f?.per100g?.kcal, f?.per100g?.proteinG, f?.category, f?.source?.dataType)
+}
 
 @Serializable
 data class ReviewItem(val name: String, val occurrences: Int, val candidates: List<FoodChoice>)
@@ -125,6 +123,8 @@ class BatchWiseService(
     val store: FileStore,
     /** The bundled USDA database, if present. */
     val usda: UsdaDatabase? = null,
+    /** Live product search by store id. Empty unless credentials are configured (e.g. Walmart.io). */
+    val priceProviders: Map<String, PriceProvider> = emptyMap(),
     private val clock: Clock = Clock.systemUTC(),
 ) {
 
@@ -225,20 +225,26 @@ class BatchWiseService(
      */
     suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
         requireDevice(principal)
-        val applied = mutableListOf<Long>()
         val conflicts = mutableListOf<SyncConflict>()
+        val accepted = mutableListOf<FileStore.Pending>()
+        // Decide every batch first, then commit the accepted ones together (one disk write).
+        // Only other devices' events count as conflicts, so batches in this push can't conflict with each other.
+        val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
+        val now = snapshot
         push.batches.forEachIndexed { i, batch ->
             require(batch.changes.isNotEmpty()) { "batch $i is empty" }
-            val keys = batch.changes.flatMap { it.keys(snapshot) }.toSet()
-            val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId && it.keys.any(keys::contains) }
-            val newest = others.maxByOrNull { it.at }
+            val keys = batch.changes.flatMap { it.keys(now) }.toSet()
+            val touching = others.filter { it.keys.any(keys::contains) }
+            val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
+            val newest = touching.maxByOrNull { it.at }
             if (newest != null && newest.at > batch.at) {
-                conflicts += SyncConflict(i, batch.summary, others.flatMap { it.keys.filter(keys::contains) }.distinct(), "server", others.map { it.id })
+                conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id })
                 return@forEachIndexed
             }
-            if (newest != null) conflicts += SyncConflict(i, batch.summary, others.flatMap { it.keys.filter(keys::contains) }.distinct(), "device", others.map { it.id })
-            applied += store.commit(principal.id, principal.name, batch.summary, batch.changes, batch.at, deviceId = push.deviceId).seq
+            if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, batch.changes, batch.at, push.deviceId)
         }
+        val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
         return SyncPushResult(applied, conflicts, store.lastSeq)
     }
 
@@ -281,6 +287,38 @@ class BatchWiseService(
     private fun calculator(s: Snapshot = snapshot) =
         PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s))
 
+    // ---- Products ----
+
+    fun priceProvider(storeId: String): PriceProvider =
+        priceProviders[storeId] ?: throw NotFoundException(
+            "no product search is configured for '$storeId'. Browse the store's site instead and pass the product link to map_product",
+        )
+
+    /**
+     * Foods that recipes use but that have no product at the store they'd be
+     * bought from, most-used first. Foods routed or mapped to the home store
+     * are skipped, because they're never bought. Pass a date range to only
+     * count recipes planned in it.
+     */
+    fun unmappedFoods(from: IsoDate? = null, to: IsoDate? = null, limit: Int = 100): List<UnmappedFood> {
+        val s = snapshot
+        val h = s.data.household
+        val recipeIds = if (from != null) plan(from, to ?: from).mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.toSet() else null
+        val recipes = s.library.recipes.filter { recipeIds == null || it.id in recipeIds }
+        val home = ShoppingListBuilder.HOME_STORE
+        val homeFoods = h.products.filter { it.storeId == home }.map { it.foodId }.toSet()
+        val catalog = catalog(s)
+        return recipes.flatMap { r -> r.ingredients.mapNotNull { it.foodId }.distinct().map { it to r.id } }
+            .groupBy({ it.first }, { it.second })
+            .mapNotNull { (foodId, rs) ->
+                val store = h.routing.byFood[foodId] ?: if (foodId in homeFoods) home else h.routing.defaultStoreId
+                if (store == home || h.products.any { it.foodId == foodId && it.storeId == store }) return@mapNotNull null
+                UnmappedFood(foodId, catalog.food(foodId)?.name ?: foodId, store, rs.distinct().size)
+            }
+            .sortedWith(compareByDescending<UnmappedFood> { it.recipes }.thenBy { it.name })
+            .take(limit.coerceIn(1, 1000))
+    }
+
     // ---- Ingredient matching ----
 
     fun matcher(s: Snapshot = snapshot): IngredientMatcher {
@@ -304,12 +342,12 @@ class BatchWiseService(
         val m = matcher(s)
         val catalog = catalog(s)
         val targets = if (recipeIds == null) s.library.recipes else recipeIds.map { recipe(it) }
-        val results = targets.map { RecipeMatching.apply(it, m, catalog) }
+        val results = RecipeMatching.applyAll(targets, m, catalog)
         val changed = results.filter { it.matched > 0 }
         val occurrences = targets.flatMap { r -> r.ingredients.filter { it.foodId == null }.map { IngredientMatcher.normalizeName(it.name) } }
             .groupingBy { it }.eachCount()
         val review = results.flatMap { it.review }.distinctBy { IngredientMatcher.normalizeName(it.name) }
-            .map { r -> ReviewItem(r.name, occurrences[IngredientMatcher.normalizeName(r.name)] ?: 1, r.candidates.map { FoodChoice(it.foodId, it.name) }) }
+            .map { r -> ReviewItem(r.name, occurrences[IngredientMatcher.normalizeName(r.name)] ?: 1, r.candidates.map { foodChoice(it.foodId, it.name, catalog) }) }
             .sortedByDescending { it.occurrences }
         val submitted = if (apply && changed.isNotEmpty()) {
             submit(principal, "Match ingredients in ${changed.size} recipes", changed.map { Change.UpsertRecipe(it.recipe) })
@@ -326,9 +364,19 @@ class BatchWiseService(
     }
 
     /** Confirms what an ingredient name means, everywhere it appears, and remembers it. */
-    suspend fun confirmMatch(principal: Principal, name: String, foodId: String): SubmitResult {
-        val food = catalog().food(foodId) ?: throw NotFoundException("food $foodId")
-        return submit(principal, "Match '$name'", listOf(Change.RememberMatch(name, food.id, food.name, food.defaultRole)))
+    suspend fun confirmMatch(principal: Principal, name: String, foodId: String): SubmitResult =
+        confirmMatches(principal, listOf(name to foodId))
+
+    /** Confirms many names at once, as one change set: one proposal or one audit event. */
+    suspend fun confirmMatches(principal: Principal, pairs: List<Pair<String, String>>): SubmitResult {
+        require(pairs.isNotEmpty()) { "no matches given" }
+        val catalog = catalog()
+        val changes = pairs.map { (name, foodId) ->
+            val food = catalog.food(foodId) ?: throw NotFoundException("food $foodId (for '$name')")
+            Change.RememberMatch(name, food.id, food.name, food.defaultRole)
+        }
+        val summary = if (pairs.size == 1) "Match '${pairs[0].first}'" else "Match ${pairs.size} ingredient names"
+        return submit(principal, summary, changes)
     }
 
     /** Scaled portions of a recipe for the given people at a date and occasion, without planning it. */

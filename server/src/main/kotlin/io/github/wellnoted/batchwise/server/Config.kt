@@ -20,6 +20,12 @@ data class Config(
     val allowPrivateFetch: Boolean,
     /** The USDA database from tools/usda-builder. Optional: without it, only library foods can be matched. */
     val foodsDb: Path,
+    /** The address phones use to reach this server, e.g. `https://nas.tail1234.ts.net`. Goes into pairing QR codes. */
+    val publicUrl: String?,
+    /** Shown on the phone when pairing. */
+    val serverName: String,
+    /** Walmart.io affiliate credentials. All three are needed for product search; without them it's off. */
+    val walmart: WalmartIoConfig? = null,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -34,6 +40,35 @@ data class Config(
             allowPrivateFetch = env["BATCHWISE_ALLOW_PRIVATE_FETCH"].toBoolean(),
             foodsDb = env["BATCHWISE_FOODS_DB"]?.let { Paths.get(it) }
                 ?: Paths.get(env["BATCHWISE_DATA_DIR"] ?: "data").resolve("foods.sqlite"),
+            publicUrl = env["BATCHWISE_PUBLIC_URL"]?.takeIf { it.isNotBlank() }?.trimEnd('/'),
+            serverName = env["BATCHWISE_NAME"]?.takeIf { it.isNotBlank() } ?: "BatchWise",
+            walmart = WalmartIoConfig.fromEnv(env),
         )
+    }
+}
+
+data class WalmartIoConfig(
+    val consumerId: String,
+    val keyVersion: String,
+    /** Path to the PEM private key whose public half is uploaded to Walmart.io. */
+    val privateKey: Path,
+    /** Optional Impact publisher id, only needed for referral fees. */
+    val publisherId: String? = null,
+    /** Overridable for testing against a stub. */
+    val apiBase: String = io.github.wellnoted.batchwise.core.cart.WalmartIoItems.API_BASE,
+) {
+    override fun toString() = "WalmartIoConfig(consumerId=$consumerId, keyVersion=$keyVersion, privateKey=$privateKey)"
+
+    companion object {
+        fun fromEnv(env: Map<String, String>): WalmartIoConfig? {
+            val id = env["BATCHWISE_WALMART_CONSUMER_ID"]?.takeIf { it.isNotBlank() } ?: return null
+            val version = env["BATCHWISE_WALMART_KEY_VERSION"]?.takeIf { it.isNotBlank() } ?: return null
+            val key = env["BATCHWISE_WALMART_PRIVATE_KEY"]?.takeIf { it.isNotBlank() } ?: return null
+            return WalmartIoConfig(
+                id.trim(), version.trim(), Paths.get(key.trim()),
+                env["BATCHWISE_WALMART_PUBLISHER_ID"]?.takeIf { it.isNotBlank() },
+                env["BATCHWISE_WALMART_API_BASE"]?.takeIf { it.isNotBlank() } ?: io.github.wellnoted.batchwise.core.cart.WalmartIoItems.API_BASE,
+            )
+        }
     }
 }

@@ -10,5 +10,11 @@ services:
     environment:
       # Host names your devices use to reach the server, e.g. your Tailscale name.
       BATCHWISE_ALLOWED_HOSTS: "nas.your-tailnet.ts.net"
+      # How phones reach the server; goes into pairing QR codes (`batchwise-server pair`).
+      BATCHWISE_PUBLIC_URL: "https://nas.your-tailnet.ts.net"
+      # Optional Walmart.io product search (see docs/SERVER.md):
+      # BATCHWISE_WALMART_CONSUMER_ID: ""
+      # BATCHWISE_WALMART_KEY_VERSION: "1"
+      # BATCHWISE_WALMART_PRIVATE_KEY: "/data/walmart_private.pem"
     # The container runs as uid 10001. If ./data isn't writable by it, set your NAS user instead:
     # user: "1026:100"
