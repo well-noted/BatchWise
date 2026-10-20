@@ -39,6 +39,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Share a Walmart product from the Walmart app to map it to a food on the list. -->
+        <activity
+            android:name=".ShareProductActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="Map to BatchWise"
+            android:taskAffinity="io.github.wellnoted.batchwise.share"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
