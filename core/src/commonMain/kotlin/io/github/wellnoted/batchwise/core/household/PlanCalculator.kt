@@ -49,6 +49,15 @@ sealed interface PlanProblem {
         override fun describe() = "'$recipeTitle' was scaled by servings, not portioned to targets ($reason)"
     }
 
+    /**
+     * The recipe's linked ingredients and its stated nutrition disagree, or
+     * the stated numbers don't add up. Portions used the more trustworthy
+     * side ([reason] says which); the links are worth checking.
+     */
+    data class NutritionInDoubt(override val entryId: String, val recipeTitle: String, val reason: String) : PlanProblem {
+        override fun describe() = "'$recipeTitle': $reason"
+    }
+
     @Deprecated("No longer produced: unportionable recipes are scaled by servings (ScaledByServings).")
     data class Unscalable(override val entryId: String, val reason: String) : PlanProblem {
         override fun describe() = "Plan entry $entryId can't be scaled: $reason"
@@ -92,6 +101,7 @@ class PlanCalculator(
                 .getOrNull()
         }
         fallbackReason?.let { problems += PlanProblem.ScaledByServings(entry.id, recipe.title, it) }
+        portions.firstOrNull()?.solution?.basis?.takeIf { it.inDoubt }?.let { problems += PlanProblem.NutritionInDoubt(entry.id, recipe.title, it.reason) }
         return EntryPortions(entry, recipe, portions, byServings)
     }
 

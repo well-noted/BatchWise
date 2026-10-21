@@ -66,6 +66,16 @@ warning in the MCP instructions, and a warning on every `search_foods`,
 Recipes that can't be portioned are still scaled by servings (the recipe
 as written × servings ÷ its servings), so shopping lists stay complete.
 
+**Which numbers portions use.** A recipe's linked ingredients are used when
+they account for its stated per-serving calories (within 25%), because only
+they can balance protein, carbs and fat. When they fall short because lines
+aren't linked yet, the recipe's stated nutrition (e.g. the other app's) sizes
+the whole recipe to each person's calories, with macros in the recipe's own
+ratio. If everything is linked and still disagrees, or the stated numbers
+don't add up themselves, the more trustworthy side is used and the recipe is
+flagged (`NutritionInDoubt`). Portions report this as `basis` (`ingredients`
+or `declared`) with a `basisReason`.
+
 With the database in place:
 
 1. Run `POST /api/match`, or ask an agent to run `match_ingredients`. This

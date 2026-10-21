@@ -110,4 +110,54 @@ class PortionSolverTest {
         assertEquals(expectedChicken, plan.lines[0].totalGrams!!, 1e-6)
         assertEquals(null, plan.lines[5].total)
     }
+
+    // ---- Stated nutrition (e.g. the other app's per-serving numbers) ----
+
+    private fun stated(kcal: Double, p: Double, c: Double, f: Double) =
+        io.github.wellnoted.batchwise.core.nutrition.Nutrients(kcal = kcal, proteinG = p, carbsTotalG = c, fatG = f)
+
+    @Test
+    fun statedNutritionScalesAWholeRecipeWithNoLinks() {
+        val unlinked = Fixtures.bowl.copy(
+            ingredients = Fixtures.bowl.ingredients.map { it.copy(foodId = null) },
+            declaredNutritionPerServing = stated(500.0, 40.0, 50.0, 15.5),
+        )
+        val s = PortionSolver.solve(ResolvedRecipe.resolve(unlinked, Fixtures.catalog), MacroProfile.HIGH_PROTEIN.target(750.0))
+        assertEquals(NutritionBasis.DECLARED, s.basis.basis)
+        assertTrue(!s.basis.inDoubt)
+        assertEquals(1.5, s.scale, 1e-9)
+        assertTrue(s.multipliers.all { it == 1.5 })
+        assertEquals(60.0, s.nutrients.proteinG, 1e-9, "macros keep the recipe's ratio")
+        // 600 g of chicken for 4 servings, 1.5 servings' worth: 225 g.
+        assertEquals(225.0, s.quantities()[0]!!, 1e-9)
+        assertEquals(1500.0, s.rounded(servings = 2.0).nutrients.kcal, 1e-9)
+    }
+
+    @Test
+    fun linkedIngredientsWinWhenTheyMatchTheStatedCalories() {
+        // The bowl's pepper isn't linked, but that doesn't move calories.
+        val bowl = Fixtures.bowl.copy(declaredNutritionPerServing = stated(540.0, 42.0, 62.0, 12.0))
+        val s = PortionSolver.solve(ResolvedRecipe.resolve(bowl, Fixtures.catalog), MacroProfile.HIGH_PROTEIN.target(700.0))
+        assertEquals(NutritionBasis.INGREDIENTS, s.basis.basis)
+        assertEquals(ScalingMode.BALANCED, s.mode)
+    }
+
+    @Test
+    fun disagreementIsFlaggedAndTheTrustworthySideUsed() {
+        val target = MacroProfile.HIGH_PROTEIN.target(700.0)
+        // Everything that matters is linked, yet it comes to 534 kcal against a stated 350: a bad link is likely.
+        val off = Fixtures.bowl.copy(declaredNutritionPerServing = stated(350.0, 30.0, 35.0, 10.0))
+        val a = PortionSolver.solve(ResolvedRecipe.resolve(off, Fixtures.catalog), target)
+        assertEquals(NutritionBasis.DECLARED, a.basis.basis)
+        assertTrue(a.basis.inDoubt && a.basis.reason.contains("52% off"), a.basis.reason)
+
+        // Stated numbers that don't add up themselves (350 kcal from 90 g protein): keep the links, but say so.
+        val allLinked = Fixtures.bowl.copy(
+            ingredients = Fixtures.bowl.ingredients.filter { it.foodId != null },
+            declaredNutritionPerServing = stated(350.0, 90.0, 35.0, 10.0),
+        )
+        val b = PortionSolver.solve(ResolvedRecipe.resolve(allLinked, Fixtures.catalog), target)
+        assertEquals(NutritionBasis.INGREDIENTS, b.basis.basis)
+        assertTrue(b.basis.inDoubt)
+    }
 }

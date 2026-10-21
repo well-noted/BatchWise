@@ -1,7 +1,9 @@
 package io.github.wellnoted.batchwise.core.scaling
 
 import io.github.wellnoted.batchwise.core.macros.MacroTarget
+import io.github.wellnoted.batchwise.core.nutrition.Nutrient
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.recipe.ResolveIssue
 import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import kotlinx.serialization.Serializable
@@ -15,6 +17,19 @@ enum class ScalingMode {
     /** Scale ingredient roles independently to approach the P/C/F target within bounds. */
     BALANCED,
 }
+
+/** Whose nutrition numbers a portion is sized from. */
+@Serializable
+enum class NutritionBasis {
+    /** Computed from linked ingredients. Only this can balance macros. */
+    INGREDIENTS,
+
+    /** The recipe's own per-serving numbers (e.g. the other app's), scaling the whole recipe to kcal. */
+    DECLARED,
+}
+
+/** Which numbers to trust for a recipe, and why. */
+data class BasisChoice(val basis: NutritionBasis, val reason: String, val inDoubt: Boolean = false)
 
 @Serializable
 data class SolverOptions(
@@ -45,6 +60,7 @@ data class PortionSolution(
     val scale: Double,
     val multipliers: List<Double>,
     val nutrients: Nutrients,
+    val basis: BasisChoice = BasisChoice(NutritionBasis.INGREDIENTS, "all ingredients linked"),
 ) {
     val kcalError: Double get() = if (target.kcal == 0.0) 0.0 else (nutrients.kcal - target.kcal) / target.kcal
     val proteinDiffG: Double get() = nutrients.proteinG - target.proteinG
@@ -73,7 +89,57 @@ data class PortionSolution(
  */
 object PortionSolver {
 
+    /** Above this gap between computed and stated kcal, one of them is wrong. */
+    const val DISAGREEMENT = 0.25
+
+    /** Stated kcal more than this far from what the stated macros imply is itself in doubt. */
+    const val INCONSISTENT = 0.15
+
+    /**
+     * Picks the numbers to size portions from. Linked ingredients win when
+     * they account for the recipe's stated calories (within [DISAGREEMENT]),
+     * because only they can balance macros; an unlinked pinch of pepper
+     * doesn't matter. When they fall short because lines aren't linked yet,
+     * or disagree even though everything is linked, the stated per-serving
+     * numbers are used, unless those don't add up themselves. A recipe with
+     * no stated nutrition uses whatever is linked. Null means neither is usable.
+     */
+    fun chooseBasis(resolved: ResolvedRecipe): BasisChoice? {
+        val declared = resolved.recipe.declaredNutritionPerServing?.takeIf { it.kcal > 0 }
+        val linkedKcal = resolved.perServing.kcal
+        val unlinked = resolved.warnings.count { it.issue != ResolveIssue.UNMEASURED }
+        val deviation = resolved.declaredKcalDeviation
+        val macrosKnown = declared != null && listOf(Nutrient.PROTEIN, Nutrient.CARBS, Nutrient.FAT).all(declared::isKnown)
+        val consistent = declared == null || !macrosKnown || abs(declared.atwaterNetKcal / declared.kcal - 1) <= INCONSISTENT
+        val pct = deviation?.let { "${(abs(it) * 100).toInt()}%" }
+        val lines = "$unlinked ingredient${if (unlinked == 1) "" else "s"}"
+        return when {
+            declared == null ->
+                if (linkedKcal > 0) BasisChoice(NutritionBasis.INGREDIENTS, if (unlinked == 0) "all ingredients linked" else "linked ingredients only; $lines not linked") else null
+            linkedKcal > 0 && abs(deviation!!) <= DISAGREEMENT ->
+                BasisChoice(NutritionBasis.INGREDIENTS, if (unlinked == 0) "all ingredients linked" else "linked ingredients match the stated calories; $lines not linked")
+            // Unlinked lines can explain falling short, never overshooting.
+            unlinked > 0 && deviation!! < 0 && consistent ->
+                BasisChoice(NutritionBasis.DECLARED, "$lines not linked to foods, so the recipe's stated nutrition was used")
+            consistent ->
+                BasisChoice(NutritionBasis.DECLARED, "linked ingredients come to $pct off the recipe's stated calories, so the stated nutrition was used; check the ingredient links", inDoubt = true)
+            linkedKcal > 0 && unlinked == 0 ->
+                BasisChoice(NutritionBasis.INGREDIENTS, "the recipe's stated nutrition doesn't add up, so linked ingredients were used", inDoubt = true)
+            else ->
+                BasisChoice(NutritionBasis.DECLARED, "the recipe's stated calories don't match its stated macros, and $lines aren't linked; check both", inDoubt = true)
+        }
+    }
+
     fun solve(resolved: ResolvedRecipe, target: MacroTarget, options: SolverOptions = SolverOptions()): PortionSolution {
+        val choice = chooseBasis(resolved)
+            ?: throw IllegalArgumentException("recipe '${resolved.recipe.title}' has no resolvable energy")
+        require(target.kcal >= 0) { "negative target" }
+        if (choice.basis == NutritionBasis.DECLARED) {
+            // One factor for every line, from the stated kcal. Macros keep the recipe's own ratios.
+            val declared = resolved.recipe.declaredNutritionPerServing!!
+            val s = target.kcal / declared.kcal
+            return PortionSolution(resolved, target, ScalingMode.WHOLE, s, List(resolved.lines.size) { s }, declared * s, choice)
+        }
         val base = resolved.perServing
         require(base.kcal > 0) { "recipe '${resolved.recipe.title}' has no resolvable energy" }
         require(target.kcal >= 0) { "negative target" }
@@ -144,7 +210,7 @@ object PortionSolver {
         val multipliers = List(lines.size) { i -> if (groupOf[i] >= 0) x[groupOf[i]] else s }
         val nutrients = Nutrients.sum(lines.mapIndexed { i, l -> l.nutrientsPerServing * multipliers[i] })
         val mode = if (groupKeys.isEmpty()) ScalingMode.WHOLE else options.mode
-        return PortionSolution(resolved, target, mode, s, multipliers, nutrients)
+        return PortionSolution(resolved, target, mode, s, multipliers, nutrients, choice)
     }
 
     /** The roles in this recipe that balancing can move. When empty, only whole scaling is possible. */

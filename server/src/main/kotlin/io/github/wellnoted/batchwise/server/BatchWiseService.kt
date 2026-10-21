@@ -105,6 +105,9 @@ data class PortionView(
     /** How the portion was made; `servings` means the recipe as written × servings ÷ recipe servings. */
     val mode: String,
     val ingredients: List<String>,
+    /** `ingredients` (linked foods, can balance macros) or `declared` (the recipe's stated per-serving nutrition). Null for `servings`. */
+    val basis: String? = null,
+    val basisReason: String? = null,
 )
 
 @Serializable
@@ -510,6 +513,8 @@ class BatchWiseService(
                 (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") +
                     l.name + (l.prep?.let { ", $it" } ?: "")
             },
+            basis = p.solution.basis.basis.name.lowercase(),
+            basisReason = p.solution.basis.reason,
         )
     } + ep.byServings.map { a ->
         val factor = ep.servingsFactor(a)
