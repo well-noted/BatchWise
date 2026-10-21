@@ -42,8 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.household.MealSource
-import io.github.wellnoted.batchwise.data.MealCategory
-import io.github.wellnoted.batchwise.data.RecipeGroups
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.data.RecipeSummary
 import java.io.File
 

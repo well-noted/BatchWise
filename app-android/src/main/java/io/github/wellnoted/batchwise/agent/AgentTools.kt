@@ -20,9 +20,15 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.AppJson
 import io.github.wellnoted.batchwise.data.RangeList
-import io.github.wellnoted.batchwise.data.MealCategory
-import io.github.wellnoted.batchwise.data.RecipeGroups
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.data.Categories
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
+import io.github.wellnoted.batchwise.data.Extras
+import io.github.wellnoted.batchwise.data.HouseholdFoods
 import io.github.wellnoted.batchwise.data.Stores
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -117,6 +123,33 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("route_food", "Always buy a food at a store (store_id from list_stores or add_store, or 'home' for things never bought). Omit store_id to go back to the default store.") {
             str("food_id", "Food id", required = true); str("store_id", "Store id")
         },
+        spec(
+            "add_to_list",
+            "Add things to buy that no recipe asks for (decaf coffee, toilet paper, birthday candles), as one change. They show on the shopping list with recipe needs. " +
+                "Give a food_id (search_foods, or add_food for household goods) when it should merge with recipe needs and use mapped products for cart links.",
+        ) {
+            arr("items", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}", required = true)
+        },
+        spec("list_extra_items", "Everything added to the shopping list by hand, with ids, including items kept between trips and ones for later dates.") {},
+        spec("remove_from_list", "Take hand-added items off the shopping list by id (from list_extra_items), as one change.") {
+            strArray("ids", "Extra item ids", required = true)
+        },
+        spec(
+            "add_food",
+            "Add a household food for something search_foods can't find (a brand of curry paste, a local bakery's bread, or household goods like toilet paper), so it gets a food_id for routing, products, lists and recipes. " +
+                "Give per-100 g nutrition from the label when you know it; leave it out rather than guess, and recipes then fall back to their stated nutrition. " +
+                "Optionally link ingredient names to it (match_names) and set its store (store_id) in the same change. Pass an existing household food_id to update it.",
+        ) {
+            str("name", "What it is, e.g. 'Mae Ploy red curry paste'", required = true); str("food_id", "Only to update an existing household food")
+            num("kcal", "kcal per 100 g"); num("protein_g", "Protein g per 100 g"); num("carbs_g", "Total carbs g per 100 g"); num("fat_g", "Fat g per 100 g")
+            num("fiber_g", "Fiber g per 100 g"); num("sugar_g", "Sugar g per 100 g"); num("sodium_mg", "Sodium mg per 100 g")
+            str("role", "PROTEIN, CARB, FAT, VEG, FLAVOR (default) or FIXED: how portioning may scale it")
+            str("store_section", "Aisle for shopping lists, e.g. 'International' or 'Household'"); str("category", "e.g. 'Sauces and condiments'")
+            strArray("allergens", "Any of DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL. Shown as unconfirmed until a person checks.")
+            obj("grams_per", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert")
+            num("density_g_per_ml", "Grams per ml, so cups and spoons convert")
+            strArray("match_names", "Ingredient names (as in recipes) that mean this food"); str("store_id", "Store it's always bought at (from list_stores), or 'home'")
+        },
     )
 
     fun execute(name: String, input: JsonObject): ToolOutcome = try {
@@ -138,6 +171,14 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "list_stores" -> listStores()
             "add_store" -> addStore(input)
             "route_food" -> routeFood(input)
+            "add_to_list" -> addToList(input)
+            "list_extra_items" -> ToolOutcome(AppJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), store.extras()), "Listed hand-added items")
+            "remove_from_list" -> {
+                val ids = input.strings("ids").ifEmpty { throw ToolInputError("ids is empty") }
+                val undo = runCatching { Extras.remove(store, ids) }.getOrElse { throw ToolInputError(it.message ?: "couldn't remove") }
+                ToolOutcome(buildJsonObject { put("removed", ids.size) }, if (ids.size == 1) "Removed an item from the list" else "Removed ${ids.size} items from the list", undo)
+            }
+            "add_food" -> addFood(input)
             else -> throw ToolInputError("unknown tool $name")
         }
     } catch (e: Exception) {
@@ -207,7 +248,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         ids.forEach { if (store.recipe(it) == null) throw ToolInputError("no recipe $it") }
         val raw = a.str("category")
         val category = if (raw.equals("none", true)) null else MealCategory.parse(raw) ?: throw ToolInputError("category is breakfast, main, snack or none")
-        val changes = MealCategory.set(store, ids, category)
+        val changes = Categories.set(store, ids, category)
         return ToolOutcome(
             buildJsonObject { put("categorized", ids.size); put("category", category?.name?.lowercase() ?: "none") },
             "Filed ${ids.size} dish${if (ids.size == 1) "" else "es"} under ${category?.label ?: "the title guess"}", changes.lastOrNull(),
@@ -381,7 +422,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
 
     private fun listStores(): ToolOutcome {
         val h = store.household() ?: Household()
-        val all = Stores.all(h, Stores.localNames(store))
+        val all = Stores.all(h)
         val routed = Stores.foodsAt(h)
         return ToolOutcome(buildJsonObject {
             put("default_store_id", h.routing.defaultStoreId)
@@ -402,11 +443,63 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         return ToolOutcome(buildJsonObject { put("store_id", id); put("name", name.trim()) }, "Added store ${name.trim()}")
     }
 
+    private fun addToList(a: JsonObject): ToolOutcome {
+        val raw = (a["items"] as? JsonArray)?.takeIf { it.isNotEmpty() } ?: throw ToolInputError("items is required")
+        val items = raw.map { el ->
+            val o = el as? JsonObject ?: throw ToolInputError("each item is an object")
+            val unit = o.strOrNull("unit")?.let { MeasureUnit.parse(it) ?: runCatching { MeasureUnit.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputError("unknown unit '$it'") } ?: MeasureUnit.ITEM
+            ExtraItem(
+                id = Extras.newId(), name = o.str("name"), foodId = o.strOrNull("food_id"),
+                quantity = o.num("quantity")?.takeIf { it > 0 }?.let { Quantity(it, unit) },
+                storeId = o.strOrNull("store_id"), section = o.strOrNull("section"), note = o.strOrNull("note"),
+                keep = (o["keep"] as? JsonPrimitive)?.booleanOrNull == true, forDate = o.strOrNull("for_date"),
+            )
+        }
+        val (added, undo) = runCatching { Extras.add(store, catalog, items, addedBy = "assistant") }.getOrElse { throw ToolInputError(it.message ?: "couldn't add") }
+        return ToolOutcome(
+            buildJsonObject { put("added", AppJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), added)) },
+            if (added.size == 1) "Added ${added[0].name} to the list" else "Added ${added.size} items to the list", undo,
+        )
+    }
+
+    private fun addFood(a: JsonObject): ToolOutcome {
+        val name = a.str("name").trim()
+        val id = a.strOrNull("food_id") ?: HouseholdFoods.newId(store, name)
+        val existing = store.food(id)
+        if (a.strOrNull("food_id") != null && existing == null) throw ToolInputError("no household food '$id'; leave food_id out to add a new one")
+        val role = a.strOrNull("role")?.let { r -> runCatching { io.github.wellnoted.batchwise.core.recipe.Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputError("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
+        val traits = a.strings("allergens").map { t -> runCatching { io.github.wellnoted.batchwise.core.food.FoodTrait.valueOf(t.uppercase()) }.getOrElse { throw ToolInputError("unknown allergen '$t'") } }.toSet()
+        val gramsPer = (a["grams_per"] as? JsonObject)?.mapNotNull { (k, v) ->
+            val unit = MeasureUnit.parse(k) ?: throw ToolInputError("unknown unit '$k' in grams_per")
+            (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
+        }?.toMap().orEmpty()
+        val storeId = a.strOrNull("store_id")
+        if (storeId != null && storeId != Stores.HOME && Stores.all(store.household() ?: Household()).none { it.id == storeId }) throw ToolInputError("no store $storeId; add it with add_store first")
+        val food = io.github.wellnoted.batchwise.core.food.Food(
+            id = id, name = name,
+            per100g = Nutrients.of(a.num("kcal"), a.num("protein_g"), a.num("fat_g"), a.num("carbs_g"), a.num("fiber_g"), a.num("sugar_g"), a.num("sodium_mg")),
+            densityGPerMl = a.num("density_g_per_ml") ?: existing?.densityGPerMl,
+            unitWeightsG = existing?.unitWeightsG.orEmpty() + gramsPer,
+            traits = traits.ifEmpty { existing?.traits.orEmpty() },
+            defaultRole = role ?: existing?.defaultRole ?: io.github.wellnoted.batchwise.core.recipe.Role.FLAVOR,
+            storeSection = a.strOrNull("store_section") ?: existing?.storeSection,
+            category = a.strOrNull("category") ?: existing?.category,
+            aliases = existing?.aliases.orEmpty(),
+            source = io.github.wellnoted.batchwise.core.food.FoodSource("user"),
+            traitsVerified = traits.isEmpty() && existing?.traitsVerified != false,
+        )
+        val undo = HouseholdFoods.save(store, food, a.strings("match_names"), storeId)
+        return ToolOutcome(buildJsonObject {
+            put("food_id", food.id); put("name", food.name)
+            if (a.num("kcal") == null) put("note", "No calories given: recipes using it are sized from their stated nutrition until you add them.")
+        }, "Added food ${food.name}", undo)
+    }
+
     private fun routeFood(a: JsonObject): ToolOutcome {
         val food = catalog.food(a.str("food_id")) ?: throw ToolInputError("no food ${a.str("food_id")}")
         val h = store.household() ?: Household()
         val target = a.strOrNull("store_id")
-        if (target != null && target != Stores.HOME && Stores.all(h, Stores.localNames(store)).none { it.id == target })
+        if (target != null && target != Stores.HOME && Stores.all(h).none { it.id == target })
             throw ToolInputError("no store $target; add it with add_store first")
         val id = Stores.route(store, food.id, food.name, target, h.routing.defaultStoreId)
         return ToolOutcome(buildJsonObject { put("food_id", food.id); put("store_id", target ?: h.routing.defaultStoreId) },
@@ -438,6 +531,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         fun int(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "integer"); put("description", d) }, required)
         fun strArray(n: String, d: String, required: Boolean = false) =
             add(n, buildJsonObject { put("type", "array"); put("description", d); putJsonObject("items") { put("type", "string") } }, required)
+        fun arr(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "array"); put("description", d); put("items", buildJsonObject { put("type", "object") }) }, required)
         fun obj(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "object"); put("description", d) }, required)
     }
 

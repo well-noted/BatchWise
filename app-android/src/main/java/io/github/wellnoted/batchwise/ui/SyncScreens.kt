@@ -46,7 +46,7 @@ import java.time.format.DateTimeFormatter
 
 private val SYNCED_AT = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
-private class SyncInfo(val url: String, val connected: Boolean, val deviceId: String, val lastSeq: String?, val outbox: Long, val report: SyncReport?)
+private class SyncInfo(val url: String, val connected: Boolean, val deviceId: String, val lastSeq: String?, val outbox: Long, val report: SyncReport?, val warnings: List<String> = emptyList())
 
 /**
  * Connect this phone to the household's BatchWise server. Edits sync both
@@ -65,6 +65,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
             store.meta(SyncClient.META_URL).orEmpty(), syncConfigured(), SyncClient.deviceId(store),
             store.meta(SyncClient.META_LAST_SEQ), store.outboxSize(),
             store.meta(SyncClient.META_REPORT)?.let { runCatching { AppJson.decodeFromString(SyncReport.serializer(), it) }.getOrNull() },
+            SyncClient.warnings(store),
         )
     }
     var url by remember { mutableStateOf("") }
@@ -127,6 +128,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                 scanPairingCode(context) { link -> if (link != null) joining = link else context.toast("That isn't a BatchWise pairing code.") }
             }, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing code") }
             Text("Another phone in the household can show a pairing code under Add another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (i.connected && i.warnings.isNotEmpty()) ServerWarnings(i.warnings)
             if (i.connected) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

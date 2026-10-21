@@ -1,5 +1,7 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.wellnoted.batchwise.agent.AgentTools
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -57,11 +59,11 @@ class RecipeGroupsTest {
         val store = memoryStore()
         library(store)
         assertEquals(MealCategory.MAIN, MealCategory.of(store.recipe("imp-12")!!.tags, "Berry Yogurt Bowl"))
-        val ids = MealCategory.set(store, listOf("imp-10"), MealCategory.BREAKFAST)
+        val ids = Categories.set(store, listOf("imp-10"), MealCategory.BREAKFAST)
         listOf("imp-10", "imp-11", "imp-12").forEach { assertEquals(MealCategory.BREAKFAST, MealCategory.tagged(store.recipe(it)!!.tags), it) }
         assertNull(MealCategory.tagged(store.recipe("imp-20")!!.tags))
         // Changing it again replaces the tag rather than adding a second one.
-        MealCategory.set(store, listOf("imp-11"), MealCategory.SNACK)
+        Categories.set(store, listOf("imp-11"), MealCategory.SNACK)
         assertEquals(setOf("meal:snack"), store.recipe("imp-12")!!.tags)
         store.undo(store.latestUndoable()!!.localId)
         ids.reversed().forEach { store.undo(it) }

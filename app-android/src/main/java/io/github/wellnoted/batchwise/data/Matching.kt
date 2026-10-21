@@ -184,7 +184,8 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
         if (ing.quantity != null && ing.unit != null && food.grams(Quantity(ing.quantity!!, ing.unit!!)) == null) ing.name.trim() to ing.unit!!.symbol else null
     }.distinct()
 
-    fun isPortionable(r: Recipe): Boolean = ResolvedRecipe.resolve(r, catalog).perServing.kcal > 0
+    /** Linked ingredients or the recipe's stated nutrition give it calories to size portions from. */
+    fun isPortionable(r: Recipe): Boolean = io.github.wellnoted.batchwise.core.scaling.PortionSolver.chooseBasis(ResolvedRecipe.resolve(r, catalog)) != null
 
     companion object {
         /** Recipes per logged batch. Keeps each change_log row well under Android's 2 MB cursor window. */

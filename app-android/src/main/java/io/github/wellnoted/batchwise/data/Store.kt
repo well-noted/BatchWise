@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
@@ -28,17 +29,17 @@ import io.github.wellnoted.batchwise.db.Recipe as RecipeRow
 
 /** A recipe as the browse list needs it, without decoding the JSON. */
 data class RecipeSummary(
-    val id: String,
-    val title: String,
+    override val id: String,
+    override val title: String,
     val searchText: String,
-    val tags: Set<String>,
+    override val tags: Set<String>,
     val unmatchedCount: Int,
     val imagePath: String?,
     val prepMinutes: Int?,
-    val variantOf: String?,
+    override val variantOf: String?,
     /** Set when this recipe is a fork or variation of another ([io.github.wellnoted.batchwise.core.recipe.Recipe.parentId]). */
-    val parentId: String? = null,
-)
+    override val parentId: String? = null,
+) : io.github.wellnoted.batchwise.core.recipe.RecipeRef
 
 @Serializable
 data class StoredCandidate(val foodId: String, val name: String, val score: Double)
@@ -149,6 +150,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val foodIds = linkedSetOf<String>()
         val planIds = linkedSetOf<String>()
         val inventoryIds = linkedSetOf<String>()
+        val extraIds = linkedSetOf<String>()
         val recipes = linkedMapOf<String, Recipe>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
@@ -159,6 +161,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.DeletePlanEntry -> planIds += c.id
             is Change.UpsertInventoryItem -> inventoryIds += c.item.id
             is Change.DeleteInventoryItem -> inventoryIds += c.id
+            is Change.UpsertExtraItem -> extraIds += c.item.id
+            is Change.DeleteExtraItem -> extraIds += c.id
             is Change.RememberMatch -> {
                 // Every recipe with an unmatched line of this name. search_text holds normalised names.
                 val key = IngredientMatcher.normalizeName(c.name)
@@ -170,7 +174,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.AddSubstitutionFeedback, is Change.RemoveSubstitutionFeedback ->
                 throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
-            is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood -> Unit
+            is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
+            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore -> Unit
         }
         recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
         return Snapshot(
@@ -183,6 +188,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 plan = planIds.mapNotNull { id -> q.planEntryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlanEntry.serializer(), it) } },
                 inventory = inventoryIds.mapNotNull { id -> q.inventoryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(InventoryItem.serializer(), it) } },
                 ingredientMatches = confirmedMatches(),
+                extras = extraIds.mapNotNull { id -> q.extraJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(ExtraItem.serializer(), it) } },
             ),
         )
     }
@@ -196,6 +202,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         diff(before.library.foods, after.library.foods, { it.id }, { q.upsertFood(it.id, AppJson.encodeToString(Food.serializer(), it)) }, q::deleteFood)
         diff(before.data.plan, after.data.plan, { it.id }, { q.upsertPlanEntry(it.id, it.date, it.occasionId, AppJson.encodeToString(PlanEntry.serializer(), it)) }, q::deletePlanEntry)
         diff(before.data.inventory, after.data.inventory, { it.id }, { q.upsertInventory(it.id, AppJson.encodeToString(InventoryItem.serializer(), it)) }, q::deleteInventory)
+        diff(before.data.extras, after.data.extras, { it.id }, { q.upsertExtra(it.id, AppJson.encodeToString(ExtraItem.serializer(), it)) }, q::deleteExtra)
         if (after.data.household != before.data.household) q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
         val m0 = before.data.ingredientMatches
         val m1 = after.data.ingredientMatches
@@ -287,7 +294,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /** Replaces all household data with a server snapshot (first sync on an empty device). */
     fun replaceWith(snapshot: Snapshot) = write {
-        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeMatches()
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches()
         synchronized(recipeCache) { recipeCache.clear() }
         persist(Snapshot(), snapshot)
     }
@@ -414,6 +421,11 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun planEntries(from: IsoDate, to: IsoDate): List<PlanEntry> =
         q.planEntriesBetween(from, to).executeAsList().map { AppJson.decodeFromString(PlanEntry.serializer(), it) }
+
+    // ---- Extra list items ----
+
+    /** Things to buy that no recipe needs, for every list they apply to. */
+    fun extras(): List<ExtraItem> = q.allExtraJson().executeAsList().map { AppJson.decodeFromString(ExtraItem.serializer(), it) }
 
     // ---- Inventory ----
 

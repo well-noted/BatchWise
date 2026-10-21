@@ -57,15 +57,16 @@ fun ProductsScreen(onBack: () -> Unit) {
     var onlyMissing by rememberSaveable { mutableStateOf(true) }
     var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
-    var naming by remember { mutableStateOf<String?>(null) } // "" adds a store, an id renames it
+    var naming by remember { mutableStateOf<String?>(null) }
+    var addingFood by remember { mutableStateOf(false) } // "" adds a store, an id renames it
     var mapping by remember { mutableStateOf<FoodProducts?>(null) }
     var routing by remember { mutableStateOf<FoodProducts?>(null) }
-    val data by rememberQuery { Products.overview(store, catalog) to ((store.household() ?: Household()) to Stores.localNames(store)) }
+    val data by rememberQuery { Products.overview(store, catalog) to (store.household() ?: Household()) }
 
     ScreenScaffold("Stores & products", onBack) { pad ->
         val (foods, extra) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        val (household, names) = extra
-        val stores = Stores.all(household, names)
+        val household = extra
+        val stores = Stores.all(household)
         fun storeName(id: String) = if (id == Stores.HOME) Stores.HOME_NAME else stores.firstOrNull { it.id == id }?.name ?: id
         fun FoodProducts.at() = if (home != null) Stores.HOME else storeId
         val missing = foods.count { it.needsProduct }
@@ -87,9 +88,18 @@ fun ProductsScreen(onBack: () -> Unit) {
                             })
                         }
                         AssistChip({ naming = "" }, label = { Text("Add store") }, leadingIcon = { Icon(Icons.Outlined.Add, null) })
+                        AssistChip({ addingFood = true }, label = { Text("Add a food") }, leadingIcon = { Icon(Icons.Outlined.Add, null) })
                     }
                     storeFilter?.takeIf { it != Stores.HOME }?.let { id ->
-                        TextButton(onClick = { naming = id }) { Text("Rename ${storeName(id)}") }
+                        Row {
+                            TextButton(onClick = { naming = id }) { Text("Rename ${storeName(id)}") }
+                            if (id != household.routing.defaultStoreId) TextButton(onClick = {
+                                scope.launch {
+                                    val undo = withContext(Dispatchers.IO) { Stores.setDefault(c.store, id, storeName(id)) }
+                                    UndoBus.offer("${storeName(id)} is the default store", undo)
+                                }
+                            }) { Text("Make default") }
+                        }
                     }
                     if (storeFilter != null) Text(
                         "To move a food to a store, tap Store on its row. New foods go to ${storeName(household.routing.defaultStoreId)} unless moved.",
@@ -124,6 +134,20 @@ fun ProductsScreen(onBack: () -> Unit) {
             }
         }
 
+        if (addingFood) AddFoodDialog(stores, onDismiss = { addingFood = false }) { nf ->
+            addingFood = false
+            scope.launch {
+                val undo = withContext(Dispatchers.IO) {
+                    val food = nf.build(io.github.wellnoted.batchwise.data.HouseholdFoods.newId(c.store, nf.name))
+                    val id = io.github.wellnoted.batchwise.data.HouseholdFoods.save(c.store, food, listOfNotNull(nf.matchName), nf.storeId)
+                    if (nf.addToList) io.github.wellnoted.batchwise.data.Extras.add(c.store, c.catalog, listOf(io.github.wellnoted.batchwise.core.shopping.ExtraItem(io.github.wellnoted.batchwise.data.Extras.newId(), food.name, foodId = food.id))).second else id
+                }
+                query = nf.name
+                onlyMissing = false
+                UndoBus.offer("Added ${nf.name}" + if (nf.addToList) " to foods and the list" else "", undo)
+            }
+        }
+
         naming?.let { id ->
             var name by remember(id) { mutableStateOf(if (id.isEmpty()) "" else storeName(id)) }
             AlertDialog(
@@ -133,7 +157,7 @@ fun ProductsScreen(onBack: () -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(name, { name = it }, label = { Text("Store name") }, singleLine = true)
                         if (id.isEmpty()) Text("Then tap Store on a food to buy it there, or ask the assistant to move foods.", style = MaterialTheme.typography.bodySmall)
-                        else Text("Store names are kept on this phone; its foods stay assigned.", style = MaterialTheme.typography.bodySmall)
+                        else Text("Renames it for everyone in the household; its foods stay assigned.", style = MaterialTheme.typography.bodySmall)
                     }
                 },
                 confirmButton = {

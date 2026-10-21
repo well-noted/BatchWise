@@ -24,7 +24,6 @@ class RangeList(
     val problems: List<String>,
     val household: Household,
     val entryCount: Int,
-    val storeNames: Map<String, String> = emptyMap(),
     /** Staples the builder kept off the list ([ShoppingList.onHand]), with what to use from home. */
     val fromHome: List<ListItem> = emptyList(),
 ) {
@@ -37,7 +36,7 @@ class RangeList(
     fun only(recipeId: String?): RangeList {
         val r = recipes.firstOrNull { it.id == recipeId } ?: return this
         val items = list.items.filter { i -> i.sources.any { it in r.entryIds } }
-        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount, storeNames, fromHome.filter { it.sources.any(r.entryIds::contains) })
+        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount, fromHome.filter { it.sources.any(r.entryIds::contains) })
     }
 
     /** Store name → section → items, without the pantry checks. */
@@ -46,7 +45,7 @@ class RangeList(
             .mapKeys { (id, _) -> storeName(id) }
 
     /** Every store the household uses, for the "Buy at" picker. */
-    val stores: List<StoreInfo> get() = Stores.all(household, storeNames)
+    val stores: List<StoreInfo> get() = Stores.all(household)
 
     fun storeName(id: String) = stores.firstOrNull { it.id == id }?.name ?: id
 
@@ -87,6 +86,15 @@ class RangeList(
     }.trimEnd() + "\n"
 
     companion object {
+        /** A problem as the shopping list says it. */
+        fun describe(p: PlanProblem): String = when (p) {
+            is PlanProblem.MissingRecipe -> "A planned recipe (${p.recipeId}) is missing."
+            is PlanProblem.MissingPerson -> "A plan entry names an unknown person (${p.personId})."
+            is PlanProblem.ScaledByServings -> "${p.recipeTitle} has no nutrition to portion by, so it's bought as written for the servings planned."
+            is PlanProblem.NutritionInDoubt -> "Check ${p.recipeTitle}'s ingredient links: ${p.reason}."
+            else -> p.describe()
+        }
+
         fun listKey(from: IsoDate, to: IsoDate) = "$from..$to"
 
         fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate): RangeList {
@@ -94,20 +102,9 @@ class RangeList(
             val entries = store.planEntries(from, to)
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog)
-            val scaled = calc.demands(entries, problems)
-            // TODO(core): PlanCalculator drops a recipe it can't portion (no nutrition yet). Until core
-            // falls back itself, buy such a recipe as written, scaled by the servings planned.
-            val unscalable = problems.filterIsInstance<PlanProblem.Unscalable>().map { it.entryId }.toSet()
-            val asWritten = entries.filter { it.id in unscalable }.flatMap { e ->
-                val r = (e.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe) ?: return@flatMap emptyList()
-                // Only when no one could be portioned, so no one's share is counted twice.
-                if (io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe.resolve(r, catalog).perServing.kcal > 0) return@flatMap emptyList()
-                val factor = e.attendees.sumOf { it.servings } / r.servings.coerceAtLeast(0.01)
-                r.ingredients.map { ing ->
-                    Demand(ing.name, ing.foodId, if (ing.quantity != null && ing.unit != null) Quantity(ing.quantity!! * factor, ing.unit!!) else null, e.id)
-                }
-            }
-            val demands = scaled + asWritten
+            // Recipes that can't be portioned come back scaled by servings (PlanProblem.ScaledByServings).
+            // Extras are things to buy that no recipe needs; the builder never offsets them with inventory.
+            val demands = calc.demands(entries, problems) + store.extras().filter { it.appliesTo(from, to) }.map { it.toDemand() }
             val list = ShoppingListBuilder(catalog).build(
                 demands, household.routing,
                 inventory = emptyList(), products = household.products,
@@ -124,27 +121,12 @@ class RangeList(
                 )
             }.sortedBy { it.name.lowercase() }
             val notes = mutableListOf<String>()
-            entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().forEach { id ->
-                val r = store.recipe(id) ?: return@forEach
-                if (entries.any { it.id in unscalable && (it.source as? MealSource.FromRecipe)?.recipeId == id }) return@forEach // said below
-                val n = r.ingredients.count { it.foodId == null && it.quantity != null }
-                if (n > 0) notes += "${r.title} has $n unmatched ingredient(s), so their amounts aren't scaled."
-            }
-            problems.forEach { p ->
-                notes += when (p) {
-                    is PlanProblem.MissingRecipe -> "A planned recipe (${p.recipeId}) is missing."
-                    is PlanProblem.MissingPerson -> "A plan entry names an unknown person (${p.personId})."
-                    is PlanProblem.Unscalable -> {
-                        val title = entries.firstOrNull { it.id == p.entryId }?.let { e -> (e.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title }
-                        "${title ?: p.entryId} has no nutrition yet, so it's bought as written for the servings planned. Match its ingredients to portion it per person."
-                    }
-                }
-            }
+            problems.forEach { p -> notes += describe(p) }
             val recipes = entries.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapNotNull { (id, es) ->
                 val r = id?.let(store::recipe) ?: return@mapNotNull null
                 RangeRecipe(r.id, r.title, store.imagePath(r.id), es.map { it.id }.toSet())
             }.sortedBy { it.title.lowercase() }
-            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, Stores.localNames(store), fromHome)
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome)
         }
     }
 }

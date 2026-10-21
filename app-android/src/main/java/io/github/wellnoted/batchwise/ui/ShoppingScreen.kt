@@ -70,6 +70,7 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.Money
 import io.github.wellnoted.batchwise.data.RangeList
 import io.github.wellnoted.batchwise.data.StoreInfo
+import io.github.wellnoted.batchwise.data.Extras
 import io.github.wellnoted.batchwise.data.Stores
 import androidx.compose.material3.HorizontalDivider
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +105,20 @@ fun ShoppingScreen() {
     var cart by remember { mutableStateOf<CartResult?>(null) }
     var shareMenu by remember { mutableStateOf(false) }
     var recipeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf<String?>(null) }
+
+    fun check(l: RangeList, i: ListItem, on: Boolean) = scope.launch {
+        val undo = withContext(Dispatchers.IO) {
+            c.store.setChecked(l.key, i.key, on)
+            // A one-off hand-added item is done once bought; kept regulars stay.
+            if (on) Extras.bought(c.store, i) else null
+        }
+        if (undo != null) UndoBus.offer("Bought ${i.name}", undo)
+    }
+    fun removeExtras(i: ListItem) = scope.launch {
+        val undo = withContext(Dispatchers.IO) { Extras.remove(c.store, Extras.idsOf(i)) }
+        UndoBus.offer("Removed ${i.name}", undo)
+    }
 
     val built by rememberQuery(fromText, toText) {
         val l = RangeList.build(store, catalog, fromText, toText)
@@ -176,7 +191,10 @@ fun ShoppingScreen() {
                 }
             }
             val (full, checked) = built ?: return@Column Loading()
-            if (full.entryCount == 0) return@Column EmptyState("Nothing planned", "Add recipes to the week, then their ingredients show up here.")
+            if (full.entryCount == 0 && full.list.items.isEmpty()) {
+                AddItemRow { adding = it }
+                return@Column EmptyState("Nothing planned", "Add recipes to the week and their ingredients show up here. Add anything else above.")
+            }
             val l = full.only(recipeFilter)
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
                 item {
@@ -190,6 +208,7 @@ fun ShoppingScreen() {
                         }
                     }
                 }
+                item { AddItemRow { adding = it } }
                 if (recipeFilter != null) item {
                     Text("Showing what ${full.recipes.firstOrNull { it.id == recipeFilter }?.title} needs. Amounts are totals for the dates, shared with other recipes that use them.",
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -229,8 +248,8 @@ fun ShoppingScreen() {
                         items(items, key = { "$store/${it.key}" }) { i ->
                             ItemRow(
                                 i, l.amount(i), i.key in checked, l.storeName(i.storeId),
-                                onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } },
-                                onMap = { mapping = i }, onRoute = { routing = i },
+                                onCheck = { on -> check(l, i, on) },
+                                onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) },
                             )
                         }
                     }
@@ -243,7 +262,7 @@ fun ShoppingScreen() {
                     items(l.fromHome, key = { "home/${it.key}" }) { i ->
                         ItemRow(
                             i, i.product?.name?.let { "use $it" } ?: "", i.key in checked, Stores.HOME_NAME,
-                            onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } },
+                            onCheck = { on -> check(l, i, on) },
                             onMap = null, onRoute = { routing = i },
                         )
                     }
@@ -251,7 +270,7 @@ fun ShoppingScreen() {
                 if (l.pantry.isNotEmpty()) {
                     item { Text("Check you have", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium) }
                     items(l.pantry, key = { "pantry/${it.key}" }) { i ->
-                        ItemRow(i, "", i.key in checked, l.storeName(i.storeId), onCheck = { on -> scope.launch(Dispatchers.IO) { c.store.setChecked(l.key, i.key, on) } }, onMap = null, onRoute = null)
+                        ItemRow(i, "", i.key in checked, l.storeName(i.storeId), onCheck = { on -> check(l, i, on) }, onMap = null, onRoute = null)
                     }
                 }
                 if (l.list.coveredByInventory.isNotEmpty()) item {
@@ -318,6 +337,17 @@ fun ShoppingScreen() {
         }
     }
 
+    adding?.let { name ->
+        AddItemDialog(name, storesForExtras(listNow?.stores.orEmpty()), onDismiss = { adding = null }) { item ->
+            adding = null
+            scope.launch {
+                val r = withContext(Dispatchers.IO) { runCatching { Extras.add(c.store, c.catalog, listOf(item)) } }
+                r.onSuccess { (added, undo) -> UndoBus.offer("Added ${added.first().name}" + if (added.first().foodId != null) " (merged with recipe needs)" else "", undo) }
+                    .onFailure { context.toast(it.message ?: "Couldn't add it") }
+            }
+        }
+    }
+
     cart?.let { r ->
         AlertDialog(
             onDismissRequest = { cart = null },
@@ -365,19 +395,22 @@ private fun ByRecipeRow(image: String?, title: String, count: String?, selected:
 }
 
 @Composable
-private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?) {
+private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?, onRemove: (() -> Unit)? = null) {
+    val handAdded = Extras.idsOf(i).isNotEmpty()
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, onCheck)
         Column(Modifier.weight(1f)) {
             Text(i.name, textDecoration = if (checked) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
             if (amount.isNotEmpty()) Text(amount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            i.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
-        if ((onMap != null || onRoute != null) && i.foodId != null) {
+        if (((onMap != null || onRoute != null) && i.foodId != null) || (onRemove != null && handAdded)) {
             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
-                if (onMap != null) DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
-                if (onRoute != null) DropdownMenuItem(text = { Text("Buy at another store…") }, onClick = { menu = false; onRoute() })
+                if (onMap != null && i.foodId != null) DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
+                if (onRoute != null && i.foodId != null) DropdownMenuItem(text = { Text("Buy at another store…") }, onClick = { menu = false; onRoute() })
+                if (onRemove != null && handAdded) DropdownMenuItem(text = { Text("Remove from the list") }, onClick = { menu = false; onRemove() })
             }
         }
     }

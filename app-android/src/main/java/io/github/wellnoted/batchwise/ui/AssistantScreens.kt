@@ -120,6 +120,7 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) cameraUri?.let { add(it) } }
 
     val setup by rememberQuery { agent.settings.let { s -> s.mode to (s.mode == AgentMode.SERVER || s.readyProviders().isNotEmpty()) } }
+    val serverWarnings by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.warnings(store) }
     val choice by agent.choice.collectAsState()
     var picking by remember { mutableStateOf(false) }
 
@@ -137,6 +138,8 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
                     Icon(Icons.Outlined.ArrowDropDown, "Switch provider or model")
                 }
             }
+            // The computer's agents use the server's food search, which a missing food database leaves empty.
+            if (choice.mode == AgentMode.SERVER) ServerWarnings(serverWarnings.orEmpty())
             if (setup?.second == false) {
                 Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

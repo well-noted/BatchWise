@@ -25,6 +25,8 @@ object Products {
     fun overview(store: Store, catalog: AppCatalog): List<FoodProducts> {
         val counts = HashMap<String, Int>()
         store.forEachRecipe { r -> r.ingredients.mapNotNull { it.foodId }.distinct().forEach { counts[it] = (counts[it] ?: 0) + 1 } }
+        // Household foods and hand-added list items count too, so toilet paper can get a product and a store.
+        (store.userFoods().map { it.id } + store.extras().mapNotNull { it.foodId }).forEach { counts.putIfAbsent(it, 0) }
         val household = store.household() ?: Household()
         return counts.map { (foodId, n) -> describe(household, foodId, catalog.food(foodId)?.name ?: foodId, n) }
             .sortedWith(compareBy<FoodProducts>({ !it.needsProduct }, { -it.recipes }, { it.name.lowercase() }))

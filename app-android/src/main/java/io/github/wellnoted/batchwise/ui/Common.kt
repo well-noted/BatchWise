@@ -200,3 +200,16 @@ fun AvatarStack(emojis: List<String>, size: Int = 26) {
         }
     }
 }
+
+
+/** The server's warnings (e.g. it has no food database), from the last sync. */
+@Composable
+fun ServerWarnings(warnings: List<String>, modifier: Modifier = Modifier) {
+    if (warnings.isEmpty()) return
+    androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Your server needs attention", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
+            warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer) }
+        }
+    }
+}

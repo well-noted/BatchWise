@@ -73,15 +73,19 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.ResolveIssue
 import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
+import io.github.wellnoted.batchwise.core.scaling.BasisChoice
 import io.github.wellnoted.batchwise.core.scaling.BatchPlan
+import io.github.wellnoted.batchwise.core.scaling.NutritionBasis
+import io.github.wellnoted.batchwise.core.scaling.PortionSolver
 import io.github.wellnoted.batchwise.core.scaling.PersonPortions
 import io.github.wellnoted.batchwise.core.scaling.ScalingMode
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.CookedSplit
-import io.github.wellnoted.batchwise.data.MealCategory
-import io.github.wellnoted.batchwise.data.RecipeGroups
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.data.Categories
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.Planning
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +137,9 @@ private class DetailModel(
     /** False when the category is only guessed from the title. */
     val categorySet: Boolean,
 ) {
-    val portionable get() = resolved.perServing.kcal > 0
+    /** What portions are sized from, or null when the recipe has no calories to go on. */
+    val basis: BasisChoice? get() = PortionSolver.chooseBasis(resolved)
+    val portionable get() = basis != null
     val unmatched get() = resolved.warnings.count { it.issue == ResolveIssue.UNMATCHED_FOOD }
     val unconvertible get() = resolved.warnings.count { it.issue == ResolveIssue.UNCONVERTIBLE_UNIT }
     fun avatar(id: String) = avatars[id] ?: PlanView.defaultAvatar(household, id)
@@ -148,7 +154,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
     val calc = PlanCalculator(household, store::recipe, catalog)
     val problems = mutableListOf<PlanProblem>()
-    val portionable = resolved.perServing.kcal > 0
+    val portionable = PortionSolver.chooseBasis(resolved) != null
     val portions = if (portionable) {
         val attendees = entry?.attendees ?: household.members().map { Attendee(it.id) }
         runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
@@ -259,6 +265,18 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
+                m.basis?.takeIf { it.basis == NutritionBasis.DECLARED || it.inDoubt || m.unmatched > 0 }?.let { b ->
+                    Text(
+                        when {
+                            b.inDoubt -> "Check this recipe's ingredient links: ${b.reason}."
+                            b.basis == NutritionBasis.DECLARED ->
+                                "Sized from the recipe's stated nutrition" + if (m.unmatched > 0) " · ${m.unmatched} ingredient${if (m.unmatched == 1) "" else "s"} not linked" else ""
+                            else -> "Sized from its linked ingredients · ${b.reason}"
+                        },
+                        Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
+                        color = if (b.inDoubt) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     m.recipe.prepMinutes?.let { Chip("$it min") }
                     if (m.recipe.storage.freezable) Chip("freezable")
@@ -283,7 +301,7 @@ fun RecipeDetailScreen(
                     MealCategory.entries.forEach { k ->
                         FilterChip(m.category == k, {
                             scope.launch {
-                                val ids = withContext(Dispatchers.IO) { MealCategory.set(c.store, listOf(m.recipe.id), k) }
+                                val ids = withContext(Dispatchers.IO) { Categories.set(c.store, listOf(m.recipe.id), k) }
                                 UndoBus.offer("Filed under ${k.label}", ids.lastOrNull())
                             }
                         }, label = { Text(k.label, maxLines = 1, softWrap = false) })
@@ -316,7 +334,7 @@ fun RecipeDetailScreen(
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Match ingredients to portion this recipe", style = MaterialTheme.typography.titleSmall)
-                            Text("None of its ingredients are matched to a food yet, so there's no nutrition to scale.", style = MaterialTheme.typography.bodySmall)
+                            Text("Its ingredients aren't linked to foods and it states no nutrition, so there's nothing to size portions from. It's bought as written.", style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = onReview) { Text("Open the review queue") }
                         }
                     }
@@ -546,11 +564,7 @@ private fun TickRow(ticked: Boolean, onToggle: () -> Unit, content: @Composable 
     }
 }
 
-private fun describe(p: PlanProblem) = when (p) {
-    is PlanProblem.MissingPerson -> "Unknown person ${p.personId}"
-    is PlanProblem.MissingRecipe -> "Recipe ${p.recipeId} is missing"
-    is PlanProblem.Unscalable -> "Can't portion: ${p.reason}"
-}
+private fun describe(p: PlanProblem) = io.github.wellnoted.batchwise.data.RangeList.describe(p)
 
 @Composable
 private fun PortionView(p: AttendeePortion, precise: Boolean, m: DetailModel) {

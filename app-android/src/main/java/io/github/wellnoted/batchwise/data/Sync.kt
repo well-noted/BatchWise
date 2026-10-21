@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -56,6 +57,10 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
     }
 }
 
+/** GET /api/health. TODO(core): the server's own Health type isn't shared. */
+@Serializable
+data class ServerHealth(val status: String = "", val recipes: Int = 0, val people: Int = 0, val usdaFoods: Int = 0, val warnings: List<String> = emptyList())
+
 @Serializable
 data class SyncReport(
     val at: String,
@@ -81,7 +86,18 @@ data class SyncReport(
  */
 class SyncClient(private val store: Store, private val transport: SyncTransport, private val deviceId: String) {
 
-    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport {
+    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport = syncOnce(now).also { refreshHealth() }
+
+    /**
+     * Keeps the server's warnings (e.g. no food database) on the phone, so the
+     * sync screen and the assistant can show them without asking again.
+     */
+    fun refreshHealth() {
+        val health = runCatching { decode(transport.get("/health"), ServerHealth.serializer()) }.getOrNull() ?: return
+        store.setMeta(META_WARNINGS, AppJson.encodeToString(ListSerializer(String.serializer()), health.warnings))
+    }
+
+    private fun syncOnce(now: () -> String): SyncReport {
         var lastSeq = store.meta(META_LAST_SEQ)?.toLongOrNull()
         if (lastSeq == null && store.isEmpty()) {
             val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
@@ -174,6 +190,11 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
         const val META_DEVICE = "sync_device_id"
         const val META_LAST_SEQ = "sync_last_seq"
         const val META_REPORT = "sync_last_report"
+        const val META_WARNINGS = "sync_server_warnings"
+
+        /** What the server last said needs attention, e.g. "no food database". */
+        fun warnings(store: Store): List<String> = store.meta(META_WARNINGS)?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { AppJson.decodeFromString(ListSerializer(String.serializer()), it) }.getOrNull() }.orEmpty()
 
         /** Logged batches read per push request. An import batch holds 25 recipes; see [coalesce]. */
         const val PUSH_BATCHES = 40L
