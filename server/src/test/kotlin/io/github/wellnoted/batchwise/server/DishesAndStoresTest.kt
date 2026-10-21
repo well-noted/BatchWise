@@ -167,4 +167,45 @@ class DishesAndStoresTest {
             assertTrue(recipe["problems"]!!.jsonPrimitive.content.contains("scaled by servings"))
         }
     }
+
+    @Test
+    fun agentsCanAddFoodsTheDatabaseLacksAndRouteThem() {
+        val s = seeded()
+        runBlocking {
+            s.submit(Principal.admin("x", "x"), "seed", listOf(Change.UpsertRecipe(
+                Recipe("curry", "Red curry", 4.0, listOf(
+                    RecipeIngredient("red curry paste", quantity = 4.0, unit = MeasureUnit.TBSP),
+                    RecipeIngredient("Coconut milk", quantity = 1.0, unit = MeasureUnit.CAN),
+                )),
+            )))
+        }
+        withMcp(s) { call, _ ->
+            call("add_store", """{"name":"Mekong"}""")
+            val added = call("add_food", """{"name":"Mae Ploy red curry paste","kcal":100,"protein_g":3,"carbs_g":13,"fat_g":4,
+                "role":"FLAVOR","allergens":["SHELLFISH"],"store_section":"International","density_g_per_ml":1.1,
+                "match_names":["red curry paste"],"store_id":"mekong"}""")
+            assertTrue(added.text.contains("applied"), added.text)
+            val id = added.json.jsonObject["food_id"]!!.jsonPrimitive.content
+            assertEquals("food:mae-ploy-red-curry-paste", id)
+
+            val food = s.snapshot.library.foods.single { it.id == id }
+            assertTrue(!food.traitsVerified, "an agent's allergen info is shown as unconfirmed")
+            assertEquals(id, s.snapshot.library.recipes.first { it.id == "curry" }.ingredients[0].foodId, "linked in the same change")
+            assertEquals("mekong", s.snapshot.data.household.routing.byFood[id])
+            assertTrue(call("search_foods", """{"query":"red curry paste"}""").text.contains(id), "findable afterwards")
+
+            // Unknown nutrition is allowed, and it's said what that means.
+            val noLabel = call("add_food", """{"name":"Mekong green curry paste","store_id":"mekong"}""")
+            assertTrue(noLabel.text.contains("No calories given"), noLabel.text)
+            assertEquals("mekong", s.snapshot.data.household.routing.byFood["food:mekong-green-curry-paste"])
+            assertTrue(call("add_food", """{"name":"x","store_id":"nowhere"}""").isError)
+            assertTrue(call("add_food", """{"name":"x","food_id":"usda:1"}""").isError)
+
+            // Updating keeps what wasn't given.
+            call("add_food", """{"name":"Mae Ploy red curry paste","food_id":"$id","kcal":110}""")
+            val updated = s.snapshot.library.foods.single { it.id == id }
+            assertEquals(110.0, updated.per100g.kcal)
+            assertEquals(1.1, updated.densityGPerMl)
+        }
+    }
 }

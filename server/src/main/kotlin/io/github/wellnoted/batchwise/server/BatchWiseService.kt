@@ -49,6 +49,8 @@ import io.github.wellnoted.batchwise.server.store.Proposal
 import io.github.wellnoted.batchwise.server.store.ProposalStatus
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.shopping.Store
 import kotlinx.serialization.Serializable
 import java.time.Clock
 import java.util.UUID
@@ -475,6 +477,34 @@ class BatchWiseService(
             status = submitted?.status ?: if (apply) "nothing to apply" else "preview",
             proposalId = submitted?.proposalId,
         )
+    }
+
+    /**
+     * Adds a household food for something the food database doesn't have
+     * (a brand of curry paste, a local bakery's bread), or updates one when
+     * [food]'s id already names a household food. In the same change it can
+     * link ingredient names to it ([matchNames], like confirm_ingredient_match)
+     * and set where it's bought ([storeId]), so it's one approval.
+     */
+    suspend fun addFood(principal: Principal, food: Food, matchNames: List<String>, storeId: String?): Pair<Food, SubmitResult> {
+        val s = snapshot
+        require(!food.id.startsWith("usda:")) { "usda: ids belong to the food database" }
+        val h = s.data.household
+        if (storeId != null && storeId != ShoppingListBuilder.HOME_STORE) {
+            require(h.knownStores().any { it.id == storeId }) { "no store '$storeId'; list_stores shows the household's stores" }
+        }
+        val changes = listOf<Change>(Change.UpsertFood(food)) +
+            matchNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct().map { Change.RememberMatch(it, food.id, food.name, food.defaultRole) } +
+            listOfNotNull(storeId?.let { Change.RouteFood(food.id, it.takeUnless { id -> id == h.routing.defaultStoreId }) })
+        val existing = s.library.foods.any { it.id == food.id }
+        return food to submit(principal, (if (existing) "Update food " else "Add food ") + food.name, changes)
+    }
+
+    /** A new household food id from a name, unique in the library: "Mae Ploy red curry paste" → "food:mae-ploy-red-curry-paste". */
+    fun newFoodId(name: String): String {
+        val base = "food:" + Store.idFor(name)
+        val taken = snapshot.library.foods.map { it.id }.toSet()
+        return generateSequence(1) { it + 1 }.map { n -> if (n == 1) base else "$base-$n" }.first { it !in taken }
     }
 
     /** Confirms what an ingredient name means, everywhere it appears, and remembers it. */

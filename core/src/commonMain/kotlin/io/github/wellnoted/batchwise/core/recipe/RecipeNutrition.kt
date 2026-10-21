@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.core.recipe
 
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
+import io.github.wellnoted.batchwise.core.nutrition.Nutrient
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.units.Quantity
 
@@ -14,7 +15,14 @@ data class ResolvedLine(
     val nutrientsPerServing: Nutrients,
 )
 
-enum class ResolveIssue { UNMATCHED_FOOD, UNMEASURED, UNCONVERTIBLE_UNIT }
+enum class ResolveIssue {
+    UNMATCHED_FOOD,
+    UNMEASURED,
+    UNCONVERTIBLE_UNIT,
+
+    /** Linked to a food whose calories aren't known (e.g. a household food added without a label). */
+    NO_NUTRITION,
+}
 
 data class ResolveWarning(val index: Int, val ingredient: String, val issue: ResolveIssue)
 
@@ -50,6 +58,7 @@ data class ResolvedRecipe(
                     }
                     else -> food.grams(Quantity(ing.quantity, ing.unit)).also {
                         if (it == null) warnings += ResolveWarning(i, ing.name, ResolveIssue.UNCONVERTIBLE_UNIT)
+                        else if (!food.per100g.isKnown(Nutrient.KCAL)) warnings += ResolveWarning(i, ing.name, ResolveIssue.NO_NUTRITION)
                     }
                 }?.let { it / recipe.servings }
                 ResolvedLine(

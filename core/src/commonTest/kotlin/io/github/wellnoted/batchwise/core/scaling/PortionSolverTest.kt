@@ -160,4 +160,18 @@ class PortionSolverTest {
         assertEquals(NutritionBasis.INGREDIENTS, b.basis.basis)
         assertTrue(b.basis.inDoubt)
     }
+
+    @Test
+    fun aLinkedFoodWithUnknownCaloriesCountsAsUnlinked() {
+        val noLabel = io.github.wellnoted.batchwise.core.food.Food("paste", "Curry paste", io.github.wellnoted.batchwise.core.nutrition.Nutrients.of(null, null, null, null))
+        val catalog = io.github.wellnoted.batchwise.core.food.MapFoodCatalog(listOf(Fixtures.chicken, Fixtures.rice, noLabel))
+        val bowl = Fixtures.bowl.copy(
+            ingredients = Fixtures.bowl.ingredients.map { if (it.foodId == null) it else it.copy(foodId = "paste") },
+            declaredNutritionPerServing = stated(500.0, 40.0, 50.0, 15.5),
+        )
+        val resolved = ResolvedRecipe.resolve(bowl, catalog)
+        assertTrue(resolved.warnings.any { it.issue == ResolveIssue.NO_NUTRITION })
+        assertEquals(NutritionBasis.DECLARED, PortionSolver.chooseBasis(resolved)!!.basis)
+    }
 }
+

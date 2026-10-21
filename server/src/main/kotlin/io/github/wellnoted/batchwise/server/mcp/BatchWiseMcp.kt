@@ -9,6 +9,10 @@ import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.importing.web.SchemaOrgRecipeParser
 import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.FoodSource
+import io.github.wellnoted.batchwise.core.food.FoodTrait
+import io.github.wellnoted.batchwise.core.nutrition.Nutrient
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.ActivityLevel
 import io.github.wellnoted.batchwise.core.people.Person
@@ -17,6 +21,7 @@ import io.github.wellnoted.batchwise.core.people.Sex
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
@@ -86,6 +91,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Recipes come in dishes: search_recipes returns one result per dish with its versions (diet or size variations, forks). To vary a dish, get_recipe it, change what differs and save it with save_recipe under a new id, with variant_of and variant_label.
 - A dish's category (breakfast, main or snack) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
+- When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
@@ -387,6 +393,59 @@ object BatchWiseMcp {
             ) { a ->
                 val report = service.matchRecipes(p, a.strOrNull("recipe_id")?.let(::listOf), apply = a.bool("apply") != false)
                 ApiJson.encodeToJsonElement(MatchReport.serializer(), report.copy(needsReview = report.needsReview.take(50)))
+            },
+            ToolDef(
+                "add_food",
+                "Add a household food for something search_foods can't find (a brand of curry paste, a local bakery's bread), so it gets a food_id for routing, products and recipes. " +
+                    "Give per-100 g nutrition from the label when you know it; leave it out rather than guess, and recipes then fall back to their stated nutrition. " +
+                    "Optionally link ingredient names to it (match_names) and set its store (store_id) in the same change. Pass an existing household food_id to update it.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("name", "string", "What it is, e.g. 'Mae Ploy red curry paste'")
+                    prop("food_id", "string", "Only to update an existing household food")
+                    prop("kcal", "number", "kcal per 100 g"); prop("protein_g", "number", "Protein g per 100 g")
+                    prop("carbs_g", "number", "Total carbs g per 100 g"); prop("fat_g", "number", "Fat g per 100 g")
+                    prop("fiber_g", "number", "Fiber g per 100 g"); prop("sugar_g", "number", "Sugar g per 100 g"); prop("sodium_mg", "number", "Sodium mg per 100 g")
+                    prop("role", "string", "PROTEIN, CARB, FAT, VEG, FLAVOR (default) or FIXED: how portioning may scale it")
+                    prop("store_section", "string", "Aisle for shopping lists, e.g. 'International'")
+                    prop("category", "string", "e.g. 'Sauces and condiments'")
+                    stringArray("allergens", "Any of DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL. Shown as unconfirmed until a person checks.")
+                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert") }
+                    prop("density_g_per_ml", "number", "Grams per ml, so cups and spoons convert")
+                    stringArray("match_names", "Ingredient names (as in recipes) that mean this food")
+                    prop("store_id", "string", "Store it's always bought at (from list_stores), or 'home'")
+                },
+                required = listOf("name"),
+            ) { a ->
+                val name = a.str("name").trim()
+                val id = a.strOrNull("food_id") ?: service.newFoodId(name)
+                val existing = service.snapshot.library.foods.firstOrNull { it.id == id }
+                if (a.strOrNull("food_id") != null && existing == null) throw ToolInputException("no household food '$id'; leave food_id out to add a new one")
+                val per100g = Nutrients.of(a.num("kcal"), a.num("protein_g"), a.num("fat_g"), a.num("carbs_g"), a.num("fiber_g"), a.num("sugar_g"), a.num("sodium_mg"))
+                val role = a.strOrNull("role")?.let { r -> runCatching { Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputException("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
+                val traits = a.strings("allergens").map { t -> runCatching { FoodTrait.valueOf(t.uppercase()) }.getOrElse { throw ToolInputException("unknown allergen '$t'") } }.toSet()
+                val gramsPer = a.obj("grams_per")?.mapNotNull { (k, v) ->
+                    val unit = MeasureUnit.parse(k) ?: throw ToolInputException("unknown unit '$k' in grams_per")
+                    (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
+                }?.toMap().orEmpty()
+                val food = Food(
+                    id = id, name = name, per100g = per100g,
+                    densityGPerMl = a.num("density_g_per_ml") ?: existing?.densityGPerMl,
+                    unitWeightsG = existing?.unitWeightsG.orEmpty() + gramsPer,
+                    traits = traits.ifEmpty { existing?.traits.orEmpty() },
+                    defaultRole = role ?: existing?.defaultRole ?: Role.FLAVOR,
+                    storeSection = a.strOrNull("store_section") ?: existing?.storeSection,
+                    category = a.strOrNull("category") ?: existing?.category,
+                    aliases = existing?.aliases.orEmpty(),
+                    source = FoodSource("user"),
+                    traitsVerified = traits.isEmpty() && existing?.traitsVerified != false,
+                )
+                val (saved, result) = service.addFood(p, food, a.strings("match_names"), a.strOrNull("store_id"))
+                buildJsonObject {
+                    put("food_id", saved.id); put("name", saved.name)
+                    if (!saved.per100g.isKnown(Nutrient.KCAL)) put("note", "No calories given: recipes using it are sized from their stated nutrition until you add them.")
+                    put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
+                }
             },
             ToolDef(
                 "confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe using that name and is remembered for future imports.",
