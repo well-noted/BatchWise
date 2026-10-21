@@ -323,7 +323,8 @@ The server lists only the tools a token's scopes allow.
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
 | `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
-| `build_shopping_list` | Any date range, past days included, minus inventory, grouped by store and aisle |
+| `build_shopping_list` | Any date range, past days included, minus inventory, plus items added by hand, grouped by store and aisle |
+| `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list |
 | `search_products` | Search Walmart (when configured) with price, size, unit price and store-brand flag, by relevance or cheapest per unit |
 | `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
@@ -353,6 +354,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
+| Lists | `GET /lists/extras` · `POST /lists/extras` (array of items) · `DELETE /lists/extras/{id}` |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 

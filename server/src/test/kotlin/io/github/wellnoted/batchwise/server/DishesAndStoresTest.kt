@@ -208,4 +208,37 @@ class DishesAndStoresTest {
             assertEquals(1.1, updated.densityGPerMl)
         }
     }
+
+    @Test
+    fun thingsNoRecipeNeedsCanGoOnTheList() {
+        val s = seeded()
+        withMcp(s) { call, _ ->
+            call("add_food", """{"name":"Decaf coffee","store_section":"Coffee","match_names":["decaf coffee"]}""")
+            val added = call("add_to_list", """{"items":[
+                {"name":"Toilet paper","quantity":1,"section":"Household","note":"the 12-pack"},
+                {"name":"decaf coffee","quantity":2,"unit":"LB","keep":true},
+                {"name":"Party snacks","for_date":"2026-11-02"}]}""")
+            assertTrue(added.text.contains("applied"), added.text)
+            val coffee = s.snapshot.data.extras.single { it.name == "decaf coffee" }
+            assertEquals("food:decaf-coffee", coffee.foodId, "linked through the remembered name")
+            assertTrue(coffee.keep)
+
+            val list = Json.parseToJsonElement(call("build_shopping_list", """{"from":"2026-10-19","to":"2026-10-25"}""").text).jsonObject
+            val walmart = list["stores"]!!.jsonObject["walmart"]!!.jsonObject
+            val paper = walmart["Household"]!!.jsonArray.single().jsonObject
+            assertEquals("1", paper["need"]!!.jsonPrimitive.content)
+            assertEquals("the 12-pack", paper["notes"]!!.jsonArray.single().jsonPrimitive.content)
+            assertEquals("2 lb", walmart["Coffee"]!!.jsonArray.single().jsonObject["need"]!!.jsonPrimitive.content)
+            assertTrue(!list.toString().contains("Party snacks"), "only on lists covering its date")
+
+            assertTrue(call("add_to_list", """{"items":[{"name":"Bread","store_id":"nowhere"}]}""").isError)
+            assertTrue(call("add_to_list", """{"items":[{"name":"Bread","food_id":"food:nope"}]}""").isError)
+
+            val paperId = paper["extraIds"]!!.jsonArray.single().jsonPrimitive.content
+            assertTrue(call("remove_from_list", """{"ids":["$paperId"]}""").text.contains("applied"))
+            assertEquals(2, call("list_extra_items", "{}").json.jsonArray.size)
+            assertTrue(call("remove_from_list", """{"ids":["x-missing"]}""").isError)
+        }
+    }
 }
+

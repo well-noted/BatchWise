@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
 import io.github.wellnoted.batchwise.server.assistant.AssistantAvailability
 import io.github.wellnoted.batchwise.server.assistant.AssistantException
@@ -430,6 +431,20 @@ fun Application.batchWiseModule(
                 val from = q["from"] ?: today()
                 val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false")
                 call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
+            }
+            // Things to buy that no recipe asks for. The list endpoints above include them.
+            get("/lists/extras") {
+                service.requireRead(call.principal, Domain.LISTS)
+                call.respondJson(HttpStatusCode.OK, service.snapshot.data.extras, ListSerializer(ExtraItem.serializer()))
+            }
+            post("/lists/extras") {
+                val items = call.receiveJson(ListSerializer(ExtraItem.serializer())).map { if (it.id.isBlank()) it.copy(id = service.newExtraId()) else it }
+                call.respondJson(HttpStatusCode.OK, service.addExtras(call.principal, items).second)
+            }
+            delete("/lists/extras/{id}") {
+                val id = call.parameters["id"]!!
+                if (service.snapshot.data.extras.none { it.id == id }) throw NotFoundException("list item")
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove an item from the list", listOf(Change.DeleteExtraItem(id))))
             }
             get("/carts/walmart") {
                 service.requireRead(call.principal, Domain.LISTS)

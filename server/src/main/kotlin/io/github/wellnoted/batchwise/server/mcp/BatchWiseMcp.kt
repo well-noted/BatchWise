@@ -25,6 +25,7 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -92,6 +93,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - A dish's category (breakfast, main or snack) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
+- Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
@@ -581,7 +583,7 @@ object BatchWiseMcp {
                 submit("Update inventory (${all.size} changes)", *all.toTypedArray())
             },
             ToolDef(
-                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, grouped by store and aisle.",
+                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, plus items added by hand (add_to_list), grouped by store and aisle.",
                 Domain.LISTS, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
@@ -592,6 +594,51 @@ object BatchWiseMcp {
                 service.requireRead(p, Domain.PLAN)
                 val from = a.str("from")
                 ApiJson.encodeToJsonElement(ShoppingListView.serializer(), ShoppingListView.of(service.shoppingList(from, a.strOrNull("to") ?: from, a.bool("subtract_inventory") != false)))
+            },
+            ToolDef(
+                "add_to_list",
+                "Add things to buy that no recipe asks for (decaf coffee, toilet paper, birthday candles), as one change. They show on the shopping list with recipe needs. " +
+                    "Give a food_id (search_foods, or add_food for household goods) when you want it to merge with recipe needs and use mapped products for cart links.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("items") {
+                        put("type", "array")
+                        put("description", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                },
+                required = listOf("items"),
+            ) { a ->
+                val items = a.array("items").orEmpty().map { el ->
+                    val o = Args(el as? JsonObject ?: throw ToolInputException("each item is an object"))
+                    val unit = o.strOrNull("unit")?.let { MeasureUnit.parse(it) ?: throw ToolInputException("unknown unit '$it'") } ?: MeasureUnit.ITEM
+                    ExtraItem(
+                        id = service.newExtraId(), name = o.str("name"), foodId = o.strOrNull("food_id"),
+                        quantity = o.num("quantity")?.takeIf { it > 0 }?.let { Quantity(it, unit) },
+                        storeId = o.strOrNull("store_id"), section = o.strOrNull("section"), note = o.strOrNull("note"),
+                        keep = o.bool("keep") == true, forDate = o.strOrNull("for_date"),
+                    )
+                }
+                val (added, result) = service.addExtras(p, items)
+                buildJsonObject {
+                    put("added", ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), added))
+                    put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
+                }
+            },
+            ToolDef(
+                "list_extra_items", "Everything added to the shopping list by hand, with ids, including items kept between trips and ones for later dates.",
+                Domain.LISTS, Access.READ, readOnly = true, schema = {},
+            ) { ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), service.snapshot.data.extras) },
+            ToolDef(
+                "remove_from_list", "Take hand-added items off the shopping list by id (from list_extra_items or a list line's extraIds), as one change.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = { stringArray("ids", "Extra item ids") },
+                required = listOf("ids"),
+            ) { a ->
+                val ids = a.strings("ids").ifEmpty { throw ToolInputException("ids is empty") }
+                val known = service.snapshot.data.extras.map { it.id }.toSet()
+                ids.firstOrNull { it !in known }?.let { throw ToolInputException("no list item '$it'") }
+                submit(if (ids.size == 1) "Remove an item from the list" else "Remove ${ids.size} items from the list", *ids.map { Change.DeleteExtraItem(it) }.toTypedArray())
             },
             ToolDef(
                 "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",

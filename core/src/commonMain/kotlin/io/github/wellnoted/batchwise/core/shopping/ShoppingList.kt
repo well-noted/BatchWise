@@ -18,7 +18,46 @@ data class Demand(
     /** Null for unmeasured needs ("salt, to taste"). These are listed once for a pantry check. */
     val quantity: Quantity? = null,
     val sourceRef: String? = null,
+    /**
+     * Asked for directly (an [ExtraItem]) rather than worked out from a
+     * recipe: inventory doesn't cancel it, and with no quantity it means
+     * "buy some", not "check the pantry".
+     */
+    val explicit: Boolean = false,
+    /** Where to buy it, when the request says (ahead of routing rules). */
+    val storeId: String? = null,
+    /** Aisle, for items with no food to take it from. */
+    val section: String? = null,
+    val note: String? = null,
 )
+
+/**
+ * Something to buy that no recipe asks for: decaf coffee, toilet paper,
+ * birthday candles. Synced like the rest of the household's data.
+ */
+@Serializable
+data class ExtraItem(
+    val id: String,
+    val name: String,
+    /** A household or USDA food, so it merges with recipe needs and gets the food's products and routing. */
+    val foodId: String? = null,
+    val quantity: Quantity? = null,
+    /** Where to buy it; null follows the food's routing, then the default store. */
+    val storeId: String? = null,
+    /** Aisle when there's no food to take it from, e.g. "Household". */
+    val section: String? = null,
+    val note: String? = null,
+    /** Stays on the list after it's bought, for regulars like weekly coffee. */
+    val keep: Boolean = false,
+    /** Only on lists whose dates include this day. Null puts it on every list until it's bought. */
+    val forDate: String? = null,
+    val addedBy: String? = null,
+) {
+    /** Whether a list for [from]..[to] (ISO dates) includes it. */
+    fun appliesTo(from: String, to: String) = forDate == null || forDate in from..to
+
+    fun toDemand() = Demand(name, foodId, quantity, "extra:$id", explicit = true, storeId = storeId, section = section, note = note)
+}
 
 data class Stock(val foodId: String, val grams: Double)
 
@@ -65,6 +104,8 @@ data class ListItem(
     val sources: List<String> = emptyList(),
     /** No quantity known. The user should check the pantry. */
     val pantryCheck: Boolean = false,
+    /** Notes from items added by hand, e.g. "the big pack". */
+    val notes: List<String> = emptyList(),
 )
 
 data class ShoppingList(
@@ -100,10 +141,13 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
         demands.groupBy { it.foodId ?: "name:" + normalizeName(it.name) }.forEach { (key, group) ->
             val first = group.first()
             val food = first.foodId?.let(catalog::food)
-            // A move by the user wins, then a routing rule, then an on-hand mapping, then the default store.
-            val storeId = storeOverrides[key] ?: first.foodId?.let { rules.byFood[it] }
+            // A move by the user wins, then a store asked for when adding by hand, then a routing rule,
+            // then an on-hand mapping, then the default store.
+            val storeId = storeOverrides[key] ?: group.firstNotNullOfOrNull { it.storeId } ?: first.foodId?.let { rules.byFood[it] }
                 ?: first.foodId?.takeIf { it in homeFoods }?.let { HOME_STORE } ?: rules.defaultStoreId
-            val section = food?.storeSection ?: "Other"
+            val section = food?.storeSection ?: group.firstNotNullOfOrNull { it.section } ?: "Other"
+            val notes = group.mapNotNull { it.note?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+            val explicitOnly = group.any { it.explicit } && group.none { !it.explicit && it.quantity != null }
             val name = food?.name ?: first.name
             if (storeId == HOME_STORE) {
                 onHand += name
@@ -113,7 +157,7 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
             val measured = group.mapNotNull { it.quantity }
 
             if (measured.isEmpty()) {
-                items += ListItem(key, name, first.foodId, storeId, section, null, null, sources = sources, pantryCheck = true)
+                items += ListItem(key, name, first.foodId, storeId, section, null, null, sources = sources, pantryCheck = !group.any { it.explicit }, notes = notes)
                 return@forEach
             }
 
@@ -122,12 +166,15 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
                 // Can't convert to a common base: sum within each unit dimension when possible.
                 val units = measured.map { it.unit }.toSet()
                 val needed = if (units.size == 1) Quantity(measured.sumOf { it.amount }, units.first()) else null
-                items += ListItem(key, name, first.foodId, storeId, section, null, needed, sources = sources, pantryCheck = needed == null)
+                items += ListItem(key, name, first.foodId, storeId, section, null, needed, sources = sources, pantryCheck = needed == null && !explicitOnly, notes = notes)
                 return@forEach
             }
 
-            val total = grams.sumOf { it!! }
-            val need = total - (stock[food.id] ?: 0.0)
+            // Inventory offsets what recipes need, never what was asked for by hand.
+            val measuredDemands = group.filter { it.quantity != null }
+            val recipeGrams = measuredDemands.indices.filter { !measuredDemands[it].explicit }.sumOf { grams[it]!! }
+            val explicitGrams = measuredDemands.indices.filter { measuredDemands[it].explicit }.sumOf { grams[it]!! }
+            val need = (recipeGrams - (stock[food.id] ?: 0.0)).coerceAtLeast(0.0) + explicitGrams
             if (need <= 1e-6) {
                 covered += name
                 return@forEach
@@ -142,7 +189,7 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
                     ?: p.packageQuantity.takeIf { it.unit.dimension == Dimension.COUNT && unit == it.unit }
                         ?.let { pq -> ceil(needed.amount / pq.amount - 1e-9).toInt() }
             }
-            items += ListItem(key, name, food.id, storeId, section, need, needed, product, packages, sources)
+            items += ListItem(key, name, food.id, storeId, section, need, needed, product, packages, sources, notes = notes)
         }
         return ShoppingList(items, covered, onHand)
     }

@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
 import kotlinx.serialization.SerialName
@@ -270,6 +271,27 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("route:$foodId")
         override fun inverse(before: Snapshot) = listOf(RouteFood(foodId, before.data.household.routing.byFood[foodId]))
+    }
+
+    /** Adds something to buy that no recipe asks for, or changes it. */
+    @Serializable @SerialName("upsert_extra_item")
+    data class UpsertExtraItem(val item: ExtraItem, val position: Int? = null) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Add ${item.quantity?.let { "${it.amount.let { a -> if (a % 1.0 == 0.0) a.toLong().toString() else a.toString() }} ${it.unit.key} " } ?: ""}${item.name} to the list"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(extras = s.data.extras.upsert(item, position) { it.id }))
+        override fun keys(before: Snapshot) = setOf("extra:${item.id}")
+        override fun inverse(before: Snapshot) =
+            listOf(before.data.extras.firstOrNull { it.id == item.id }?.let(::UpsertExtraItem) ?: DeleteExtraItem(item.id))
+    }
+
+    /** Takes an item off the list, e.g. once it's bought (unless it's kept). */
+    @Serializable @SerialName("delete_extra_item")
+    data class DeleteExtraItem(val id: String) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Remove $id from the list"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(extras = s.data.extras.filterNot { it.id == id }))
+        override fun keys(before: Snapshot) = setOf("extra:$id")
+        override fun inverse(before: Snapshot) = before.data.extras.restore { it.id == id }.map { (x, i) -> UpsertExtraItem(x, i) }
     }
 
     /** Adds a store, or renames one. Its id, and so its routing rules and products, stay the same. */

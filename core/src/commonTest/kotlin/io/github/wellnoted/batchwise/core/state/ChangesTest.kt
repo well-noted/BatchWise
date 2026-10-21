@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -28,6 +29,7 @@ class ChangesTest {
         Change.UpsertPlanEntry(PlanEntry("p1", "2026-10-19", "dinner", MealSource.FromRecipe("bowl"), listOf(Attendee("thomas")))),
         Change.UpsertProduct(Product("chicken", "walmart", "Chicken 2.5 lb", Quantity(2.5, MeasureUnit.LB), sku = "1")),
         Change.RouteFood("gochujang", "hmart"),
+        Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee")),
     ).fold(Snapshot()) { s, c -> c.apply(s) }
 
     @Test
@@ -45,6 +47,8 @@ class ChangesTest {
             Change.RouteFood("gochujang", null), Change.RouteFood("tofu", "hmart"),
             Change.UpsertStore(Store("h-mart", "H Mart")), Change.UpsertStore(Store("walmart", "Walmart Supercenter", "walmart")),
             Change.DeleteStore("walmart"), Change.SetDefaultStore("h-mart"),
+            Change.UpsertExtraItem(ExtraItem("x1", "Toilet paper", quantity = Quantity(1.0, MeasureUnit.ITEM))),
+            Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee", keep = true)), Change.DeleteExtraItem("x0"),
         )
         for (c in changes) {
             val after = c.apply(seeded)

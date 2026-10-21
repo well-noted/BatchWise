@@ -51,6 +51,7 @@ import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.shopping.Store
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import kotlinx.serialization.Serializable
 import java.time.Clock
 import java.util.UUID
@@ -500,6 +501,33 @@ class BatchWiseService(
         return food to submit(principal, (if (existing) "Update food " else "Add food ") + food.name, changes)
     }
 
+    /**
+     * Adds things to buy that no recipe asks for, as one change. An item
+     * without a food is linked to one when its name was matched before, so
+     * it merges with recipe needs. Checks foods and stores exist.
+     */
+    suspend fun addExtras(principal: Principal, items: List<ExtraItem>): Pair<List<ExtraItem>, SubmitResult> {
+        require(items.isNotEmpty()) { "no items given" }
+        val s = snapshot
+        val catalog = catalog(s)
+        val stores = s.data.household.knownStores().map { it.id }.toSet() + ShoppingListBuilder.HOME_STORE
+        val ready = items.map { item ->
+            require(item.name.isNotBlank()) { "every item needs a name" }
+            item.foodId?.let { require(catalog.food(it) != null) { "no food '$it' for '${item.name}'; search_foods or add_food first" } }
+            item.storeId?.let { require(it in stores) { "no store '$it' for '${item.name}'; list_stores shows the household's stores" } }
+            item.forDate?.let(::requireIsoDate)
+            item.copy(
+                name = item.name.trim(),
+                foodId = item.foodId ?: s.data.ingredientMatches[ShoppingListBuilder.normalizeName(item.name)],
+                addedBy = item.addedBy ?: principal.name,
+            )
+        }
+        val summary = if (ready.size == 1) "Add ${ready[0].name} to the list" else "Add ${ready.size} items to the list"
+        return ready to submit(principal, summary, ready.map { Change.UpsertExtraItem(it) })
+    }
+
+    fun newExtraId() = "x-" + UUID.randomUUID().toString().take(8)
+
     /** A new household food id from a name, unique in the library: "Mae Ploy red curry paste" → "food:mae-ploy-red-curry-paste". */
     fun newFoodId(name: String): String {
         val base = "food:" + Store.idFor(name)
@@ -569,7 +597,8 @@ class BatchWiseService(
     fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true): PlanShoppingList {
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
-        val demands = calculator(s).demands(plan(from, to), problems)
+        val demands = calculator(s).demands(plan(from, to), problems) +
+            s.data.extras.filter { it.appliesTo(from, to) }.map { it.toDemand() }
         val catalog = catalog(s)
         val stock = s.data.inventory.mapNotNull { item ->
             val food = item.foodId?.let(catalog::food) ?: return@mapNotNull null
