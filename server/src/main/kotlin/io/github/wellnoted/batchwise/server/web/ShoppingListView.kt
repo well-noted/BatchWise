@@ -22,6 +22,10 @@ data class ShoppingListView(
         val buy: String?,
         val sku: String?,
         val pantryCheck: Boolean,
+        /** Notes on items added by hand. */
+        val notes: List<String> = emptyList(),
+        /** Ids of the hand-added items in this line, for removing them. */
+        val extraIds: List<String> = emptyList(),
     )
 
     companion object {
@@ -36,12 +40,14 @@ data class ShoppingListView(
                             buy = i.product?.let { p -> "${i.packages ?: 1} × ${p.name}" },
                             sku = i.product?.sku,
                             pantryCheck = i.pantryCheck,
+                            notes = i.notes,
+                            extraIds = i.sources.filter { it.startsWith("extra:") }.map { it.removePrefix("extra:") },
                         )
                     }
                 }
             },
             coveredByInventory = result.list.coveredByInventory,
-            problems = result.problems.map { it.toString() },
+            problems = result.problems.map { it.describe() },
             onHand = result.list.onHand,
         )
     }

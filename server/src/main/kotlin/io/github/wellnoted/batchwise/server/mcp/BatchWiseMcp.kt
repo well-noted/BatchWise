@@ -9,17 +9,25 @@ import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.importing.web.SchemaOrgRecipeParser
 import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.FoodSource
+import io.github.wellnoted.batchwise.core.food.FoodTrait
+import io.github.wellnoted.batchwise.core.nutrition.Nutrient
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.ActivityLevel
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.people.Sex
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.BatchWiseService
@@ -29,8 +37,10 @@ import io.github.wellnoted.batchwise.server.ReviewItem
 import io.github.wellnoted.batchwise.server.UnmappedFood
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import kotlin.math.roundToLong
+import io.github.wellnoted.batchwise.server.DishView
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.SubmitResult
+import io.github.wellnoted.batchwise.server.UncategorizedDish
 import io.github.wellnoted.batchwise.server.auth.Access
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
@@ -79,6 +89,12 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
 - Before planning a week, check get_inventory for items expiring soon and prefer recipes that use them.
+- Recipes come in dishes: search_recipes returns one result per dish with its versions (diet or size variations, forks). To vary a dish, get_recipe it, change what differs and save it with save_recipe under a new id, with variant_of and variant_label.
+- A dish's category (breakfast, main or snack) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target.
+- A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
+- When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
+- Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
+- Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
 
@@ -93,6 +109,8 @@ private class ToolDef(
     val readOnly: Boolean,
     val schema: JsonObjectBuilder.() -> Unit,
     val required: List<String> = emptyList(),
+    /** Its results depend on the food database, so they carry a warning when it's missing. */
+    val needsFoods: Boolean = false,
     val handler: suspend (Args) -> JsonElement,
 )
 
@@ -135,7 +153,7 @@ object BatchWiseMcp {
         val server = Server(
             Implementation(name = "batchwise", version = "0.1.0"),
             ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
-            instructionsProvider = { INSTRUCTIONS.trim() },
+            instructionsProvider = { INSTRUCTIONS.trim() + (service.foodDatabaseWarning?.let { "\n\nWARNING: $it" } ?: "") },
         )
         for (t in tools(principal, service, fetcher)) {
             if (t.domain != null && !principal.can(t.domain, t.access)) continue
@@ -147,7 +165,11 @@ object BatchWiseMcp {
             ) { request ->
                 try {
                     val out = t.handler(Args(request.arguments ?: JsonObject(emptyMap())))
-                    CallToolResult(content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))))
+                    val warning = if (t.needsFoods) service.foodDatabaseWarning else null
+                    CallToolResult(
+                        content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
+                            listOfNotNull(warning?.let { TextContent("Warning: $it") }),
+                    )
                 } catch (e: Exception) {
                     CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
                 }
@@ -216,27 +238,54 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
-                "search_recipes", "Search the recipe library by words in the title, tags or ingredients.",
+                "search_recipes",
+                "Search the recipe library by words in the title, tags or ingredients. Returns one result per dish, with its category and, when it has several, every version (diet or size variations, forks) as {id, label}.",
                 Domain.RECIPES, Access.READ, readOnly = true,
                 schema = {
                     prop("query", "string", "Words to match, e.g. 'chicken rice'")
                     prop("tag", "string", "Only recipes with this tag")
-                    prop("limit", "integer", "Max results (default 20)")
+                    prop("category", "string", "Only dishes filed (or guessed) as breakfast, main (lunch/dinner) or snack")
+                    prop("limit", "integer", "Max dishes (default 20)")
                 },
             ) { a ->
-                buildJsonArray {
-                    service.searchRecipes(a.strOrNull("query"), a.strOrNull("tag"), a.int("limit") ?: 20).forEach { r ->
-                        addJsonObject {
-                            put("id", r.id); put("title", r.title); put("servings", r.servings)
-                            put("tags", r.tags.joinToString()); r.prepMinutes?.let { put("prepMinutes", it) }
-                            r.parentId?.let { put("forkOf", it) }
-                        }
-                    }
+                val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main or snack") }
+                ApiJson.encodeToJsonElement(
+                    ListSerializer(DishView.serializer()),
+                    service.searchDishes(a.strOrNull("query"), a.strOrNull("tag"), category, a.int("limit") ?: 20),
+                )
+            },
+            ToolDef(
+                "list_uncategorized",
+                "Dishes with no category on any version, so browsing files them by a guess from the title. Each comes with that guess. Work through them with categorize_recipes.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = { prop("limit", "integer", "Max dishes (default 50)"); prop("offset", "integer", "Skip this many (default 0)") },
+            ) { a ->
+                val (total, page) = service.uncategorized(a.int("limit") ?: 50, a.int("offset") ?: 0)
+                buildJsonObject {
+                    put("total", total)
+                    put("dishes", ApiJson.encodeToJsonElement(ListSerializer(UncategorizedDish.serializer()), page))
                 }
             },
             ToolDef(
+                "categorize_recipes",
+                "File dishes under breakfast, main (lunch/dinner) or snack, or 'none' to go back to the title guess. Applies to every version of each dish, as one change.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    stringArray("recipe_ids", "Recipe ids (any version of each dish)")
+                    prop("category", "string", "breakfast, main, snack or none")
+                },
+                required = listOf("recipe_ids", "category"),
+            ) { a ->
+                val raw = a.str("category")
+                val category = if (raw.equals("none", ignoreCase = true)) null
+                else MealCategory.parse(raw) ?: throw ToolInputException("category is breakfast, main, snack or none")
+                val result = service.categorize(p, a.strings("recipe_ids"), category)
+                result?.let { ApiJson.encodeToJsonElement(SubmitResult.serializer(), it) }
+                    ?: buildJsonObject { put("status", "unchanged"); put("message", "Those dishes are already filed that way") }
+            },
+            ToolDef(
                 "get_recipe", "Full recipe. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
-                Domain.RECIPES, Access.READ, readOnly = true,
+                Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("id", "string", "Recipe id")
                     stringArray("people", "Person ids to compute portions for")
@@ -252,18 +301,27 @@ object BatchWiseMcp {
                     if (people.isNotEmpty()) {
                         val (ep, problems) = service.portions(recipe.id, people, a.strOrNull("date") ?: today(), a.strOrNull("occasion") ?: "dinner")
                         put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
-                        if (problems.isNotEmpty()) put("problems", problems.joinToString("; "))
+                        if (problems.isNotEmpty()) put("problems", problems.joinToString("; ") { it.describe() })
                     }
                 }
             },
             ToolDef(
                 "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
-                schema = { putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}], tags") } },
+                schema = {
+                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}], tags") }
+                    prop("variant_of", "string", "Id of the recipe this is a variation of (dairy-free, higher protein…). It then shows as a version of that dish. Give the variation its own id.")
+                    prop("variant_label", "string", "Short name for the variation, e.g. 'Dairy-free'")
+                    prop("category", "string", "breakfast, main (lunch/dinner) or snack. A variation defaults to its original's.")
+                },
                 required = listOf("recipe"),
             ) { a ->
                 val recipe = decodeRecipe(a.obj("recipe") ?: throw ToolInputException("recipe object is required"))
-                submit("Save recipe ${recipe.title}", Change.UpsertRecipe(recipe))
+                val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main or snack") }
+                ApiJson.encodeToJsonElement(
+                    SubmitResult.serializer(),
+                    service.saveRecipe(p, recipe, a.strOrNull("variant_of"), a.strOrNull("variant_label"), category),
+                )
             },
             ToolDef(
                 "fork_recipe", "Make a modified copy of a recipe (a versioned fork that keeps a link to the original). Lists you pass replace the original's.",
@@ -309,7 +367,7 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "search_foods", "Search the food database (USDA plus household foods) by name. Use it to find a food_id for an ingredient.",
-                Domain.RECIPES, Access.READ, readOnly = true,
+                Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = { prop("query", "string", "e.g. 'greek yogurt nonfat'"); prop("limit", "integer", "Max results (default 10)") },
                 required = listOf("query"),
             ) { a ->
@@ -337,6 +395,59 @@ object BatchWiseMcp {
             ) { a ->
                 val report = service.matchRecipes(p, a.strOrNull("recipe_id")?.let(::listOf), apply = a.bool("apply") != false)
                 ApiJson.encodeToJsonElement(MatchReport.serializer(), report.copy(needsReview = report.needsReview.take(50)))
+            },
+            ToolDef(
+                "add_food",
+                "Add a household food for something search_foods can't find (a brand of curry paste, a local bakery's bread), so it gets a food_id for routing, products and recipes. " +
+                    "Give per-100 g nutrition from the label when you know it; leave it out rather than guess, and recipes then fall back to their stated nutrition. " +
+                    "Optionally link ingredient names to it (match_names) and set its store (store_id) in the same change. Pass an existing household food_id to update it.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("name", "string", "What it is, e.g. 'Mae Ploy red curry paste'")
+                    prop("food_id", "string", "Only to update an existing household food")
+                    prop("kcal", "number", "kcal per 100 g"); prop("protein_g", "number", "Protein g per 100 g")
+                    prop("carbs_g", "number", "Total carbs g per 100 g"); prop("fat_g", "number", "Fat g per 100 g")
+                    prop("fiber_g", "number", "Fiber g per 100 g"); prop("sugar_g", "number", "Sugar g per 100 g"); prop("sodium_mg", "number", "Sodium mg per 100 g")
+                    prop("role", "string", "PROTEIN, CARB, FAT, VEG, FLAVOR (default) or FIXED: how portioning may scale it")
+                    prop("store_section", "string", "Aisle for shopping lists, e.g. 'International'")
+                    prop("category", "string", "e.g. 'Sauces and condiments'")
+                    stringArray("allergens", "Any of DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL. Shown as unconfirmed until a person checks.")
+                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert") }
+                    prop("density_g_per_ml", "number", "Grams per ml, so cups and spoons convert")
+                    stringArray("match_names", "Ingredient names (as in recipes) that mean this food")
+                    prop("store_id", "string", "Store it's always bought at (from list_stores), or 'home'")
+                },
+                required = listOf("name"),
+            ) { a ->
+                val name = a.str("name").trim()
+                val id = a.strOrNull("food_id") ?: service.newFoodId(name)
+                val existing = service.snapshot.library.foods.firstOrNull { it.id == id }
+                if (a.strOrNull("food_id") != null && existing == null) throw ToolInputException("no household food '$id'; leave food_id out to add a new one")
+                val per100g = Nutrients.of(a.num("kcal"), a.num("protein_g"), a.num("fat_g"), a.num("carbs_g"), a.num("fiber_g"), a.num("sugar_g"), a.num("sodium_mg"))
+                val role = a.strOrNull("role")?.let { r -> runCatching { Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputException("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
+                val traits = a.strings("allergens").map { t -> runCatching { FoodTrait.valueOf(t.uppercase()) }.getOrElse { throw ToolInputException("unknown allergen '$t'") } }.toSet()
+                val gramsPer = a.obj("grams_per")?.mapNotNull { (k, v) ->
+                    val unit = MeasureUnit.parse(k) ?: throw ToolInputException("unknown unit '$k' in grams_per")
+                    (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
+                }?.toMap().orEmpty()
+                val food = Food(
+                    id = id, name = name, per100g = per100g,
+                    densityGPerMl = a.num("density_g_per_ml") ?: existing?.densityGPerMl,
+                    unitWeightsG = existing?.unitWeightsG.orEmpty() + gramsPer,
+                    traits = traits.ifEmpty { existing?.traits.orEmpty() },
+                    defaultRole = role ?: existing?.defaultRole ?: Role.FLAVOR,
+                    storeSection = a.strOrNull("store_section") ?: existing?.storeSection,
+                    category = a.strOrNull("category") ?: existing?.category,
+                    aliases = existing?.aliases.orEmpty(),
+                    source = FoodSource("user"),
+                    traitsVerified = traits.isEmpty() && existing?.traitsVerified != false,
+                )
+                val (saved, result) = service.addFood(p, food, a.strings("match_names"), a.strOrNull("store_id"))
+                buildJsonObject {
+                    put("food_id", saved.id); put("name", saved.name)
+                    if (!saved.per100g.isKnown(Nutrient.KCAL)) put("note", "No calories given: recipes using it are sized from their stated nutrition until you add them.")
+                    put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
+                }
             },
             ToolDef(
                 "confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe using that name and is remembered for future imports.",
@@ -472,8 +583,8 @@ object BatchWiseMcp {
                 submit("Update inventory (${all.size} changes)", *all.toTypedArray())
             },
             ToolDef(
-                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, grouped by store and aisle.",
-                Domain.LISTS, Access.READ, readOnly = true,
+                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, plus items added by hand (add_to_list), grouped by store and aisle.",
+                Domain.LISTS, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
                     prop("subtract_inventory", "boolean", "Subtract what's already at home (default true)")
@@ -483,6 +594,51 @@ object BatchWiseMcp {
                 service.requireRead(p, Domain.PLAN)
                 val from = a.str("from")
                 ApiJson.encodeToJsonElement(ShoppingListView.serializer(), ShoppingListView.of(service.shoppingList(from, a.strOrNull("to") ?: from, a.bool("subtract_inventory") != false)))
+            },
+            ToolDef(
+                "add_to_list",
+                "Add things to buy that no recipe asks for (decaf coffee, toilet paper, birthday candles), as one change. They show on the shopping list with recipe needs. " +
+                    "Give a food_id (search_foods, or add_food for household goods) when you want it to merge with recipe needs and use mapped products for cart links.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("items") {
+                        put("type", "array")
+                        put("description", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                },
+                required = listOf("items"),
+            ) { a ->
+                val items = a.array("items").orEmpty().map { el ->
+                    val o = Args(el as? JsonObject ?: throw ToolInputException("each item is an object"))
+                    val unit = o.strOrNull("unit")?.let { MeasureUnit.parse(it) ?: throw ToolInputException("unknown unit '$it'") } ?: MeasureUnit.ITEM
+                    ExtraItem(
+                        id = service.newExtraId(), name = o.str("name"), foodId = o.strOrNull("food_id"),
+                        quantity = o.num("quantity")?.takeIf { it > 0 }?.let { Quantity(it, unit) },
+                        storeId = o.strOrNull("store_id"), section = o.strOrNull("section"), note = o.strOrNull("note"),
+                        keep = o.bool("keep") == true, forDate = o.strOrNull("for_date"),
+                    )
+                }
+                val (added, result) = service.addExtras(p, items)
+                buildJsonObject {
+                    put("added", ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), added))
+                    put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
+                }
+            },
+            ToolDef(
+                "list_extra_items", "Everything added to the shopping list by hand, with ids, including items kept between trips and ones for later dates.",
+                Domain.LISTS, Access.READ, readOnly = true, schema = {},
+            ) { ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), service.snapshot.data.extras) },
+            ToolDef(
+                "remove_from_list", "Take hand-added items off the shopping list by id (from list_extra_items or a list line's extraIds), as one change.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = { stringArray("ids", "Extra item ids") },
+                required = listOf("ids"),
+            ) { a ->
+                val ids = a.strings("ids").ifEmpty { throw ToolInputException("ids is empty") }
+                val known = service.snapshot.data.extras.map { it.id }.toSet()
+                ids.firstOrNull { it !in known }?.let { throw ToolInputException("no list item '$it'") }
+                submit(if (ids.size == 1) "Remove an item from the list" else "Remove ${ids.size} items from the list", *ids.map { Change.DeleteExtraItem(it) }.toTypedArray())
             },
             ToolDef(
                 "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",
@@ -568,7 +724,7 @@ object BatchWiseMcp {
             ToolDef(
                 "list_unmapped_foods",
                 "Foods that recipes use but that have no product at the store they'd be bought from, most-used first. Work through these with search_products and map_products. Pass from/to to count only recipes planned in that range.",
-                Domain.LISTS, Access.READ, readOnly = true,
+                Domain.LISTS, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd (optional)"); prop("to", "string", "yyyy-MM-dd (optional)")
                     prop("limit", "integer", "Max results (default 100)")
@@ -580,14 +736,58 @@ object BatchWiseMcp {
                 )
             },
             ToolDef(
-                "route_food",
-                "Always buy a food at a particular store (e.g. gochujang at H Mart), or 'home' to never buy it. Pass store_id 'none' to remove the rule.",
+                "list_stores", "The household's stores, the default store, and which foods are always bought at each. 'home' holds things the household grows or always has.",
+                Domain.LISTS, Access.READ, readOnly = true, schema = {},
+            ) {
+                val h = service.snapshot.data.household
+                val catalog = service.catalog()
+                val foods = h.foodsByStore()
+                buildJsonObject {
+                    put("default_store_id", h.routing.defaultStoreId)
+                    putJsonArray("stores") {
+                        (h.knownStores().map { it.id to it.name } + (ShoppingListBuilder.HOME_STORE to "From home")).forEach { (id, name) ->
+                            addJsonObject {
+                                put("store_id", id); put("name", name)
+                                putJsonArray("foods") {
+                                    foods[id].orEmpty().forEach { f -> addJsonObject { put("food_id", f); put("name", catalog.food(f)?.name ?: f) } }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "add_store", "Add a store the household shops at, e.g. 'H Mart' or 'Costco', or rename one. Returns its store_id for route_food and map_product. Only when the user asks.",
                 Domain.LISTS, Access.PROPOSE, readOnly = false,
-                schema = { prop("food_id", "string", "Food id"); prop("store_id", "string", "Store id, 'home', or 'none'") },
-                required = listOf("food_id", "store_id"),
+                schema = { prop("name", "string", "Store name"); prop("store_id", "string", "To rename an existing store: its id") },
+                required = listOf("name"),
             ) { a ->
-                val store = a.str("store_id").takeUnless { it == "none" }
-                submit(if (store == null) "Stop routing ${a.str("food_id")}" else "Buy ${a.str("food_id")} at $store", Change.RouteFood(a.str("food_id"), store))
+                val name = a.str("name").trim()
+                val id = a.strOrNull("store_id") ?: Store.idFor(name)
+                require(id != ShoppingListBuilder.HOME_STORE) { "'home' is built in" }
+                val h = service.snapshot.data.household
+                val existing = h.stores.firstOrNull { it.id == id }
+                val result = if (existing?.name == name) null
+                else service.submit(p, if (existing == null) "Add store $name" else "Rename store ${existing.name} to $name", listOf(Change.UpsertStore(Store(id, name, existing?.cartProviderId))))
+                buildJsonObject {
+                    put("store_id", id); put("name", name)
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
+                }
+            },
+            ToolDef(
+                "route_food",
+                "Always buy a food at a particular store (store_id from list_stores or add_store), or 'home' to never buy it. Omit store_id (or pass 'none') to go back to the default store.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = { prop("food_id", "string", "Food id"); prop("store_id", "string", "Store id, 'home', or omit for the default store") },
+                required = listOf("food_id"),
+            ) { a ->
+                val foodId = a.str("food_id")
+                val h = service.snapshot.data.household
+                val store = a.strOrNull("store_id")?.takeUnless { it == "none" || it == h.routing.defaultStoreId }
+                if (store != null && store != ShoppingListBuilder.HOME_STORE && h.knownStores().none { it.id == store }) {
+                    throw ToolInputException("no store '$store'; list_stores shows the household's stores, and add_store adds one if the user asks")
+                }
+                submit(if (store == null) "Buy $foodId at the default store" else "Buy $foodId at $store", Change.RouteFood(foodId, store))
             },
             ToolDef(
                 "rate_substitution", "Record how a substitution worked out, so future suggestions improve.",

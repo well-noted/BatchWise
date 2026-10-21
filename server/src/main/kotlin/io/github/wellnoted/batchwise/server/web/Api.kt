@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
 import io.github.wellnoted.batchwise.server.assistant.AssistantAvailability
 import io.github.wellnoted.batchwise.server.assistant.AssistantException
@@ -172,7 +173,15 @@ data class AuditView(
 }
 
 @Serializable
-private data class Health(val status: String, val recipes: Int, val people: Int)
+private data class Health(
+    val status: String,
+    val recipes: Int,
+    val people: Int,
+    /** USDA foods available to the server; 0 means the food database is missing. */
+    val usdaFoods: Int,
+    /** Things the phone should show, e.g. a missing food database. */
+    val warnings: List<String> = emptyList(),
+)
 
 fun Application.batchWiseModule(
     service: BatchWiseService,
@@ -211,7 +220,10 @@ fun Application.batchWiseModule(
     routing {
         get("/api/health") {
             val s = service.snapshot
-            call.respondJson(HttpStatusCode.OK, Health("ok", s.library.recipes.size, s.data.household.people.size))
+            call.respondJson(
+                HttpStatusCode.OK,
+                Health("ok", s.library.recipes.size, s.data.household.people.size, service.usda?.size ?: 0, listOfNotNull(service.foodDatabaseWarning)),
+            )
         }
 
         // A new phone redeems the code from a pairing QR here. Public: the code is the credential.
@@ -290,7 +302,7 @@ fun Application.batchWiseModule(
                 val (ep, problems) = service.portions(call.parameters["id"]!!, people, q["date"] ?: today(), q["occasion"] ?: "dinner")
                 call.respondJson(HttpStatusCode.OK, buildJsonObject {
                     put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
-                    put("problems", problems.joinToString("; "))
+                    put("problems", problems.joinToString("; ") { it.describe() })
                 })
             }
             post("/recipes") {
@@ -419,6 +431,20 @@ fun Application.batchWiseModule(
                 val from = q["from"] ?: today()
                 val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false")
                 call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
+            }
+            // Things to buy that no recipe asks for. The list endpoints above include them.
+            get("/lists/extras") {
+                service.requireRead(call.principal, Domain.LISTS)
+                call.respondJson(HttpStatusCode.OK, service.snapshot.data.extras, ListSerializer(ExtraItem.serializer()))
+            }
+            post("/lists/extras") {
+                val items = call.receiveJson(ListSerializer(ExtraItem.serializer())).map { if (it.id.isBlank()) it.copy(id = service.newExtraId()) else it }
+                call.respondJson(HttpStatusCode.OK, service.addExtras(call.principal, items).second)
+            }
+            delete("/lists/extras/{id}") {
+                val id = call.parameters["id"]!!
+                if (service.snapshot.data.extras.none { it.id == id }) throw NotFoundException("list item")
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove an item from the list", listOf(Change.DeleteExtraItem(id))))
             }
             get("/carts/walmart") {
                 service.requireRead(call.principal, Domain.LISTS)

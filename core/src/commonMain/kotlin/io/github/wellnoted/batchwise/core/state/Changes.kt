@@ -10,7 +10,9 @@ import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.shopping.Store
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToInt
@@ -269,6 +271,70 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("route:$foodId")
         override fun inverse(before: Snapshot) = listOf(RouteFood(foodId, before.data.household.routing.byFood[foodId]))
+    }
+
+    /** Adds something to buy that no recipe asks for, or changes it. */
+    @Serializable @SerialName("upsert_extra_item")
+    data class UpsertExtraItem(val item: ExtraItem, val position: Int? = null) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Add ${item.quantity?.let { "${it.amount.let { a -> if (a % 1.0 == 0.0) a.toLong().toString() else a.toString() }} ${it.unit.key} " } ?: ""}${item.name} to the list"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(extras = s.data.extras.upsert(item, position) { it.id }))
+        override fun keys(before: Snapshot) = setOf("extra:${item.id}")
+        override fun inverse(before: Snapshot) =
+            listOf(before.data.extras.firstOrNull { it.id == item.id }?.let(::UpsertExtraItem) ?: DeleteExtraItem(item.id))
+    }
+
+    /** Takes an item off the list, e.g. once it's bought (unless it's kept). */
+    @Serializable @SerialName("delete_extra_item")
+    data class DeleteExtraItem(val id: String) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Remove $id from the list"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(extras = s.data.extras.filterNot { it.id == id }))
+        override fun keys(before: Snapshot) = setOf("extra:$id")
+        override fun inverse(before: Snapshot) = before.data.extras.restore { it.id == id }.map { (x, i) -> UpsertExtraItem(x, i) }
+    }
+
+    /** Adds a store, or renames one. Its id, and so its routing rules and products, stay the same. */
+    @Serializable @SerialName("upsert_store")
+    data class UpsertStore(val store: Store, val position: Int? = null) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Save store '${store.name}' (${store.id})"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            return s.copy(data = s.data.copy(household = h.copy(stores = h.stores.upsert(store, position) { it.id })))
+        }
+        override fun keys(before: Snapshot) = setOf("store:${store.id}")
+        override fun inverse(before: Snapshot) =
+            listOf(before.data.household.stores.firstOrNull { it.id == store.id }?.let(::UpsertStore) ?: DeleteStore(store.id))
+    }
+
+    /**
+     * Removes a store from the list. Routing rules and products that name it
+     * are left alone, so undo is exact and a re-added store gets them back.
+     */
+    @Serializable @SerialName("delete_store")
+    data class DeleteStore(val id: String) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Remove store $id"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            return s.copy(data = s.data.copy(household = h.copy(stores = h.stores.filterNot { it.id == id })))
+        }
+        override fun keys(before: Snapshot) = setOf("store:$id")
+        override fun inverse(before: Snapshot) = before.data.household.stores.restore { it.id == id }.map { (x, i) -> UpsertStore(x, i) }
+    }
+
+    /** Where foods without a routing rule are bought. */
+    @Serializable @SerialName("set_default_store")
+    data class SetDefaultStore(val storeId: String) : Change {
+        override val domain get() = Domain.LISTS
+        override fun describe() = "Buy everything else at $storeId"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            return s.copy(data = s.data.copy(household = h.copy(routing = h.routing.copy(defaultStoreId = storeId))))
+        }
+        override fun keys(before: Snapshot) = setOf("default-store")
+        override fun inverse(before: Snapshot) = listOf(SetDefaultStore(before.data.household.routing.defaultStoreId))
     }
 }
 

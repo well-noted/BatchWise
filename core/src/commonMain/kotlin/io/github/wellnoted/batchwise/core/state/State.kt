@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import kotlinx.serialization.Serializable
 
 /** The areas of data a change belongs to. Server tokens are scoped per domain. */
@@ -21,6 +22,8 @@ data class HouseholdData(
     val cartPushes: List<CartPush> = emptyList(),
     /** Confirmed ingredient name → food id choices, so each name is only asked about once. */
     val ingredientMatches: Map<String, String> = emptyMap(),
+    /** Things to buy that no recipe asks for. */
+    val extras: List<ExtraItem> = emptyList(),
 )
 
 /**

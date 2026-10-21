@@ -36,6 +36,7 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -49,6 +50,7 @@ import kotlin.test.assertTrue
 private val FAKE_CLAUDE = """
 #!/usr/bin/env python3
 import json, sys, urllib.request, uuid, time, os
+sys.stdin.reconfigure(encoding="utf-8"); sys.stdout.reconfigure(encoding="utf-8")
 args = sys.argv[1:]
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
@@ -89,6 +91,7 @@ emit({"type": "result", "subtype": "success", "is_error": False, "result": reply
 private val FAKE_CODEX = """
 #!/usr/bin/env python3
 import json, sys, urllib.request, uuid, os
+sys.stdin.reconfigure(encoding="utf-8"); sys.stdout.reconfigure(encoding="utf-8")
 args = sys.argv[1:]
 assert args[0] == "app-server", args
 conf = dict(a.split("=", 1) for a in args[1:] if "=" in a)
@@ -141,11 +144,29 @@ while True:
 """.trimIndent()
 
 class AssistantTest {
-    private fun script(dir: Path, name: String, body: String): String {
-        val f = dir.resolve(name)
+    /**
+     * A fake CLI, run as `python <script>` so it works on Windows too (a
+     * script file can't be started there directly). Skips the test when
+     * there's no Python.
+     */
+    private fun script(dir: Path, name: String, body: String): List<String> {
+        assumeTrue(PYTHON != null, "needs Python for the fake CLIs")
+        val f = dir.resolve("$name.py")
         Files.writeString(f, body + "\n")
-        f.toFile().setExecutable(true)
-        return f.toString()
+        return listOf(PYTHON!!, f.toString())
+    }
+
+    companion object {
+        /** A working Python, or null. Windows' `python3` can be a stub that opens the Store, so each is tried. */
+        val PYTHON: String? by lazy {
+            listOf("python3", "python", "py").firstOrNull { exe ->
+                runCatching {
+                    val p = ProcessBuilder(exe, "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)").redirectErrorStream(true).start()
+                    p.inputStream.readAllBytes()
+                    p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0
+                }.getOrDefault(false)
+            }
+        }
     }
 
     private class Running(val base: String, val store: FileStore, val client: HttpClient, val stop: () -> Unit)
@@ -179,8 +200,8 @@ class AssistantTest {
         }
     }
 
-    private fun claude(dir: Path, timeout: Long = 60) = mapOf("claude-code" to ClaudeCodeAgent(listOf(script(dir, "claude", FAKE_CLAUDE)), timeout))
-    private fun both(dir: Path) = claude(dir) + mapOf("codex" to CodexAgent(listOf(script(dir, "codex", FAKE_CODEX)), 60))
+    private fun claude(dir: Path, timeout: Long = 60) = mapOf("claude-code" to ClaudeCodeAgent(script(dir, "claude", FAKE_CLAUDE), timeout))
+    private fun both(dir: Path) = claude(dir) + mapOf("codex" to CodexAgent(script(dir, "codex", FAKE_CODEX), 60))
 
     private suspend fun Running.turn(body: String, token: String = "bw_phone"): HttpResponse =
         client.post("$base/api/assistant/turn") { bearerAuth(token); setBody(body) }
@@ -219,8 +240,8 @@ class AssistantTest {
     @Test
     fun modelsAreListedAndCanChangeMidChat() = withBridge(agents = { d, _ ->
         mapOf(
-            "claude-code" to ClaudeCodeAgent(listOf(script(d, "claude", FAKE_CLAUDE)), 60, defaultModel = "sonnet"),
-            "codex" to CodexAgent(listOf(script(d, "codex", FAKE_CODEX)), 60),
+            "claude-code" to ClaudeCodeAgent(script(d, "claude", FAKE_CLAUDE), 60, defaultModel = "sonnet"),
+            "codex" to CodexAgent(script(d, "codex", FAKE_CODEX), 60),
         )
     }) { s ->
         val available = json(s.client.get("${s.base}/api/assistant") { bearerAuth("bw_phone") }.bodyAsText())["agents"]!!.jsonArray.associateBy { it.jsonObject["id"]!!.jsonPrimitive.content }
@@ -301,7 +322,7 @@ class AssistantTest {
 
     @Test
     fun cliFailureAndTimeout() {
-        withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(listOf(failingClaude(d)), 60)) }) { s ->
+        withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(failingClaude(d), 60)) }) { s ->
             val r = s.turn("""{"agent":"claude-code","text":"hi"}""")
             assertEquals(502, r.status.value, r.bodyAsText())
             assertTrue(r.bodyAsText().contains("not signed in"), r.bodyAsText())
@@ -315,12 +336,8 @@ class AssistantTest {
         }
     }
 
-    private fun failingClaude(dir: Path): String {
-        val f = dir.resolve("claude-fail")
-        Files.writeString(f, "#!/bin/sh\necho 'simulated failure: not signed in' >&2\nexit 1\n")
-        f.toFile().setExecutable(true)
-        return f.toString()
-    }
+    private fun failingClaude(dir: Path) =
+        script(dir, "claude-fail", "import sys\nprint('simulated failure: not signed in', file=sys.stderr)\nsys.exit(1)")
 
     @Test
     fun windowsNpmShimsResolveToTheRealProgram() {

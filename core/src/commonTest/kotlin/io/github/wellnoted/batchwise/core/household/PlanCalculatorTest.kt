@@ -4,6 +4,9 @@ import io.github.wellnoted.batchwise.core.Fixtures
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,7 +20,12 @@ class PlanCalculatorTest {
         people = listOf(thomas, ande),
         schedules = mapOf("ande" to Schedule(byDate = mapOf("2026-10-21" to DayTemplate.FAST.id))),
     )
-    private val calc = PlanCalculator(household, { if (it == "bowl") Fixtures.bowl else null }, Fixtures.catalog)
+    /** Nothing matched to a food yet, so there's no nutrition to portion by. */
+    private val stew = Recipe(
+        "stew", "Mystery stew", 4.0,
+        listOf(RecipeIngredient("Lentils", quantity = 2.0, unit = MeasureUnit.CUP), RecipeIngredient("Salt")),
+    )
+    private val calc = PlanCalculator(household, { mapOf("bowl" to Fixtures.bowl, "stew" to stew)[it] }, Fixtures.catalog)
 
     private fun dinner(date: String, vararg who: String) =
         PlanEntry("e-$date", date, "dinner", MealSource.FromRecipe("bowl"), who.map { Attendee(it) })
@@ -54,6 +62,23 @@ class PlanCalculatorTest {
         val chicken = list.items.first { it.foodId == "chicken" }
         assertTrue(chicken.neededGrams!! > 300, "two of Thomas's high-protein dinners need a fair bit of chicken")
         assertTrue(list.items.first { it.name == "Black pepper" }.pantryCheck)
+    }
+
+    @Test
+    fun recipesWithoutNutritionAreScaledByServings() {
+        val problems = mutableListOf<PlanProblem>()
+        val entry = PlanEntry("s", "2026-10-19", "dinner", MealSource.FromRecipe("stew"), listOf(Attendee("thomas", 2.0), Attendee("ande")))
+        val ep = calc.portions(entry, problems)!!
+        assertTrue(ep.portions.isEmpty())
+        assertEquals(listOf("thomas", "ande"), ep.byServings.map { it.personId })
+        val problem = problems.single() as PlanProblem.ScaledByServings
+        assertEquals("s", problem.entryId)
+        assertTrue(problem.describe().contains("Mystery stew"))
+
+        // 3 servings of a 4-serving recipe: 3/4 of the 2 cups of lentils.
+        val demands = calc.demands(listOf(entry))
+        assertEquals(1.5, demands.filter { it.name == "Lentils" }.sumOf { it.quantity!!.amount }, 1e-9)
+        assertTrue(demands.filter { it.name == "Salt" }.all { it.quantity == null })
     }
 
     @Test

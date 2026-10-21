@@ -20,6 +20,37 @@ class ShoppingListTest {
     private val rules = RoutingRules("walmart", byFood = mapOf("gochujang" to "hmart"))
 
     @Test
+    fun extraItemsJoinTheListWithoutBeingCancelledByInventory() {
+        val extras = listOf(
+            ExtraItem("x1", "Toilet paper", quantity = Quantity(1.0, MeasureUnit.ITEM), section = "Household", note = "the 12-pack"),
+            ExtraItem("x2", "Chicken breast", foodId = "chicken", quantity = Quantity(500.0, MeasureUnit.G)),
+            ExtraItem("x3", "Birthday candles", storeId = "target"),
+            ExtraItem("x4", "Party snacks", forDate = "2026-11-02"),
+        )
+        assertEquals(listOf("x1", "x2", "x3"), extras.filter { it.appliesTo("2026-10-19", "2026-10-25") }.map { it.id })
+
+        val list = builder.build(
+            demands = listOf(Demand("Chicken breast", "chicken", Quantity(300.0, MeasureUnit.G), "mon-dinner")) +
+                extras.filter { it.appliesTo("2026-10-19", "2026-10-25") }.map { it.toDemand() },
+            rules = rules,
+            inventory = listOf(Stock("chicken", 400.0)),
+        )
+        val chicken = list.items.single { it.foodId == "chicken" }
+        assertEquals(500.0, chicken.neededGrams!!, 1e-9, "the recipe's 300 g is in stock; the 500 g asked for isn't cancelled")
+        assertEquals(listOf("mon-dinner", "extra:x2"), chicken.sources)
+
+        val paper = list.items.single { it.name == "Toilet paper" }
+        assertEquals(Quantity(1.0, MeasureUnit.ITEM), paper.needed)
+        assertEquals("Household", paper.section)
+        assertEquals(listOf("the 12-pack"), paper.notes)
+        assertFalse(paper.pantryCheck)
+
+        val candles = list.items.single { it.name == "Birthday candles" }
+        assertEquals("target", candles.storeId)
+        assertFalse(candles.pantryCheck, "no quantity means buy some, not check the pantry")
+    }
+
+    @Test
     fun aggregatesSubtractsInventoryAndRoundsToPackages() {
         val list = builder.build(
             demands = listOf(

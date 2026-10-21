@@ -59,6 +59,23 @@ nutrition data. Build the USDA database once with `tools/usda-builder` (about
 2 MB), then put `foods.sqlite` in the data directory and restart. The server
 logs how many foods it loaded.
 
+Without it, the server says so loudly: a warning at startup, a `warnings`
+entry and `usdaFoods: 0` in `GET /api/health` (so the phone can show it), a
+warning in the MCP instructions, and a warning on every `search_foods`,
+`get_recipe`, `build_shopping_list` and `list_unmapped_foods` result.
+Recipes that can't be portioned are still scaled by servings (the recipe
+as written × servings ÷ its servings), so shopping lists stay complete.
+
+**Which numbers portions use.** A recipe's linked ingredients are used when
+they account for its stated per-serving calories (within 25%), because only
+they can balance protein, carbs and fat. When they fall short because lines
+aren't linked yet, the recipe's stated nutrition (e.g. the other app's) sizes
+the whole recipe to each person's calories, with macros in the recipe's own
+ratio. If everything is linked and still disagrees, or the stated numbers
+don't add up themselves, the more trustworthy side is used and the recipe is
+flagged (`NutritionInDoubt`). Portions report this as `basis` (`ingredients`
+or `declared`) with a `basisReason`.
+
 With the database in place:
 
 1. Run `POST /api/match`, or ask an agent to run `match_ingredients`. This
@@ -300,17 +317,21 @@ The server lists only the tools a token's scopes allow.
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
 | `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
 | `list_pending_matches`, `confirm_ingredient_matches` | Page through names still needing a food, with candidates' kcal, protein and category, and confirm many at once |
-| `search_recipes`, `get_recipe` | Find recipes. `get_recipe` with `people` returns each person's scaled portion. |
-| `save_recipe`, `fork_recipe` | Create recipes or versioned modifications |
+| `search_recipes`, `get_recipe` | Find dishes: one result per dish, with its `category` and `versions` (`category` filter). `get_recipe` with `people` returns each person's scaled portion, or the recipe scaled by servings (`mode: servings`) when it has no nutrition yet. |
+| `save_recipe`, `fork_recipe` | Create recipes or versioned modifications. `save_recipe` takes `variant_of`, `variant_label` and `category` to add a version of a dish. |
+| `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main or snack |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
 | `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
-| `build_shopping_list` | Any date range, past days included, minus inventory, grouped by store and aisle |
+| `build_shopping_list` | Any date range, past days included, minus inventory, plus items added by hand, grouped by store and aisle |
+| `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list |
 | `search_products` | Search Walmart (when configured) with price, size, unit price and store-brand flag, by relevance or cheapest per unit |
 | `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
 | `list_unmapped_foods` | Foods recipes use that have no product yet, most-used first |
-| `route_food` | Always buy a food at a store (e.g. H Mart), or `home` |
+| `add_food` | Add a household food the database lacks (a brand, a regional ingredient) with label nutrition if known, and in the same change link ingredient names to it and set its store. Agent-given allergens show as unconfirmed. |
+| `list_stores`, `add_store` | The household's stores (synced), the default, and the foods bought at each; add or rename a store (ids like `h-mart`) |
+| `route_food` | Always buy a food at a known store, or `home`; omit the store to go back to the default |
 | `rate_substitution` | Feedback that ranks future substitutions |
 | `list_my_proposals` | Status of this agent's pending changes |
 
@@ -333,6 +354,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
+| Lists | `GET /lists/extras` · `POST /lists/extras` (array of items) · `DELETE /lists/extras/{id}` |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 

@@ -12,12 +12,56 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 
 data class AttendeePortion(val attendee: Attendee, val target: MacroTarget, val solution: PortionSolution)
 
-data class EntryPortions(val entry: PlanEntry, val recipe: Recipe, val portions: List<AttendeePortion>)
+data class EntryPortions(
+    val entry: PlanEntry,
+    val recipe: Recipe,
+    val portions: List<AttendeePortion>,
+    /**
+     * Attendees who get the recipe as written, scaled by servings, because it
+     * can't be portioned to a target (usually no nutrition data yet).
+     */
+    val byServings: List<Attendee> = emptyList(),
+) {
+    /** The multiplier on the recipe's listed quantities for an attendee in [byServings]. */
+    fun servingsFactor(a: Attendee) = a.servings / recipe.servings
+}
 
 sealed interface PlanProblem {
-    data class MissingRecipe(val entryId: String, val recipeId: String) : PlanProblem
-    data class MissingPerson(val entryId: String, val personId: String) : PlanProblem
-    data class Unscalable(val entryId: String, val reason: String) : PlanProblem
+    val entryId: String
+
+    /** A sentence for people and agents. */
+    fun describe(): String
+
+    data class MissingRecipe(override val entryId: String, val recipeId: String) : PlanProblem {
+        override fun describe() = "Plan entry $entryId uses recipe $recipeId, which doesn't exist"
+    }
+
+    data class MissingPerson(override val entryId: String, val personId: String) : PlanProblem {
+        override fun describe() = "Plan entry $entryId includes $personId, who isn't in the household"
+    }
+
+    /**
+     * The recipe couldn't be portioned to targets, so it was scaled by
+     * servings instead: quantities as written × attendee servings ÷ recipe
+     * servings. Amounts are still right for shopping; macros aren't balanced.
+     */
+    data class ScaledByServings(override val entryId: String, val recipeTitle: String, val reason: String) : PlanProblem {
+        override fun describe() = "'$recipeTitle' was scaled by servings, not portioned to targets ($reason)"
+    }
+
+    /**
+     * The recipe's linked ingredients and its stated nutrition disagree, or
+     * the stated numbers don't add up. Portions used the more trustworthy
+     * side ([reason] says which); the links are worth checking.
+     */
+    data class NutritionInDoubt(override val entryId: String, val recipeTitle: String, val reason: String) : PlanProblem {
+        override fun describe() = "'$recipeTitle': $reason"
+    }
+
+    @Deprecated("No longer produced: unportionable recipes are scaled by servings (ScaledByServings).")
+    data class Unscalable(override val entryId: String, val reason: String) : PlanProblem {
+        override fun describe() = "Plan entry $entryId can't be scaled: $reason"
+    }
 }
 
 /** Turns plan entries into per-person portions and shopping demands. */
@@ -46,15 +90,19 @@ class PlanCalculator(
             problems += PlanProblem.MissingRecipe(entry.id, source.recipeId); return null
         }
         val resolved = ResolvedRecipe.resolve(recipe, catalog)
+        val byServings = mutableListOf<Attendee>()
+        var fallbackReason: String? = null
         val portions = entry.attendees.mapNotNull { a ->
             val target = targetFor(a.personId, entry.date, entry.occasionId) ?: run {
                 problems += PlanProblem.MissingPerson(entry.id, a.personId); return@mapNotNull null
             }
             runCatching { AttendeePortion(a, target, PortionSolver.solve(resolved, target, options)) }
-                .onFailure { problems += PlanProblem.Unscalable(entry.id, it.message ?: "cannot scale") }
+                .onFailure { byServings += a; fallbackReason = fallbackReason ?: it.message ?: "can't be portioned" }
                 .getOrNull()
         }
-        return EntryPortions(entry, recipe, portions)
+        fallbackReason?.let { problems += PlanProblem.ScaledByServings(entry.id, recipe.title, it) }
+        portions.firstOrNull()?.solution?.basis?.takeIf { it.inDoubt }?.let { problems += PlanProblem.NutritionInDoubt(entry.id, recipe.title, it.reason) }
+        return EntryPortions(entry, recipe, portions, byServings)
     }
 
     /**
@@ -64,7 +112,7 @@ class PlanCalculator(
     fun demands(entries: List<PlanEntry>, problems: MutableList<PlanProblem> = mutableListOf()): List<Demand> =
         entries.flatMap { entry ->
             val ep = portions(entry, problems) ?: return@flatMap emptyList()
-            ep.portions.flatMap { p ->
+            val portioned = ep.portions.flatMap { p ->
                 val quantities = p.solution.quantities()
                 ep.recipe.ingredients.mapIndexed { i, ing ->
                     val q = quantities[i]
@@ -76,5 +124,17 @@ class PlanCalculator(
                     )
                 }
             }
+            val asWritten = ep.byServings.flatMap { a ->
+                val factor = ep.servingsFactor(a)
+                ep.recipe.ingredients.map { ing ->
+                    Demand(
+                        name = ing.name,
+                        foodId = ing.foodId,
+                        quantity = if (ing.quantity != null && ing.unit != null) Quantity(ing.quantity * factor, ing.unit) else null,
+                        sourceRef = entry.id,
+                    )
+                }
+            }
+            portioned + asWritten
         }
 }

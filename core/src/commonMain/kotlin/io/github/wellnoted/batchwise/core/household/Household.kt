@@ -8,6 +8,7 @@ import io.github.wellnoted.batchwise.core.planning.CompensationSettings
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.RoutingRules
+import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlinx.serialization.SerialName
@@ -97,6 +98,25 @@ data class Household(
     val compensation: CompensationSettings = CompensationSettings(),
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
+
+    /**
+     * Every store the household uses: [stores], plus any store id a routing
+     * rule, product or the default names without a listed store (named from
+     * its id). Doesn't include the "home" pseudo-store.
+     */
+    fun knownStores(): List<Store> {
+        val used = (listOf(routing.defaultStoreId) + routing.byFood.values + products.map { it.storeId })
+            .distinct().filter { id -> id != ShoppingListBuilder.HOME_STORE && stores.none { it.id == id } }
+        return stores + used.map { id -> Store(id, id.split('-', '_').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }) }
+    }
+
+    /** Food ids always bought at each store (from routing rules), plus the ones kept at home. */
+    fun foodsByStore(): Map<String, List<String>> {
+        val home = ShoppingListBuilder.HOME_STORE
+        val byStore = routing.byFood.entries.groupBy({ it.value }, { it.key }).toMutableMap()
+        byStore[home] = (byStore[home].orEmpty() + products.filter { it.storeId == home }.map { it.foodId }).distinct()
+        return byStore
+    }
 
     /**
      * The combined kcal household members (not guests or friends) get at one

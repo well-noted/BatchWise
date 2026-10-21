@@ -71,12 +71,17 @@ fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0): R
         val q = Quantity(amount, unit)
         RoundedLine(ing.name, q, ing.prep, l.food?.grams(q))
     }
-    val nutrients = Nutrients.sum(
-        resolved.lines.mapIndexed { i, l ->
-            val g = lines[i].grams
-            if (l.food != null && g != null) l.food.nutrientsFor(g) else Nutrients.ZERO
-        },
-    )
+    val nutrients = if (basis.basis == NutritionBasis.DECLARED) {
+        // Unlinked lines carry no nutrition of their own, so the stated numbers stand.
+        this.nutrients * servings
+    } else {
+        Nutrients.sum(
+            resolved.lines.mapIndexed { i, l ->
+                val g = lines[i].grams
+                if (l.food != null && g != null) l.food.nutrientsFor(g) else Nutrients.ZERO
+            },
+        )
+    }
     return RoundedPortion(this, lines, nutrients, precise)
 }
 
