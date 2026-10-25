@@ -57,11 +57,14 @@ internal fun AddItemRow(onAdd: (String) -> Unit) {
     }
 }
 
-private val EXTRA_UNITS = listOf(MeasureUnit.ITEM, MeasureUnit.LB, MeasureUnit.OZ, MeasureUnit.G, MeasureUnit.KG, MeasureUnit.L, MeasureUnit.ML, MeasureUnit.FL_OZ, MeasureUnit.CAN)
+/** Units for a hand-added item, the phone's own system first. */
+private fun extraUnits(units: WeightUnits) = if (units == WeightUnits.OUNCES)
+    listOf(MeasureUnit.ITEM, MeasureUnit.LB, MeasureUnit.OZ, MeasureUnit.FL_OZ, MeasureUnit.CAN, MeasureUnit.G, MeasureUnit.KG, MeasureUnit.ML, MeasureUnit.L)
+else listOf(MeasureUnit.ITEM, MeasureUnit.G, MeasureUnit.KG, MeasureUnit.ML, MeasureUnit.L, MeasureUnit.CAN, MeasureUnit.LB, MeasureUnit.OZ, MeasureUnit.FL_OZ)
 
 /** Quantity, store, note and "keep on the list" for a hand-added item. */
 @Composable
-internal fun AddItemDialog(name: String, stores: List<StoreInfo>, onDismiss: () -> Unit, onSave: (ExtraItem) -> Unit) {
+internal fun AddItemDialog(name: String, stores: List<StoreInfo>, units: WeightUnits, onDismiss: () -> Unit, onSave: (ExtraItem) -> Unit) {
     var title by remember { mutableStateOf(name) }
     var amount by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf(MeasureUnit.ITEM) }
@@ -82,7 +85,7 @@ internal fun AddItemDialog(name: String, stores: List<StoreInfo>, onDismiss: () 
                     Box {
                         OutlinedButton(onClick = { unitMenu = true }) { Text(unit.symbol) }
                         DropdownMenu(unitMenu, { unitMenu = false }) {
-                            EXTRA_UNITS.forEach { u -> DropdownMenuItem(text = { Text(u.symbol) }, onClick = { unit = u; unitMenu = false }) }
+                            extraUnits(units).forEach { u -> DropdownMenuItem(text = { Text(u.symbol) }, onClick = { unit = u; unitMenu = false }) }
                         }
                     }
                 }

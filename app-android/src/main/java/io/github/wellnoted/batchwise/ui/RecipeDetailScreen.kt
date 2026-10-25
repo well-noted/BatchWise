@@ -145,7 +145,6 @@ private class DetailModel(
     fun avatar(id: String) = avatars[id] ?: PlanView.defaultAvatar(household, id)
 }
 
-private const val META_UNITS = "weight_units"
 
 private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String): DetailModel? {
     val recipe = store.recipe(args.recipeId) ?: return null
@@ -180,7 +179,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
         monday, week, planned.isNotEmpty(),
-        if (store.meta(META_UNITS) == WeightUnits.OUNCES.name) WeightUnits.OUNCES else WeightUnits.GRAMS,
+        WeightUnits.of(store),
         household.members().flatMap { p ->
             p.restrictions.mapNotNull { r ->
                 val hits = resolved.lines.filter { l -> l.food?.let { !r.rule.allows(it) } == true }.map { it.ingredient.name }.distinct()
@@ -379,8 +378,8 @@ fun RecipeDetailScreen(
                     Text("Ingredients", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     SingleChoiceSegmentedButtonRow {
                         WeightUnits.entries.forEachIndexed { i, u ->
-                            SegmentedButton(m.units == u, { scope.launch(Dispatchers.IO) { c.store.setMeta(META_UNITS, u.name) } }, SegmentedButtonDefaults.itemShape(i, 2)) {
-                                Text(if (u == WeightUnits.GRAMS) "Grams" else "Ounces")
+                            SegmentedButton(m.units == u, { scope.launch(Dispatchers.IO) { WeightUnits.set(c.store, u) } }, SegmentedButtonDefaults.itemShape(i, 2)) {
+                                Text(u.label)
                             }
                         }
                     }

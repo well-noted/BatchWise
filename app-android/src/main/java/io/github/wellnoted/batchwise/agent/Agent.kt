@@ -327,7 +327,7 @@ class AgentSession(
         val res = try {
             AppJson.decodeFromString(BridgeTurnResponse.serializer(), HttpTransport(url, token, readTimeoutMs = 300_000).post("/assistant/turn", AppJson.encodeToString(BridgeTurnRequest.serializer(), req)))
         } catch (e: io.github.wellnoted.batchwise.data.SyncHttpException) {
-            throw IllegalStateException(if (e.code == 404) "Your server doesn't have the assistant bridge yet. Use an API key for now." else e.message)
+            throw IllegalStateException(if (e.code == 404) "Your server doesn't have the assistant bridge yet. Use an API key for now." else bridgeProblem(c.provider, e.message))
         }
         bridgeSession = res.sessionId
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
@@ -364,5 +364,24 @@ class AgentSession(
 
     companion object {
         const val MAX_STEPS = 16
+    }
+}
+
+
+/**
+ * A bridge error as a sentence with what to do, rather than "HTTP 502 from
+ * /assistant/turn: {...}". The server's message is the JSON `error`.
+ */
+internal fun bridgeProblem(agent: String, raw: String?): String {
+    val text = raw.orEmpty()
+    val error = Regex("\"error\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(text)?.groupValues?.get(1)?.replace("\\\"", "\"") ?: text
+    val name = Choice.agentLabel(agent)
+    return when {
+        Regex("oauth|authenticat|log ?in|sign ?in|unauthori[sz]ed|401", RegexOption.IGNORE_CASE).containsMatchIn(error) ->
+            "$name on your computer is signed out. On that computer, run ${if (agent == "codex") "codex login" else "claude, then /login"} in a terminal, then try again."
+        agent == "codex" && Regex("exited early|no output|not recogni[sz]ed|unknown (sub)?command", RegexOption.IGNORE_CASE).containsMatchIn(error) ->
+            "Codex on your computer didn't start. It may be out of date: run npm install -g @openai/codex@latest, then codex login, and restart the BatchWise server."
+        Regex("timed? ?out", RegexOption.IGNORE_CASE).containsMatchIn(error) -> "$name took too long and was stopped. Try a smaller request."
+        else -> "$name on your computer couldn't answer: $error"
     }
 }

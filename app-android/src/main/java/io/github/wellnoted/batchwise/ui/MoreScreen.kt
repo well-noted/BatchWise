@@ -13,6 +13,9 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +69,8 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
             }
             item {
                 ListItem(headlineContent = { Text("Add a person", color = MaterialTheme.colorScheme.primary) }, modifier = Modifier.clickable { onPerson(null) })
+                HorizontalDivider()
+                MeasurementsSetting()
                 HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("Import another app's export") },
@@ -150,4 +155,28 @@ fun HistoryScreen(onBack: () -> Unit) {
             }
         }
     }
+}
+
+
+/** Metric or imperial for recipes, portions and shopping lists, on this phone. */
+@Composable
+private fun MeasurementsSetting() {
+    val c = appContainer()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val units by rememberQuery { WeightUnits.of(store) }
+    ListItem(
+        headlineContent = { Text("Measurements") },
+        supportingContent = { Text("Recipes, portions and shopping lists. Nutrition stays in grams.") },
+        trailingContent = {
+            SingleChoiceSegmentedButtonRow {
+                WeightUnits.entries.forEachIndexed { i, u ->
+                    SegmentedButton(
+                        units == u,
+                        { scope.launch(kotlinx.coroutines.Dispatchers.IO) { WeightUnits.set(c.store, u) } },
+                        SegmentedButtonDefaults.itemShape(i, WeightUnits.entries.size),
+                    ) { Text(u.label) }
+                }
+            }
+        },
+    )
 }

@@ -7,8 +7,22 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlin.math.roundToLong
 
-/** How weights are shown: metric grams or US ounces. */
-enum class WeightUnits { GRAMS, OUNCES }
+/** How amounts are shown: metric (grams, millilitres) or imperial (ounces, pounds, fluid ounces). */
+enum class WeightUnits(val label: String) {
+    GRAMS("Metric"), OUNCES("Imperial");
+
+    companion object {
+        /** Kept under its first name so a choice made before the setting existed carries over. */
+        private const val META = "weight_units"
+
+        /** This phone's choice; a new phone follows the locale (imperial in the US). */
+        fun of(store: io.github.wellnoted.batchwise.data.Store): WeightUnits =
+            store.meta(META)?.let { runCatching { valueOf(it) }.getOrNull() }
+                ?: if (java.util.Locale.getDefault().country in setOf("US", "LR", "MM")) OUNCES else GRAMS
+
+        fun set(store: io.github.wellnoted.batchwise.data.Store, units: WeightUnits) = store.setMeta(META, units.name)
+    }
+}
 
 /**
  * Formats an ingredient amount the way another meal-prep app does: the weight first,
@@ -36,6 +50,26 @@ object Measures {
                 grams?.let { "$primary (${weight(it, units)})" } ?: primary
             }
         }
+    }
+
+    /**
+     * A plain amount in the chosen system, for shopping lists: weights in g/kg or
+     * oz/lb, volumes in ml/L or fl oz. Spoons and counts stay as they are.
+     */
+    fun amount(q: Quantity, units: WeightUnits): String = when (q.unit.dimension) {
+        Dimension.MASS -> weight(q.amount * q.unit.toBase, units)
+        Dimension.VOLUME -> {
+            val ml = q.amount * q.unit.toBase
+            when {
+                q.unit == MeasureUnit.TSP || q.unit == MeasureUnit.TBSP -> AmountFormat.format(q)
+                units == WeightUnits.OUNCES && q.unit in setOf(MeasureUnit.ML, MeasureUnit.L) ->
+                    AmountFormat.format(Quantity(ml / MeasureUnit.FL_OZ.toBase, MeasureUnit.FL_OZ))
+                units == WeightUnits.GRAMS && q.unit !in setOf(MeasureUnit.ML, MeasureUnit.L) ->
+                    if (ml >= 1000) "${AmountFormat.decimal(ml / 1000)} L" else "${AmountFormat.decimal(ml)} ml"
+                else -> AmountFormat.format(q)
+            }
+        }
+        Dimension.COUNT -> AmountFormat.format(q)
     }
 
     fun weight(grams: Double, units: WeightUnits): String = when (units) {

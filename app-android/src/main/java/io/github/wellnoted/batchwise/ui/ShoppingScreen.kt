@@ -106,6 +106,8 @@ fun ShoppingScreen() {
     var shareMenu by remember { mutableStateOf(false) }
     var recipeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf<String?>(null) }
+    var units by remember { mutableStateOf(WeightUnits.GRAMS) }
+    val fmt: (Quantity) -> String = { Measures.amount(it, units) }
 
     fun check(l: RangeList, i: ListItem, on: Boolean) = scope.launch {
         val undo = withContext(Dispatchers.IO) {
@@ -122,6 +124,7 @@ fun ShoppingScreen() {
 
     val built by rememberQuery(fromText, toText) {
         val l = RangeList.build(store, catalog, fromText, toText)
+        units = WeightUnits.of(store)
         l to store.checkedItems(l.key)
     }
     val from = LocalDate.parse(fromText)
@@ -131,7 +134,7 @@ fun ShoppingScreen() {
         val l = built?.first ?: return
         val send = Intent(Intent.ACTION_SEND).setType(if (markdown) "text/markdown" else "text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Shopping list ${l.from} to ${l.to}")
-            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown))
+            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, fmt))
         context.startActivity(Intent.createChooser(send, "Share shopping list"))
     }
 
@@ -247,7 +250,7 @@ fun ShoppingScreen() {
                         item { Text(section, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                         items(items, key = { "$store/${it.key}" }) { i ->
                             ItemRow(
-                                i, l.amount(i), i.key in checked, l.storeName(i.storeId),
+                                i, l.amount(i, fmt), i.key in checked, l.storeName(i.storeId),
                                 onCheck = { on -> check(l, i, on) },
                                 onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) },
                             )
@@ -338,7 +341,7 @@ fun ShoppingScreen() {
     }
 
     adding?.let { name ->
-        AddItemDialog(name, storesForExtras(listNow?.stores.orEmpty()), onDismiss = { adding = null }) { item ->
+        AddItemDialog(name, storesForExtras(listNow?.stores.orEmpty()), units, onDismiss = { adding = null }) { item ->
             adding = null
             scope.launch {
                 val r = withContext(Dispatchers.IO) { runCatching { Extras.add(c.store, c.catalog, listOf(item)) } }

@@ -56,21 +56,22 @@ class RangeList(
         return Triple(priced.sum(), priced.size, items.size)
     }
 
-    fun amount(i: ListItem): String {
-        val need = i.needed?.let(AmountFormat::format) ?: ""
+    /** [format] shows a quantity in the phone's measurement system. */
+    fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String {
+        val need = i.needed?.let(format) ?: ""
         val product = i.product
         val pack = if (product != null && i.packages != null) "buy ${i.packages} × ${product.name}" + (Money.itemCents(i)?.let { " · ${Money.format(it)}" } ?: "") else null
         return listOfNotNull(need.ifEmpty { null }, pack).joinToString(" → ")
     }
 
-    fun asText(markdown: Boolean): String = buildString {
+    fun asText(markdown: Boolean, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String = buildString {
         appendLine(if (markdown) "# Shopping list, $from to $to" else "Shopping list, $from to $to")
         appendLine()
         grouped().forEach { (store, sections) ->
             appendLine(if (markdown) "## $store" else store.uppercase())
             sections.forEach { (section, items) ->
                 appendLine(if (markdown) "### $section" else "$section:")
-                items.forEach { i -> appendLine((if (markdown) "- [ ] " else "- ") + i.name + amount(i).let { if (it.isEmpty()) "" else ", $it" }) }
+                items.forEach { i -> appendLine((if (markdown) "- [ ] " else "- ") + i.name + amount(i, format).let { if (it.isEmpty()) "" else ", $it" }) }
             }
             appendLine()
         }
