@@ -15,6 +15,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -61,7 +64,8 @@ private val COOK = Color(0xFFEF6F8E)
 private val EAT = Color(0xFF8CC63F)
 
 @Composable
-fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onPrepSession: (List<String>, String, String) -> Unit = { _, _, _ -> }) {
+fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onPrepSession: (List<String>, String, String) -> Unit = { _, _, _ -> }, onCreatePlan: () -> Unit = {}) {
+    var fabOpen by remember { mutableStateOf(false) }
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -87,6 +91,28 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
                     context.toast(msg)
                 }
             }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${u?.summary ?: ""}") }
+        },
+        floating = {
+            // As in another meal-prep app: + opens Create plan and Add meal.
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (fabOpen) {
+                    androidx.compose.material3.ExtendedFloatingActionButton(
+                        onClick = { fabOpen = false; onCreatePlan() },
+                        icon = { Icon(Icons.Outlined.AutoAwesome, null) }, text = { Text("Create plan") },
+                    )
+                    androidx.compose.material3.ExtendedFloatingActionButton(
+                        onClick = {
+                            fabOpen = false
+                            val day = if (thisWeek) Dates.today() else monday
+                            onPick(PickTarget(day.toString(), "dinner"))
+                        },
+                        icon = { Icon(Icons.Outlined.Restaurant, null) }, text = { Text("Add meal") },
+                    )
+                }
+                androidx.compose.material3.FloatingActionButton(onClick = { fabOpen = !fabOpen }) {
+                    Icon(if (fabOpen) Icons.Outlined.Close else Icons.Outlined.Add, if (fabOpen) "Close" else "Plan meals")
+                }
+            }
         },
     ) { pad ->
         val v = data?.first ?: return@ScreenScaffold Loading(Modifier.padding(pad))

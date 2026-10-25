@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
@@ -54,7 +55,7 @@ import java.io.File
 private class HomeModel(val summaries: List<RecipeSummary>, val categories: Map<String, MealCategory>, val versions: Map<String, Int>, val favorites: Set<String>, val plannedAt: Map<String, Map<String, Int>>)
 
 @Composable
-fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, onSearch: () -> Unit, onImport: () -> Unit) {
+fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, onSearch: () -> Unit, onImport: () -> Unit, onCreatePlan: () -> Unit = {}) {
     var kind by rememberSaveable { mutableStateOf(MealCategory.MAIN) }
     val model by rememberQuery {
         val plannedAt = store.planEntries("0000-01-01", "9999-12-31")
@@ -69,7 +70,13 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
             plannedAt.mapValues { (_, counts) -> counts.entries.groupBy({ canonicalOf[it.key] ?: it.key }, { it.value }).mapValues { it.value.sum() } },
         )
     }
-    ScreenScaffold("Recipes", actions = { IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search recipes", tint = MaterialTheme.colorScheme.primary) } }) { pad ->
+    ScreenScaffold(
+        "Recipes",
+        actions = { IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search recipes", tint = MaterialTheme.colorScheme.primary) } },
+        floating = {
+            androidx.compose.material3.ExtendedFloatingActionButton(onClick = onCreatePlan, icon = { Icon(Icons.Outlined.AutoAwesome, null) }, text = { Text("Create plan") })
+        },
+    ) { pad ->
         val m = model ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (m.summaries.isEmpty()) {
             return@ScreenScaffold EmptyState("No recipes yet", "Import another app's export to get started. The recipes and photos stay on this phone.", Modifier.padding(pad)) {

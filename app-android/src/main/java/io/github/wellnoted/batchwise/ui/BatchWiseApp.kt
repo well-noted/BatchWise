@@ -50,6 +50,7 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
 
 private object Routes {
     const val SETUP = "setup"
+    const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
     const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&quick={quick}"
@@ -145,6 +146,7 @@ fun BatchWiseApp() {
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onPrepSession = { ids, from, to -> nav.navigate(Routes.prep(ids, from, to)) },
+                    onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
                 )
             }
             composable(Routes.PREP) { e ->
@@ -162,6 +164,15 @@ fun BatchWiseApp() {
                     },
                     onSearch = { nav.navigate(Routes.ALL) },
                     onImport = { nav.navigate(Routes.IMPORT) },
+                    onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
+                )
+            }
+            composable(Routes.CREATE_PLAN) {
+                CreatePlanScreen(
+                    onClose = { nav.popBackStack() },
+                    // Close the wizard first: going to the Week tab restores its saved stack, which would still hold it.
+                    onDone = { nav.popBackStack(); nav.goTop(Destination.Week.route) },
+                    onEditPerson = { nav.navigate("person/${Uri.encode(it)}") },
                 )
             }
             composable(Routes.ALL) {
