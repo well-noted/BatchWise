@@ -25,7 +25,12 @@ data class IngredientMatch(
     val candidates: List<Candidate>,
 )
 
-enum class MatchSource { REMEMBERED, AUTOMATIC, NEEDS_REVIEW, NO_CANDIDATES }
+enum class MatchSource {
+    REMEMBERED, AUTOMATIC, NEEDS_REVIEW, NO_CANDIDATES,
+
+    /** Not something to eat (foil, parchment, skewers), by its name or because someone said so. Never asked about. */
+    NOT_FOOD,
+}
 
 /**
  * Maps free-text ingredient names ("Greek yogurt, 0% fat") to foods.
@@ -44,7 +49,11 @@ class IngredientMatcher(
 ) {
     fun match(name: String): IngredientMatch {
         val key = normalizeName(name)
-        memory[key]?.let { return IngredientMatch(name, it, MatchSource.REMEMBERED, emptyList()) }
+        memory[key]?.let { remembered ->
+            return if (remembered == NOT_FOOD) IngredientMatch(name, null, MatchSource.NOT_FOOD, emptyList())
+            else IngredientMatch(name, remembered, MatchSource.REMEMBERED, emptyList())
+        }
+        if (isNonFood(name)) return IngredientMatch(name, null, MatchSource.NOT_FOOD, emptyList())
 
         val ranked = ranked(name)
         if (ranked.isEmpty()) return IngredientMatch(name, null, MatchSource.NO_CANDIDATES, emptyList())
@@ -52,7 +61,9 @@ class IngredientMatcher(
         val best = ranked[0]
         val coversAll = identifying(name).all { it in tokens(best.first.name).toSet() }
         val margin = best.second - (ranked.getOrNull(1)?.second ?: Double.NEGATIVE_INFINITY)
-        return if (coversAll && margin >= autoMargin) {
+        // A plant-based name is never settled automatically: the database mostly has the animal version.
+        val plantBased = tokens(name).any { it in PLANT_BASED }
+        return if (coversAll && margin >= autoMargin && !plantBased) {
             IngredientMatch(name, best.first.id, MatchSource.AUTOMATIC, top)
         } else {
             IngredientMatch(name, null, MatchSource.NEEDS_REVIEW, top)
@@ -92,10 +103,37 @@ class IngredientMatcher(
         if (!wantsMeat && MEAT_CATEGORIES.any { it in category }) s -= 1.5 // "ground cinnamon" isn't ground beef
         // "ground cumin" or "chili powder" means the spice. Plain "garlic" or "onion" means the fresh vegetable.
         if (all.any { it in SPICE_WORDS } && all.any { it in SPICE_FORMS } && "spice" in category) s += 0.5
+        // "Vegan cheese" or "plant-based sausage" is not the dairy or meat it imitates.
+        if (all.any { it in PLANT_BASED }) {
+            if (food.traits.any { it in ANIMAL_TRAITS } || MEAT_CATEGORIES.any { it in category } || "dairy" in category) s -= 3.0
+            if (fset.any { it in PLANT_BASED || it in MEAT_SUBSTITUTE_WORDS }) s += 1.0
+        }
         return s
     }
 
     companion object {
+        /** Remembered in place of a food id for names that aren't food. */
+        const val NOT_FOOD = "none"
+
+        private val NON_FOOD = Regex(
+            """\b(foil|parchment|wax paper|plastic wrap|cling (film|wrap)|paper towels?|toothpicks?|skewers?|(kitchen |cooking )?twine|""" +
+                """cupcake liners?|muffin liners?|baking cups?|zip(lock|-top)? bags?|freezer bags?|sandwich bags?|ice pop sticks?|popsicle sticks?|""" +
+                """storage containers?|mason jars?)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** Equipment and supplies that recipes list among ingredients. */
+        fun isNonFood(name: String): Boolean = NON_FOOD.containsMatchIn(name.substringBefore(','))
+
+        private val PLANT_BASED = setOf("vegan", "plant-based", "plant", "dairy-free", "meatless", "vegetarian", "veggie", "meat-free", "non-dairy", "nondairy")
+        private val MEAT_SUBSTITUTE_WORDS = setOf("imitation", "substitute", "soy", "tofu", "tempeh", "seitan", "meatless", "vegetarian")
+        private val ANIMAL_TRAITS = setOf(
+            io.github.wellnoted.batchwise.core.food.FoodTrait.RED_MEAT, io.github.wellnoted.batchwise.core.food.FoodTrait.PORK,
+            io.github.wellnoted.batchwise.core.food.FoodTrait.POULTRY, io.github.wellnoted.batchwise.core.food.FoodTrait.FISH,
+            io.github.wellnoted.batchwise.core.food.FoodTrait.SHELLFISH, io.github.wellnoted.batchwise.core.food.FoodTrait.DAIRY,
+            io.github.wellnoted.batchwise.core.food.FoodTrait.EGG,
+        )
+
         private val PREP_WORDS = setOf(
             "fresh", "chopped", "sliced", "diced", "minced", "large", "medium", "small", "finely", "roughly",
             "peeled", "trimmed", "to", "taste", "optional", "lean", "plain", "organic", "of", "and", "or", "a", "the",
@@ -174,6 +212,7 @@ object RecipeMatching {
         val ingredients = recipe.ingredients.map { ing ->
             if (ing.foodId != null) return@map ing
             val m = lookup(ing.name)
+            if (m.source == MatchSource.NOT_FOOD) return@map ing
             val food = m.foodId?.let(catalog::food)
             if (food == null) {
                 review.getOrPut(IngredientMatcher.normalizeName(ing.name)) { m }

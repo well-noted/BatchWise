@@ -79,6 +79,10 @@ data class Product(
     /** The store's item id or SKU, e.g. the Walmart item id. */
     val sku: String? = null,
     val priceCents: Long? = null,
+    /** When [priceCents] was seen (yyyy-MM-dd), e.g. the receipt's date. */
+    val priceSeen: String? = null,
+    /** Where it came from: "receipt", "price tag", "shelf", "api" or "manual". */
+    val priceSource: String? = null,
 )
 
 @Serializable
