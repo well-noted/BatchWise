@@ -99,7 +99,10 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
 
     private fun syncOnce(now: () -> String): SyncReport {
         var lastSeq = store.meta(META_LAST_SEQ)?.toLongOrNull()
-        if (lastSeq == null && store.isEmpty()) {
+        val takeSnapshot = lastSeq == null && store.isEmpty()
+        // Eaten marks from before they synced go up with this push, unless the server's state replaces this phone's.
+        if (!takeSnapshot) store.shareLocalEaten()
+        if (takeSnapshot) {
             val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
             store.replaceWith(Snapshot(snap.library, snap.data))
             store.setMeta(META_LAST_SEQ, snap.seq.toString())

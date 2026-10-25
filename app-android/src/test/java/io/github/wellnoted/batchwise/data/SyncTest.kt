@@ -63,6 +63,33 @@ class SyncTest {
     )
 
     @Test
+    fun eatenMarksReachTheOtherPhone() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl)))
+        val entry = dinner("2026-10-20")
+        a.commit("Plan dinner", listOf(Change.UpsertPlanEntry(entry)))
+        // A mark made before marks synced: shared once on the next sync.
+        a.db.appQueries.markEaten(entry.id, "ande", entry.date)
+        syncA.sync()
+        assertTrue(service.snapshot.data.eaten.any { it.entryId == entry.id && it.personId == "ande" })
+
+        val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
+        syncB.sync()
+        assertEquals(setOf(entry.id to "ande"), b.eaten("2026-10-20", "2026-10-20"))
+
+        // Thomas marks his dinner on phone B; phone A sees it after both sync.
+        b.setEaten(entry, "thomas", true)
+        syncB.sync(); syncA.sync()
+        assertEquals(setOf(entry.id to "ande", entry.id to "thomas"), a.eaten("2026-10-20", "2026-10-20"))
+
+        // And unmarking travels too.
+        a.setEaten(entry, "ande", false)
+        syncA.sync(); syncB.sync()
+        assertEquals(setOf(entry.id to "thomas"), b.eaten("2026-10-20", "2026-10-20"))
+    }
+
+    @Test
     fun phonesAndAnAgentShareOneHousehold() = runBlocking {
         val (a, syncA) = phone("phone-a")
         a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))

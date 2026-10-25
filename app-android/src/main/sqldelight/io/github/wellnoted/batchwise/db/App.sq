@@ -379,6 +379,15 @@ DELETE FROM eaten WHERE entry_id = ? AND person_id = ?;
 eatenBetween:
 SELECT entry_id, person_id FROM eaten WHERE date BETWEEN ? AND ?;
 
+eatenMark:
+SELECT entry_id, person_id, date FROM eaten WHERE entry_id = ? AND person_id = ?;
+
+allEaten:
+SELECT entry_id, person_id, date FROM eaten;
+
+wipeEaten:
+DELETE FROM eaten;
+
 -- meta
 
 meta:

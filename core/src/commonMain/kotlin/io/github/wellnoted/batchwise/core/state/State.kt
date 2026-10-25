@@ -24,7 +24,15 @@ data class HouseholdData(
     val ingredientMatches: Map<String, String> = emptyMap(),
     /** Things to buy that no recipe asks for. */
     val extras: List<ExtraItem> = emptyList(),
+    /** Planned meals people have said they ate, so every phone shows the same day. */
+    val eaten: List<EatenMark> = emptyList(),
 )
+
+/** [personId] ate plan entry [entryId], planned for [date] (kept so a day's marks can be found without the entry). */
+@Serializable
+data class EatenMark(val entryId: String, val personId: String, val date: String) {
+    val key: String get() = "$entryId:$personId"
+}
 
 /**
  * Everything a household has: the same shape on the phone and on the server.

@@ -177,6 +177,23 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = before.data.plan.restore { it.id == id }.map { (e, i) -> UpsertPlanEntry(e, i) }
     }
 
+    /** Marks a planned meal as eaten by one person, or unmarks it ([eaten] = false). */
+    @Serializable @SerialName("set_eaten")
+    data class SetEaten(val entryId: String, val personId: String, val date: String, val eaten: Boolean = true) : Change {
+        override val domain get() = Domain.PLAN
+        override fun describe() = if (eaten) "$personId ate $entryId" else "$personId hasn't eaten $entryId"
+        private val mark get() = EatenMark(entryId, personId, date)
+        override fun apply(s: Snapshot): Snapshot {
+            val others = s.data.eaten.filterNot { it.key == mark.key }
+            return s.copy(data = s.data.copy(eaten = if (eaten) others + mark else others))
+        }
+        override fun keys(before: Snapshot) = setOf("eaten:${mark.key}")
+        override fun inverse(before: Snapshot): List<Change> {
+            val was = before.data.eaten.firstOrNull { it.key == mark.key }
+            return listOf(if (was != null) SetEaten(entryId, personId, was.date, true) else SetEaten(entryId, personId, date, false))
+        }
+    }
+
     @Serializable @SerialName("upsert_inventory_item")
     data class UpsertInventoryItem(val item: InventoryItem, val position: Int? = null) : Change {
         override val domain get() = Domain.INVENTORY

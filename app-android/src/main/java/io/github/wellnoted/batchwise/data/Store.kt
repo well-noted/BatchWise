@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.core.matching.Candidate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.EatenMark
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.db.AppDatabase
@@ -151,6 +152,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val planIds = linkedSetOf<String>()
         val inventoryIds = linkedSetOf<String>()
         val extraIds = linkedSetOf<String>()
+        val eatenKeys = linkedSetOf<Pair<String, String>>()
         val recipes = linkedMapOf<String, Recipe>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
@@ -163,6 +165,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.DeleteInventoryItem -> inventoryIds += c.id
             is Change.UpsertExtraItem -> extraIds += c.item.id
             is Change.DeleteExtraItem -> extraIds += c.id
+            is Change.SetEaten -> eatenKeys += c.entryId to c.personId
             is Change.RememberMatch -> {
                 // Every recipe with an unmatched line of this name. search_text holds normalised names.
                 val key = IngredientMatcher.normalizeName(c.name)
@@ -189,6 +192,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 inventory = inventoryIds.mapNotNull { id -> q.inventoryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(InventoryItem.serializer(), it) } },
                 ingredientMatches = confirmedMatches(),
                 extras = extraIds.mapNotNull { id -> q.extraJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(ExtraItem.serializer(), it) } },
+                eaten = eatenKeys.mapNotNull { (entry, person) -> q.eatenMark(entry, person).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) } },
             ),
         )
     }
@@ -203,6 +207,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         diff(before.data.plan, after.data.plan, { it.id }, { q.upsertPlanEntry(it.id, it.date, it.occasionId, AppJson.encodeToString(PlanEntry.serializer(), it)) }, q::deletePlanEntry)
         diff(before.data.inventory, after.data.inventory, { it.id }, { q.upsertInventory(it.id, AppJson.encodeToString(InventoryItem.serializer(), it)) }, q::deleteInventory)
         diff(before.data.extras, after.data.extras, { it.id }, { q.upsertExtra(it.id, AppJson.encodeToString(ExtraItem.serializer(), it)) }, q::deleteExtra)
+        diff(before.data.eaten, after.data.eaten, { it.key }, { q.markEaten(it.entryId, it.personId, it.date) }) { key ->
+            before.data.eaten.firstOrNull { it.key == key }?.let { q.unmarkEaten(it.entryId, it.personId) }
+        }
         if (after.data.household != before.data.household) q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
         val m0 = before.data.ingredientMatches
         val m1 = after.data.ingredientMatches
@@ -294,7 +301,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /** Replaces all household data with a server snapshot (first sync on an empty device). */
     fun replaceWith(snapshot: Snapshot) = write {
-        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches()
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten()
         synchronized(recipeCache) { recipeCache.clear() }
         persist(Snapshot(), snapshot)
     }
@@ -459,8 +466,20 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun eaten(from: IsoDate, to: IsoDate): Set<Pair<String, String>> =
         q.eatenBetween(from, to).executeAsList().map { it.entry_id to it.person_id }.toSet()
 
-    fun setEaten(entry: PlanEntry, personId: String, on: Boolean) = write {
-        if (on) q.markEaten(entry.id, personId, entry.date) else q.unmarkEaten(entry.id, personId)
+    /** Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone. */
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? =
+        commit(if (on) "Ate ${entry.occasionId} on ${entry.date}" else "Hadn't eaten ${entry.occasionId} on ${entry.date}", listOf(Change.SetEaten(entry.id, personId, entry.date, on)))
+
+    /**
+     * Marks made before they synced lived only on this phone. Logs them once as changes so
+     * the next sync shares them. Returns the log id, or null when there was nothing to share.
+     */
+    fun shareLocalEaten(): Long? {
+        if (meta(META_EATEN_SHARED) != null) return null
+        val marks = q.allEaten().executeAsList()
+        setMeta(META_EATEN_SHARED, "1")
+        if (marks.isEmpty()) return null
+        return commit("Share Eaten marks from this phone", marks.map { Change.SetEaten(it.entry_id, it.person_id, it.date, true) })
     }
 
     // ---- Meta ----
@@ -472,6 +491,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     companion object {
         private val CHANGES = ListSerializer(Change.serializer())
         private val KEYS = ListSerializer(String.serializer())
+        private const val META_EATEN_SHARED = "eaten_shared"
 
         /** The recipe's title plus its ingredient names, each normalised like [IngredientMatcher.normalizeName]. */
         fun searchText(r: Recipe): String =
