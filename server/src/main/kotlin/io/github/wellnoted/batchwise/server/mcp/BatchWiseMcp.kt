@@ -243,19 +243,21 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "search_recipes",
-                "Search the recipe library by words in the title, tags or ingredients. Returns one result per dish, with its category and, when it has several, every version (diet or size variations, forks) as {id, label}.",
+                "Search the recipe library by words in the title, tags or ingredients. Returns one result per dish, with its category and, when it has several, every version (diet or size variations, forks) as {id, label}. " +
+                    "To go through the whole library (e.g. to file dishes by category), page with offset, or use list_uncategorized.",
                 Domain.RECIPES, Access.READ, readOnly = true,
                 schema = {
                     prop("query", "string", "Words to match, e.g. 'chicken rice'")
                     prop("tag", "string", "Only recipes with this tag")
                     prop("category", "string", "Only dishes filed (or guessed) as breakfast, main (lunch/dinner) or snack")
-                    prop("limit", "integer", "Max dishes (default 20)")
+                    prop("limit", "integer", "Max dishes (default 20, at most 200)")
+                    prop("offset", "integer", "Skip this many dishes, for the next page (default 0)")
                 },
             ) { a ->
                 val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main or snack") }
                 ApiJson.encodeToJsonElement(
                     ListSerializer(DishView.serializer()),
-                    service.searchDishes(a.strOrNull("query"), a.strOrNull("tag"), category, a.int("limit") ?: 20),
+                    service.searchDishes(a.strOrNull("query"), a.strOrNull("tag"), category, a.int("limit") ?: 20, a.int("offset") ?: 0),
                 )
             },
             ToolDef(

@@ -323,7 +323,7 @@ class BatchWiseService(
      * Recipes matching [query], one per dish, best first. [category] keeps
      * dishes filed (or guessed) under it.
      */
-    fun searchDishes(query: String?, tag: String?, category: MealCategory?, limit: Int): List<DishView> {
+    fun searchDishes(query: String?, tag: String?, category: MealCategory?, limit: Int, offset: Int = 0): List<DishView> {
         val recipes = snapshot.library.recipes
         val groups = RecipeGroups.of(recipes)
         val groupOf = groups.flatMap { g -> g.members.map { it.id to g } }.toMap()
@@ -333,6 +333,7 @@ class BatchWiseService(
             .mapNotNull { r -> groupOf[r.id]?.let { r to it } }
             .filter { (_, g) -> category == null || g.category == category }
             .filter { (_, g) -> seen.add(g.canonical.id) }
+            .drop(offset.coerceAtLeast(0))
             .take(limit.coerceIn(1, 200))
             .map { (r, g) -> dishView(r, g, byId::get) }
             .toList()

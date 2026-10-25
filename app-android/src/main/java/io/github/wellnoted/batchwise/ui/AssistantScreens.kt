@@ -299,7 +299,7 @@ private fun ChatRow(item: ChatItem) {
         is ChatItem.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             item.by?.let { Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 340.dp)) {
-                Text(item.text, Modifier.padding(12.dp))
+                Text(remember(item.text) { ChatMarkdown.render(item.text) }, Modifier.padding(12.dp))
             }
         }
         is ChatItem.Action -> Row(verticalAlignment = Alignment.CenterVertically) {
