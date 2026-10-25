@@ -1,0 +1,110 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.cooking.CookSchedule
+import io.github.wellnoted.batchwise.core.cooking.CookScheduler
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanCalculator
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.scaling.rounded
+import io.github.wellnoted.batchwise.core.shopping.Demand
+import io.github.wellnoted.batchwise.core.shopping.ListItem
+import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+
+/** One ingredient of one recipe, scaled to everyone's portions for the session. */
+data class SessionLine(val name: String, val foodId: String?, val quantity: Quantity?, val prep: String?)
+
+/** A recipe cooked once in the session for all its planned servings. */
+class SessionRecipe(
+    val recipe: Recipe,
+    val entries: List<PlanEntry>,
+    val lines: List<SessionLine>,
+    /** Each person's portions to fill, for the cooked-batch calculator. */
+    val shares: List<CookedSplit.Share>,
+    /** True when shares go by calorie targets because the recipe can't be portioned. */
+    val sharesByTarget: Boolean,
+)
+
+/** The same food prepared for several recipes: chop all the onions at once. */
+class PrepGroup(val name: String, val uses: List<PrepUse>)
+
+class PrepUse(val recipeTitle: String, val prep: String, val quantity: Quantity?)
+
+/**
+ * A multi-recipe cooking session: everything to gather, prep grouped by
+ * ingredient, and one interleaved timeline (slow, hands-free steps started
+ * first) from core's [CookScheduler].
+ */
+class PrepSession(
+    val recipes: List<SessionRecipe>,
+    /** Every ingredient across the session, merged by food. */
+    val gather: List<ListItem>,
+    val prep: List<PrepGroup>,
+    val schedule: CookSchedule,
+    val notes: List<String>,
+) {
+    companion object {
+        /** A session for these recipes, cooked for all their entries between [from] and [to]. */
+        fun build(store: Store, catalog: AppCatalog, recipeIds: List<String>, from: String, to: String): PrepSession {
+            val household = store.household() ?: Household()
+            val calc = PlanCalculator(household, store::recipe, catalog)
+            val problems = mutableListOf<PlanProblem>()
+            val entries = store.planEntries(from, to).filter { (it.source as? MealSource.FromRecipe)?.recipeId in recipeIds }
+            val demands = calc.demands(entries, problems)
+
+            val recipes = recipeIds.mapNotNull { id ->
+                val recipe = store.recipe(id) ?: return@mapNotNull null
+                val mine = entries.filter { (it.source as MealSource.FromRecipe).recipeId == id }.sortedBy { it.date }
+                if (mine.isEmpty()) return@mapNotNull null
+                val refs = mine.map { it.id }.toSet()
+                val lines = demands.filter { it.sourceRef in refs }
+                    .groupBy { it.foodId ?: ("name:" + ShoppingListBuilder.normalizeName(it.name)) }
+                    .map { (_, ds) ->
+                        val first = ds.first()
+                        val prep = recipe.ingredients.firstOrNull { ShoppingListBuilder.normalizeName(it.name) == ShoppingListBuilder.normalizeName(first.name) }?.prep
+                        SessionLine(first.name, first.foodId, sum(ds, catalog), prep)
+                    }
+                // One share per person: their servings across the session, weighed by their portion (or target) calories.
+                val people = mine.flatMap { e -> e.attendees.map { it.personId } }.distinct()
+                var byTarget = false
+                val shares = people.map { pid ->
+                    val servings = mine.sumOf { e -> e.attendees.firstOrNull { it.personId == pid }?.servings ?: 0.0 }
+                    val firstEntry = mine.first { e -> e.attendees.any { it.personId == pid } }
+                    val portion = runCatching { calc.portions(firstEntry.copy(attendees = firstEntry.attendees.filter { it.personId == pid }))?.portions?.firstOrNull() }.getOrNull()
+                    val kcal = portion?.solution?.rounded()?.nutrients?.kcal?.takeIf { it > 0 }
+                        ?: (calc.targetFor(pid, firstEntry.date, firstEntry.occasionId)?.kcal ?: 1.0).also { byTarget = true }
+                    CookedSplit.Share(pid, kotlin.math.round(servings).toInt().coerceAtLeast(1), kcal)
+                }
+                SessionRecipe(recipe, mine, lines, shares, byTarget)
+            }
+
+            val gather = ShoppingListBuilder(catalog).build(demands, household.routing).items
+                .sortedWith(compareBy({ it.section }, { it.name.lowercase() }))
+
+            val prep = recipes.flatMap { r -> r.lines.filter { !it.prep.isNullOrBlank() }.map { l -> l to r } }
+                .groupBy { (l, _) -> l.foodId ?: ("name:" + ShoppingListBuilder.normalizeName(l.name)) }
+                .map { (_, uses) ->
+                    val (l0, _) = uses.first()
+                    PrepGroup(l0.foodId?.let { catalog.food(it)?.name } ?: l0.name, uses.map { (l, r) -> PrepUse(r.recipe.title, l.prep!!.trim(), l.quantity) })
+                }
+                .sortedWith(compareByDescending<PrepGroup> { g -> g.uses.size }.thenBy { it.name.lowercase() })
+
+            val schedule = CookScheduler.schedule(recipes.map { it.recipe })
+            return PrepSession(recipes, gather, prep, schedule, problems.map { RangeList.describe(it) }.distinct())
+        }
+
+        /** Adds up one ingredient's amounts, in grams when units differ and the food can convert them. */
+        private fun sum(ds: List<Demand>, catalog: AppCatalog): Quantity? {
+            val qs = ds.mapNotNull { it.quantity }
+            if (qs.isEmpty()) return null
+            if (qs.all { it.unit == qs[0].unit }) return Quantity(qs.sumOf { it.amount }, qs[0].unit)
+            val food = ds.first().foodId?.let(catalog::food)
+            val grams = qs.map { q -> food?.grams(q) ?: (if (q.unit.dimension == io.github.wellnoted.batchwise.core.units.Dimension.MASS) q.amount * q.unit.toBase else null) }
+            return if (grams.all { it != null }) Quantity(grams.sumOf { it!! }, MeasureUnit.G) else qs.first()
+        }
+    }
+}

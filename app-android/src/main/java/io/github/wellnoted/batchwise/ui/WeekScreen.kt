@@ -61,7 +61,7 @@ private val COOK = Color(0xFFEF6F8E)
 private val EAT = Color(0xFF8CC63F)
 
 @Composable
-fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
+fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onPrepSession: (List<String>, String, String) -> Unit = { _, _, _ -> }) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -99,7 +99,7 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
                     SegmentedButton(mainsOnly, { mainsOnly = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Lunch & Dinner") }
                 }
             }
-            if (shown.isNotEmpty()) item { CookGrid(shown, monday) }
+            if (shown.isNotEmpty()) item { CookGrid(shown, monday) { ids -> onPrepSession(ids, monday.toString(), sunday.toString()) } }
             items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
                 DaySection(day, v, shown.filter { it.entry.date == day.toString() }, onOpenEntry, onPick) { e ->
                     scope.launch {
@@ -112,10 +112,17 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
     }
 }
 
-/** Recipes down the side, days across: a pink dot where it's cooked, green where leftovers are eaten. */
+/**
+ * Recipes down the side, days across: a pink dot where it's cooked, green where leftovers are eaten.
+ * "Prep session" turns the rows into tick boxes to cook several recipes together.
+ */
 @Composable
-private fun CookGrid(entries: List<EntryView>, monday: LocalDate) {
+private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<String>) -> Unit) {
     val recipes = entries.filter { it.recipeId != null }.groupBy { it.recipeId!! }.values.sortedBy { es -> es.minOf { it.entry.date } }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    // Everything this week starts ticked; untick what you're not cooking now.
+    val ids = recipes.map { it.first().recipeId!! }
+    var picked by rememberSaveable(ids.joinToString(",")) { mutableStateOf(ids.toSet()) }
     val prepMinutes = entries.filter { it.cookDay }.distinctBy { it.recipeId to it.entry.date }.sumOf { it.prepMinutes ?: 0 }
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -125,8 +132,10 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate) {
             }
             recipes.forEach { es ->
                 val first = es.first()
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                val id = first.recipeId!!
+                Row(Modifier.then(if (picking) Modifier.clickable { picked = if (id in picked) picked - id else picked + id } else Modifier), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (picking) androidx.compose.material3.Checkbox(id in picked, { on -> picked = if (on) picked + id else picked - id })
                         RecipeThumb(first.imagePath, 32)
                         Text(first.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     }
@@ -145,6 +154,17 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate) {
                 Text(if (prepMinutes >= 60) "${prepMinutes / 60}h ${prepMinutes % 60}m" else "${prepMinutes}m", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                 Box(Modifier.size(10.dp).background(COOK, CircleShape)); Text("Prep & Eat", style = MaterialTheme.typography.labelMedium)
                 Box(Modifier.size(10.dp).background(EAT, CircleShape)); Text("Eat", style = MaterialTheme.typography.labelMedium)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!picking) {
+                    androidx.compose.material3.OutlinedButton(onClick = { picking = true }) { Text("Prep session") }
+                    Text("Cook several recipes together", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    androidx.compose.material3.Button(enabled = picked.isNotEmpty(), onClick = { picking = false; onPrep(recipes.map { it.first().recipeId!! }.filter { it in picked }) }) {
+                        Text("Start with ${picked.size}")
+                    }
+                    TextButton(onClick = { picking = false }) { Text("Cancel") }
+                }
             }
         }
     }

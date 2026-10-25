@@ -1,0 +1,192 @@
+package io.github.wellnoted.batchwise.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Scale
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.steps.Phase
+import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.PrepSession
+import io.github.wellnoted.batchwise.data.SessionRecipe
+
+/** A palette so each recipe's steps are easy to pick out in the timeline. */
+private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A541, 0xFFB388EB, 0xFF4DB6AC).map { androidx.compose.ui.graphics.Color(it) }
+
+/**
+ * Cook several recipes at once: gather everything, prep ingredients together
+ * (all the onions at once), then follow one timeline that starts the slow,
+ * hands-free steps first. Each recipe has its own portion calculator.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
+    val data by rememberQuery(recipeIds, from, to) { Triple(PrepSession.build(store, catalog, recipeIds, from, to), store.household() ?: Household(), WeightUnits.of(store) to store.avatars()) }
+    val done = remember { mutableStateListOf<String>() }
+    var portioning by rememberSaveable { mutableStateOf<String?>(null) }
+
+    ScreenScaffold("Prep session", onBack) { pad ->
+        val (s, household, extra) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val (units, avatars) = extra
+        val color = s.recipes.mapIndexed { i, r -> r.recipe.id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
+        fun tick(key: String) { if (key in done) done.remove(key) else done.add(key) }
+        fun amount(q: io.github.wellnoted.batchwise.core.units.Quantity?) = q?.let { Measures.amount(it, units) }
+
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                val t = s.schedule.totalMinutes
+                val seq = s.schedule.sequentialMinutes
+                Text(
+                    "${s.recipes.size} recipe${if (s.recipes.size == 1) "" else "s"} · about ${minutes(t)}" + if (seq > t) " (${minutes(seq)} one after another)" else "",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                s.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+            }
+
+            // Recipes, each with its own portion calculator.
+            item { Section("Recipes") }
+            items(s.recipes, key = { "r/" + it.recipe.id }) { r ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.foundation.layout.Box(
+                                Modifier.padding(end = 8.dp).size(10.dp)
+                                    .background(color.getValue(r.recipe.id), androidx.compose.foundation.shape.CircleShape),
+                            )
+                            Text(r.recipe.title, Modifier.weight(1f).clickable { onOpenRecipe(r.recipe.id) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            r.shares.joinToString(" · ") { sh -> "${household.person(sh.personId)?.name ?: sh.personId} ${sh.containers}×" } +
+                                " · " + r.entries.map { Dates.day(Dates.parse(it.date)) }.distinct().joinToString(),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        r.lines.forEach { l ->
+                            Text("• " + listOfNotNull(amount(l.quantity), l.name, l.prep?.let { "($it)" }).joinToString(" "), style = MaterialTheme.typography.bodySmall)
+                        }
+                        AssistChip({ portioning = r.recipe.id }, label = { Text("Portion this recipe") }, leadingIcon = { Icon(Icons.Outlined.Scale, null) })
+                    }
+                }
+            }
+
+            // Everything to have out on the counter.
+            item { Section("Gather") }
+            items(s.gather, key = { "g/" + it.key }) { i ->
+                CheckRow("g/" + i.key in done, { tick("g/" + i.key) }) {
+                    Text(listOfNotNull(i.needed?.let { amount(it) }, i.name).joinToString(" "), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            // Same ingredient, several recipes: do it once.
+            if (s.prep.isNotEmpty()) {
+                item {
+                    Section("Prep together")
+                    Text("Cut and measure each ingredient once for every recipe that needs it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(s.prep, key = { "p/" + it.name }) { g ->
+                    CheckRow("p/" + g.name in done, { tick("p/" + g.name) }) {
+                        Column {
+                            Text(g.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            g.uses.forEach { u ->
+                                Text("${u.prep}${amount(u.quantity)?.let { " · $it" } ?: ""} — ${u.recipeTitle}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // One timeline across recipes.
+            item {
+                Section("Cook")
+                Text("Slow, hands-free steps start first; the rest fits around them. Times are from when you begin.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(s.schedule.tasks, key = { "t/${it.task.recipeId}/${it.task.stepIndex}" }) { st ->
+                val key = "t/${st.task.recipeId}/${st.task.stepIndex}"
+                CheckRow(key in done, { tick(key) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(clock(st.start), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Text(st.task.recipeTitle, style = MaterialTheme.typography.labelMedium, color = color.getValue(st.task.recipeId), maxLines = 1)
+                            if (st.task.miseEnPlace) Chip("prep")
+                            if (st.task.annotation.passive) Chip("hands-free ${minutes(st.end - st.start)}")
+                        }
+                        Text(st.task.text, style = MaterialTheme.typography.bodyMedium, textDecoration = if (key in done) TextDecoration.LineThrough else null)
+                    }
+                }
+            }
+            if (s.schedule.excluded.isNotEmpty()) {
+                item {
+                    Section("Later")
+                    s.schedule.excluded.forEach { t ->
+                        Text("${t.recipeTitle}: ${t.text}" + if (t.annotation.phase == Phase.SERVE) " (when eating)" else " (ahead of time)", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            item {
+                HorizontalDivider()
+                Text("Portion each recipe when it's done: weigh the cooked batch and the calculator splits it by person.",
+                    Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    s.recipes.forEach { r -> AssistChip({ portioning = r.recipe.id }, label = { Text("Portion ${r.recipe.title}", maxLines = 1) }, leadingIcon = { Icon(Icons.Outlined.Scale, null) }) }
+                }
+            }
+        }
+
+        portioning?.let { id ->
+            val r: SessionRecipe = s.recipes.firstOrNull { it.recipe.id == id } ?: return@let
+            PortionCalculatorDialog(
+                r.shares, { pid -> household.person(pid)?.name ?: pid }, { pid -> avatars[pid] ?: PlanView.defaultAvatar(household, pid) },
+                if (r.sharesByTarget) "${r.recipe.title}: split by each person's calorie target, since it has no nutrition to portion by."
+                else "${r.recipe.title}: split by each person's portion calories.",
+                units, onDismiss = { portioning = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String) = Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge)
+
+@Composable
+private fun CheckRow(checked: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, { onToggle() })
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { content() }
+    }
+}
+
+private fun minutes(m: Int) = if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
+
+private fun clock(m: Int) = "${m / 60}:${(m % 60).toString().padStart(2, '0')}"

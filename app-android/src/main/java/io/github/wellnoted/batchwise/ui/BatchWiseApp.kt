@@ -50,6 +50,8 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
 
 private object Routes {
     const val SETUP = "setup"
+    const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
+    fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
     const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&quick={quick}"
     const val ALL = "recipes/all"
     const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}"
@@ -142,6 +144,13 @@ fun BatchWiseApp() {
                 WeekScreen(
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
+                    onPrepSession = { ids, from, to -> nav.navigate(Routes.prep(ids, from, to)) },
+                )
+            }
+            composable(Routes.PREP) { e ->
+                PrepSessionScreen(
+                    e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from")!!, e.arg("to")!!,
+                    onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) },
                 )
             }
             composable(Destination.Recipes.route) {
