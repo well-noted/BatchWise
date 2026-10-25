@@ -204,7 +204,10 @@ private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () ->
                 val kcal = personId?.let(e::kcalFor)
                 Text(
                     listOfNotNull(e.prepMinutes?.let { "$it min" }, kcal?.let { "$it calories" } ?: if (attending) "match ingredients to portion" else null).joinToString(" · "),
+                    // The text gives way, not the avatars.
+                    Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 AvatarStack(e.entry.attendees.map { v.avatar(it.personId) })
             }

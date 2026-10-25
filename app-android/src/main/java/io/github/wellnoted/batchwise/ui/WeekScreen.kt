@@ -180,8 +180,11 @@ private fun WeekMealRow(e: EntryView, v: PlanView, occasions: List<Pair<String, 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "$label · " + (kcal?.let { "$it calories" } ?: "not portioned") + if (!e.cookDay) " · leftovers" else "",
+                    "$label · " + (kcal?.let { "$it cal" } ?: "not portioned") + if (!e.cookDay) " · leftover" else "",
+                    // The text gives way, not the avatars.
+                    Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, 20)
             }
