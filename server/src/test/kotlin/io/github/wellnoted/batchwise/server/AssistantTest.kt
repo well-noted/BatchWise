@@ -309,6 +309,50 @@ class AssistantTest {
     }
 
     @Test
+    fun backgroundTurnsAnswerAtOnceAndAreCollectedLater() = withBridge(agents = { d, _ -> both(d) }) { s ->
+        val started = s.client.post("${s.base}/api/assistant/turns") {
+            bearerAuth("bw_phone"); setBody("""{"agent":"claude-code","text":"Log this as my lunch","today":"2026-10-20"}""")
+        }
+        assertEquals(202, started.status.value, started.bodyAsText())
+        val id = json(started.bodyAsText())["turnId"]!!.jsonPrimitive.content
+        suspend fun poll() = s.client.get("${s.base}/api/assistant/turns/$id") { bearerAuth("bw_phone") }
+
+        var status = json(poll().bodyAsText())
+        val deadline = System.currentTimeMillis() + 60_000
+        while (status["status"]!!.jsonPrimitive.content == "running" && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(200)
+            status = json(poll().bodyAsText())
+        }
+        assertEquals("done", status["status"]!!.jsonPrimitive.content, status.toString())
+        val result = status["result"]!!.jsonObject
+        assertTrue(result["sessionId"]!!.jsonPrimitive.content.startsWith("sess-"))
+        assertEquals("set_meal", result["actions"]!!.jsonArray.single().jsonObject["tool"]!!.jsonPrimitive.content)
+        assertEquals("2026-10-20", s.store.snapshot.data.plan.single().date)
+
+        // Bad requests fail at once, and nobody else can read the turn.
+        val bad = s.client.post("${s.base}/api/assistant/turns") { bearerAuth("bw_phone"); setBody("""{"agent":"nobody","text":"hi"}""") }
+        assertEquals(404, bad.status.value)
+        assertEquals(403, s.client.get("${s.base}/api/assistant/turns/$id") { bearerAuth("bw_agent") }.status.value)
+        assertEquals(404, s.client.get("${s.base}/api/assistant/turns/turn-unknown") { bearerAuth("bw_phone") }.status.value)
+    }
+
+    @Test
+    fun backgroundTurnFailuresAreReported() {
+        withBridge(agents = { d, _ -> mapOf("claude-code" to ClaudeCodeAgent(failingClaude(d), 60)) }) { s ->
+            val id = json(s.client.post("${s.base}/api/assistant/turns") { bearerAuth("bw_phone"); setBody("""{"agent":"claude-code","text":"hi"}""") }.bodyAsText())["turnId"]!!.jsonPrimitive.content
+            var status = json(s.client.get("${s.base}/api/assistant/turns/$id") { bearerAuth("bw_phone") }.bodyAsText())
+            val deadline = System.currentTimeMillis() + 60_000
+            while (status["status"]!!.jsonPrimitive.content == "running" && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(200)
+                status = json(s.client.get("${s.base}/api/assistant/turns/$id") { bearerAuth("bw_phone") }.bodyAsText())
+            }
+            assertEquals("failed", status["status"]!!.jsonPrimitive.content, status.toString())
+            assertEquals(502, status["errorStatus"]!!.jsonPrimitive.content.toInt())
+            assertTrue(status["error"]!!.jsonPrimitive.content.contains("not signed in"), status.toString())
+        }
+    }
+
+    @Test
     fun errorsAreClearJson() = withBridge(agents = { d, _ -> claude(d) }) { s ->
         assertEquals(403, s.turn("""{"agent":"claude-code","text":"hi"}""", token = "bw_agent").status.value)
         val unknown = s.turn("""{"agent":"codex","text":"hi"}""")

@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -115,6 +117,8 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit, starter: String?
     val attachments = remember { mutableStateListOf<Attachment>() }
     val list = rememberLazyListState()
     LaunchedEffect(items.size) { if (items.isNotEmpty()) list.animateScrollToItem(items.lastIndex) }
+    // A reply the phone stopped waiting for (app closed, connection dropped) is collected when the chat opens.
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { agent.resumePending() } }
 
     fun add(uri: Uri) = scope.launch {
         withContext(Dispatchers.IO) { encodePhoto(context.contentResolver, uri, context.cacheDir) }?.let { attachments += it }
@@ -289,7 +293,7 @@ private fun ChatRow(item: ChatItem) {
     val scope = rememberCoroutineScope()
     when (item) {
         is ChatItem.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 320.dp)) {
+            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 320.dp).copyOnLongPress(item.text)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item.images.forEach { AsyncImage(File(it), null, contentScale = ContentScale.Crop, modifier = Modifier.size(160.dp)) }
                     Text(item.text)
@@ -298,7 +302,7 @@ private fun ChatRow(item: ChatItem) {
         }
         is ChatItem.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             item.by?.let { Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 340.dp)) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 340.dp).copyOnLongPress(item.text)) {
                 Text(remember(item.text) { ChatMarkdown.render(item.text) }, Modifier.padding(12.dp))
             }
         }
@@ -317,8 +321,24 @@ private fun ChatRow(item: ChatItem) {
                 }) { Text("Undo") }
             }
         }
-        is ChatItem.Notice -> Text(item.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+        is ChatItem.Notice -> Text(item.text, Modifier.copyOnLongPress(item.text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
         is ChatItem.Prices -> PricesCard(item)
+    }
+}
+
+/** Hold a message to copy it, as written (the Markdown, not the styled text). */
+@Composable
+private fun Modifier.copyOnLongPress(text: String): Modifier {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val context = LocalContext.current
+    return pointerInput(text) {
+        detectTapGestures(onLongPress = {
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
+            // Android 13+ shows its own copied confirmation.
+            if (android.os.Build.VERSION.SDK_INT < 33) context.toast("Copied")
+        })
     }
 }
 

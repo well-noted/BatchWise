@@ -115,4 +115,48 @@ class AssistantSwitchTest {
             http.stop(0)
         }
     }
+
+    /** The phone starts a background turn and checks back; a failed check in between costs nothing. */
+    @Test
+    fun aServerTurnIsCollectedByCheckingBack() {
+        var polls = 0
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/api/assistant") { ex ->
+            val (code, body) = when (ex.requestURI.path) {
+                "/api/assistant/turns" -> 202 to """{"turnId":"turn-1","status":"running"}"""
+                "/api/assistant/turns/turn-1" -> when (++polls) {
+                    1 -> 503 to """{"error":"busy"}""" // a dropped or failed check is retried
+                    2 -> 200 to """{"turnId":"turn-1","status":"running"}"""
+                    else -> 200 to """{"turnId":"turn-1","status":"done","result":{"sessionId":"s1","text":"Filed **40** dishes","actions":[{"summary":"File 40 dishes under Main","tool":"categorize_recipes"}],"agent":"codex","model":null}}"""
+                }
+                else -> 404 to "{}"
+            }
+            val bytes = body.toByteArray()
+            ex.sendResponseHeaders(code, bytes.size.toLong()); ex.responseBody.use { it.write(bytes) }
+        }
+        http.start()
+        try {
+            val store = memoryStore()
+            store.setMeta(SyncClient.META_URL, "http://127.0.0.1:${http.address.port}")
+            store.setMeta(SyncClient.META_TOKEN, "test-token")
+            val catalog = AppCatalog(store, testFoods())
+            val session = AgentSession(store, catalog, Matching(store, catalog)) { _, _ -> error("no API in this test") }
+            session.choose(Choice(AgentMode.SERVER, "codex", null))
+
+            session.send("sort my recipes", emptyList(), emptyList())
+            assertEquals(3, polls)
+            assertEquals("Filed **40** dishes", session.items.value.filterIsInstance<ChatItem.Assistant>().single().text)
+            assertEquals("File 40 dishes under Main", session.items.value.filterIsInstance<ChatItem.Action>().single().summary)
+            assertEquals("", store.meta(AgentSession.META_PENDING_TURN), "collected, so nothing to resume")
+
+            // A reply the phone stopped waiting for is picked up when the chat opens again.
+            polls = 2
+            store.setMeta(AgentSession.META_PENDING_TURN, "turn-1|codex|")
+            session.clear()
+            session.resumePending()
+            assertEquals("Filed **40** dishes", session.items.value.filterIsInstance<ChatItem.Assistant>().single().text)
+        } finally {
+            http.stop(0)
+        }
+    }
 }

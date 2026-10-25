@@ -4,6 +4,10 @@ import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Access
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.Tokens
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -63,6 +67,22 @@ data class AssistantTurnResponse(
     /** Who answered: the agent id, and the model asked for (null means the CLI's own default). */
     val agent: String,
     val model: String?,
+)
+
+/**
+ * A turn running in the background (`POST /api/assistant/turns`). The phone
+ * checks `GET /api/assistant/turns/{turnId}` until [status] is "done" or
+ * "failed", so a connection dropped mid-turn loses nothing.
+ */
+@Serializable
+data class AssistantTurnStatus(
+    val turnId: String,
+    /** "running", "done" or "failed". */
+    val status: String,
+    val result: AssistantTurnResponse? = null,
+    val error: String? = null,
+    /** The HTTP status the turn would have failed with when run directly, e.g. 502 for a CLI that's signed out. */
+    val errorStatus: Int? = null,
 )
 
 @Serializable
@@ -138,6 +158,11 @@ class AssistantService(
     private val tokenHash = Tokens.hash(token)
     private val sessionLocks = ConcurrentHashMap<String, Mutex>()
     private val slots = Semaphore(maxConcurrentTurns)
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Background turns by id, with who started them; finished ones are dropped after [KEEP_FINISHED_MS]. */
+    private class Queued(val owner: String, @Volatile var status: AssistantTurnStatus, @Volatile var finishedAt: Long? = null)
+    private val queued = ConcurrentHashMap<String, Queued>()
 
     val principal = Principal(
         id = "assistant", name = "assistant",
@@ -156,7 +181,45 @@ class AssistantService(
 
     suspend fun availability() = AssistantAvailability(agents.values.map { AssistantAgentInfo(it.id, it.displayName, it.defaultModel, it.models()) })
 
-    suspend fun turn(req: AssistantTurnRequest): AssistantTurnResponse {
+    /** Runs a turn and waits for it: `POST /api/assistant/turn`. */
+    suspend fun turn(req: AssistantTurnRequest): AssistantTurnResponse = run(prepare(req))
+
+    /**
+     * Starts a turn in the background and returns at once: `POST /api/assistant/turns`.
+     * The request is checked first, so a bad one fails here rather than later.
+     * Only [owner] (the device that started it) can read it.
+     */
+    fun start(owner: String, req: AssistantTurnRequest, now: () -> Long = System::currentTimeMillis): AssistantTurnStatus {
+        val prepared = prepare(req)
+        forgetOld(now())
+        val id = "turn-" + java.util.UUID.randomUUID().toString()
+        val q = Queued(owner, AssistantTurnStatus(id, "running"))
+        queued[id] = q
+        background.launch {
+            q.status = try {
+                AssistantTurnStatus(id, "done", result = run(prepared))
+            } catch (e: AssistantException) {
+                AssistantTurnStatus(id, "failed", error = e.message, errorStatus = e.status)
+            } catch (e: IllegalArgumentException) {
+                AssistantTurnStatus(id, "failed", error = e.message, errorStatus = 400)
+            } catch (e: Exception) {
+                AssistantTurnStatus(id, "failed", error = scrub(e.message ?: e::class.simpleName ?: "assistant error"), errorStatus = 500)
+            }
+            q.finishedAt = now()
+        }
+        return q.status
+    }
+
+    /** A background turn's progress, or null when it's unknown, expired or someone else's. */
+    fun status(owner: String, turnId: String): AssistantTurnStatus? = queued[turnId]?.takeIf { it.owner == owner }?.status
+
+    private fun forgetOld(now: Long) {
+        queued.entries.removeIf { (_, q) -> q.finishedAt?.let { now - it > KEEP_FINISHED_MS } == true }
+    }
+
+    private class Prepared(val agent: AssistantAgent, val input: TurnInput, val model: String?, val sessionId: String?)
+
+    private fun prepare(req: AssistantTurnRequest): Prepared {
         val agent = agents[req.agent]
             ?: throw AssistantException(
                 if (agents.isEmpty()) "no assistant is configured on this server"
@@ -180,12 +243,15 @@ class AssistantService(
             if (req.sessionId == null) append(historyContext(req.history))
         }
         val input = TurnInput(req.sessionId, model, context + text, images, SYSTEM_PROMPT, mcpUrl, token)
+        return Prepared(agent, input, model, req.sessionId)
+    }
 
-        val lock = req.sessionId?.let { sessionLocks.getOrPut(it) { Mutex() } }
+    private suspend fun run(p: Prepared): AssistantTurnResponse {
+        val lock = p.sessionId?.let { sessionLocks.getOrPut(it) { Mutex() } }
         val out = slots.withPermit {
-            if (lock != null) lock.withLock { agent.turn(input) } else agent.turn(input)
+            if (lock != null) lock.withLock { p.agent.turn(p.input) } else p.agent.turn(p.input)
         }
-        return AssistantTurnResponse(out.sessionId, scrub(out.text), out.actions.map { it.copy(summary = scrub(it.summary)) }, agent.id, model)
+        return AssistantTurnResponse(out.sessionId, scrub(out.text), out.actions.map { it.copy(summary = scrub(it.summary)) }, p.agent.id, p.model)
     }
 
     /** Belt and braces: the token never appears in anything returned to the phone. */
@@ -198,6 +264,8 @@ class AssistantService(
         const val MAX_HISTORY_MESSAGES = 200
         /** How much earlier chat a new agent is given, most recent first. */
         const val MAX_HISTORY_CHARS = 12_000
+        /** How long a finished background turn waits for the phone to collect it. */
+        const val KEEP_FINISHED_MS = 60 * 60 * 1000L
         private val ALLOWED_TYPES = setOf("image/jpeg", "image/png", "image/webp", "image/gif")
         private val SESSION_ID = Regex("^[A-Za-z0-9._:-]{1,128}$")
         private val MODEL = Regex("^[A-Za-z0-9._:\\[\\]-]{1,80}$")

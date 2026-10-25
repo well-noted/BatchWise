@@ -261,6 +261,18 @@ fun Application.batchWiseModule(
                 val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
                 call.respondJson(HttpStatusCode.OK, a.turn(call.receiveJson(AssistantTurnRequest.serializer())))
             }
+            // The same turn in the background: answers at once with a turn id to check back on,
+            // so a phone whose connection drops during a long turn still gets the reply.
+            post("/assistant/turns") {
+                requireAdmin(call.principal)
+                val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
+                call.respondJson(HttpStatusCode.Accepted, a.start(call.principal.id, call.receiveJson(AssistantTurnRequest.serializer())))
+            }
+            get("/assistant/turns/{id}") {
+                requireAdmin(call.principal)
+                val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
+                call.respondJson(HttpStatusCode.OK, a.status(call.principal.id, call.parameters["id"]!!) ?: throw NotFoundException("turn"))
+            }
 
             get("/devices") {
                 requireAdmin(call.principal)

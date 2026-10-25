@@ -167,6 +167,16 @@ data class BridgeAvailability(val agents: List<BridgeAgent> = emptyList())
 @Serializable
 data class BridgeAction(val summary: String, val tool: String? = null, val isError: Boolean = false)
 
+/** A turn running on the server (POST /api/assistant/turns), checked on until it's "done" or "failed". */
+@Serializable
+data class BridgeTurnStatus(
+    val turnId: String,
+    val status: String,
+    val result: BridgeTurnResponse? = null,
+    val error: String? = null,
+    val errorStatus: Int? = null,
+)
+
 @Serializable
 data class BridgeTurnResponse(
     val sessionId: String, val text: String, val actions: List<BridgeAction> = emptyList(),
@@ -348,11 +358,69 @@ class AgentSession(
             // A new session for a chat that already has messages: another agent, or the app was restarted.
             history = if (bridgeSession == null) prior.map { (role, t, agent) -> BridgeHistoryMessage(role, t, agent) } else emptyList(),
         )
+        val body = AppJson.encodeToString(BridgeTurnRequest.serializer(), req)
+        val quick = HttpTransport(url, token, readTimeoutMs = 30_000)
         val res = try {
-            AppJson.decodeFromString(BridgeTurnResponse.serializer(), HttpTransport(url, token, readTimeoutMs = 300_000).post("/assistant/turn", AppJson.encodeToString(BridgeTurnRequest.serializer(), req)))
+            // The turn runs in the background on the server; the phone checks back, so a dropped connection loses nothing.
+            val started = AppJson.decodeFromString(BridgeTurnStatus.serializer(), quick.post("/assistant/turns", body))
+            store.setMeta(META_PENDING_TURN, listOf(started.turnId, c.provider, c.model.orEmpty()).joinToString("|"))
+            awaitTurn(quick, started.turnId, c.provider)
         } catch (e: io.github.wellnoted.batchwise.data.SyncHttpException) {
-            throw IllegalStateException(if (e.code == 404) "Your server doesn't have the assistant bridge yet. Use an API key for now." else bridgeProblem(c.provider, e.message))
+            // A server from before background turns has no /assistant/turns route: wait on the reply directly.
+            if (e.code != 404 || "\"error\"" in e.message.orEmpty()) throw IllegalStateException(bridgeProblem(c.provider, e.message))
+            try {
+                AppJson.decodeFromString(BridgeTurnResponse.serializer(), HttpTransport(url, token, readTimeoutMs = 300_000).post("/assistant/turn", body))
+            } catch (e: io.github.wellnoted.batchwise.data.SyncHttpException) {
+                throw IllegalStateException(if (e.code == 404) "Your server doesn't have the assistant bridge yet. Use an API key for now." else bridgeProblem(c.provider, e.message))
+            }
         }
+        deliver(res, c)
+    }
+
+    /**
+     * Checks on a server turn every couple of seconds until it's finished. Brief network
+     * trouble is retried; the turn keeps running on the server either way, and
+     * [resumePending] collects it later if this gives up.
+     */
+    private fun awaitTurn(transport: HttpTransport, turnId: String, agent: String): BridgeTurnResponse {
+        val started = System.currentTimeMillis()
+        var lastContact = started
+        var lastProblem: String? = null
+        Thread.sleep(POLL_FIRST_MS)
+        while (true) {
+            val status = try {
+                AppJson.decodeFromString(BridgeTurnStatus.serializer(), transport.get("/assistant/turns/${java.net.URLEncoder.encode(turnId, "UTF-8")}"))
+            } catch (e: io.github.wellnoted.batchwise.data.SyncHttpException) {
+                if (e.code == 404) {
+                    store.setMeta(META_PENDING_TURN, "")
+                    throw IllegalStateException("Your computer no longer has that reply (the BatchWise server may have restarted). Anything it changed before then still syncs here.")
+                }
+                lastProblem = e.message; null
+            } catch (e: java.io.IOException) {
+                lastProblem = e.message; null
+            }
+            val now = System.currentTimeMillis()
+            when (status?.status) {
+                "done" -> {
+                    store.setMeta(META_PENDING_TURN, "")
+                    return status?.result ?: throw IllegalStateException("Your computer finished without a reply.")
+                }
+                "failed" -> {
+                    store.setMeta(META_PENDING_TURN, "")
+                    throw IllegalStateException(bridgeProblem(agent, status?.error))
+                }
+                null -> if (now - lastContact > LOST_CONTACT_MS) throw IllegalStateException(
+                    "Lost touch with your computer while it was working (${lastProblem ?: "no answer"}). It carries on there; open the chat again later to get the reply.",
+                )
+                else -> lastContact = now
+            }
+            if (now - started > MAX_WAIT_MS) throw IllegalStateException("Still working after ${MAX_WAIT_MS / 60_000} minutes. Open the chat again later to get the reply.")
+            Thread.sleep(POLL_MS)
+        }
+    }
+
+    /** Shows a server turn's reply and pulls what it changed. */
+    private fun deliver(res: BridgeTurnResponse, c: Choice) {
         bridgeSession = res.sessionId
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
         // The server saves prices as a proposal, never directly.
@@ -362,6 +430,29 @@ class AgentSession(
         if (res.text.isNotBlank()) emit(ChatItem.Assistant(res.text, label, agent))
         // The agent changed data on the server; bring it here.
         runCatching { SyncClient.configured(store)?.sync() }
+    }
+
+    /**
+     * Collects the reply to a server turn this phone stopped waiting for (the app was
+     * closed, or the connection dropped). Does nothing while a message is being sent. Blocking.
+     */
+    fun resumePending() {
+        val parts = store.meta(META_PENDING_TURN)?.takeIf { it.isNotBlank() }?.split("|") ?: return
+        if (_busy.value) return
+        val (turnId, agent) = parts[0] to parts.getOrElse(1) { "claude-code" }
+        val c = Choice(AgentMode.SERVER, agent, parts.getOrNull(2)?.ifBlank { null })
+        _busy.value = true
+        try {
+            val (url, token) = server()
+            emit(ChatItem.Notice("Getting the reply to your last message from your computer…"))
+            deliver(awaitTurn(HttpTransport(url, token, readTimeoutMs = 30_000), turnId, agent), c)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emit(ChatItem.Notice(e.message?.takeIf { it.isNotBlank() } ?: "Couldn't get the reply (${e::class.simpleName})"))
+        } finally {
+            _busy.value = false
+        }
     }
 
     private fun systemPrompt(): String {
@@ -399,6 +490,14 @@ class AgentSession(
 
     companion object {
         const val MAX_STEPS = 16
+        /** "turnId|agent|model" of a server turn not yet collected. */
+        const val META_PENDING_TURN = "assistant_pending_turn"
+        const val POLL_FIRST_MS = 1_000L
+        const val POLL_MS = 2_000L
+        /** How long the server can be unreachable before the phone stops checking. */
+        const val LOST_CONTACT_MS = 3 * 60_000L
+        /** Past the server's own longest turn; the phone stops checking after this. */
+        const val MAX_WAIT_MS = 30 * 60_000L
     }
 }
 

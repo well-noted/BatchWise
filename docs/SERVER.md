@@ -153,6 +153,13 @@ The phone syncs the results afterwards.
 Turns go through `POST /api/assistant/turn`, and `GET /api/assistant` lists
 the available agents. Only device tokens can use either.
 
+A turn can take minutes, and a phone's connection may drop meanwhile. So the
+app uses `POST /api/assistant/turns` instead: it checks the request, starts the
+turn in the background and answers at once with a `turnId`. The phone then asks
+`GET /api/assistant/turns/{turnId}` every few seconds until `status` is `done`
+(with the reply in `result`) or `failed` (with `error`). A turn is only visible
+to the device that started it, and a finished one is kept for an hour.
+
 **Models and switching.** `GET /api/assistant` returns each agent's
 `defaultModel` and `models` (`{id, name, description, images}`). Claude Code
 offers its aliases `opus`, `sonnet` and `haiku`, which always mean the latest
