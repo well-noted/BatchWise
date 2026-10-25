@@ -55,6 +55,7 @@ import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.Planning
+import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,7 +89,8 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         },
     ) { pad ->
         val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        val members = v.household.members()
+        val members = ThisPhone.firstPeople(v.household.members(), v.me)
+        // This phone's person unless someone else was picked.
         val who = members.firstOrNull { it.id == personId } ?: members.firstOrNull()
         val meals = v.on(dateText).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp)) {

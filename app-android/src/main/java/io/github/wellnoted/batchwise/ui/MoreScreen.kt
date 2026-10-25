@@ -19,6 +19,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,14 +52,16 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
             store.meta(io.github.wellnoted.batchwise.data.SyncClient.META_URL).takeIf { syncConfigured() }, store.avatars(),
         )
     }
+    val me by rememberQuery { io.github.wellnoted.batchwise.data.ThisPhone.personId(store) }
+    var choosingMe by remember { androidx.compose.runtime.mutableStateOf(false) }
     ScreenScaffold("Profile") { pad ->
         val (h, recipes, review, server, avatars) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item { Text("Household", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge) }
-            items(h?.members().orEmpty(), key = { it.id }) { p ->
+            items(io.github.wellnoted.batchwise.data.ThisPhone.firstPeople(h?.members().orEmpty(), me), key = { it.id }) { p ->
                 ListItem(
                     leadingContent = { Avatar(avatars[p.id] ?: io.github.wellnoted.batchwise.data.PlanView.defaultAvatar(h!!, p.id), 40) },
-                    headlineContent = { Text(p.name) },
+                    headlineContent = { Text(p.name + if (p.id == me) "  ·  this phone" else "", fontWeight = if (p.id == me) androidx.compose.ui.text.font.FontWeight.SemiBold else null) },
                     supportingContent = {
                         Text(
                             "${p.dailyKcal().roundToInt()} kcal · ${p.macroProfile.name} · ${h!!.dayTemplates.firstOrNull { it.id == (h.schedules[p.id]?.defaultTemplateId ?: "standard") }?.name ?: "Standard"}" +
@@ -70,6 +73,15 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
             }
             item {
                 ListItem(headlineContent = { Text("Add a person", color = MaterialTheme.colorScheme.primary) }, modifier = Modifier.clickable { onPerson(null) })
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("This phone belongs to") },
+                    supportingContent = {
+                        Text(h?.person(me ?: "")?.name?.let { "$it: their day opens first, Eaten marks are theirs, and their portion leads each recipe's nutrients" }
+                            ?: "No one (a shared phone). Pick a person so their day and portions come first.")
+                    },
+                    modifier = Modifier.clickable { choosingMe = true },
+                )
                 HorizontalDivider()
                 MeasurementsSetting()
                 HorizontalDivider()
@@ -122,7 +134,37 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                 DebugTools()
             }
         }
+        if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
     }
+}
+
+/** Pick which member this phone belongs to, or no one for a shared phone. */
+@Composable
+private fun WhosePhoneDialog(people: List<io.github.wellnoted.batchwise.core.people.Person>, me: String?, avatars: Map<String, String>, h: io.github.wellnoted.batchwise.core.household.Household?, onDone: () -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    fun pick(id: String?) {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { io.github.wellnoted.batchwise.data.ThisPhone.set(c.store, id) }
+        onDone()
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("This phone belongs to") },
+        text = {
+            Column {
+                people.forEach { p ->
+                    ListItem(
+                        leadingContent = { Avatar(avatars[p.id] ?: io.github.wellnoted.batchwise.data.PlanView.defaultAvatar(h!!, p.id), 32) },
+                        headlineContent = { Text(p.name) },
+                        trailingContent = { if (p.id == me) Text("current", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.clickable { pick(p.id) },
+                    )
+                }
+                ListItem(headlineContent = { Text("No one (shared phone)") }, modifier = Modifier.clickable { pick(null) })
+            }
+        },
+        confirmButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
 }
 
 @Composable

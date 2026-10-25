@@ -15,7 +15,12 @@ data class PairingOffer(val code: String, val uri: String, val serverUrl: String
 data class PairRequest(val code: String, val deviceName: String)
 
 @Serializable
-data class PairedDevice(val token: String, val deviceId: String, val deviceName: String, val serverName: String)
+data class PairedDevice(
+    val token: String, val deviceId: String, val deviceName: String, val serverName: String,
+    /** Set when the QR was made for a household member: this phone becomes theirs ([ThisPhone]). */
+    val personId: String? = null,
+    val personName: String? = null,
+)
 
 /** The parts of a `batchwise://pair?v=1&url=…&code=…&name=…` link. */
 data class PairingLink(val serverUrl: String, val code: String, val serverName: String?)
@@ -52,6 +57,7 @@ object Pairing {
         store.setMeta(SyncClient.META_TOKEN, paired.token)
         store.setMeta(SyncClient.META_DEVICE, paired.deviceId)
         link.serverName?.let { store.setMeta(META_SERVER_NAME, it) }
+        paired.personId?.let { ThisPhone.set(store, it) }
         return paired
     }
 

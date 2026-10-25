@@ -27,6 +27,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,18 +81,23 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
         val planned = kind.occasions.flatMap { m.plannedAt[it].orEmpty().entries }.groupBy({ it.key }, { it.value })
             .mapValues { it.value.sum() }.entries.sortedByDescending { it.value }.mapNotNull { byId[it.key] }
         val sections = listOf(
-            "Planned for ${kind.label.lowercase()} before" to planned,
-            "Favorite" to pool.filter { it.id in m.favorites } + m.summaries.filter { it.id in m.favorites && it !in pool },
-            "Quick (20 min or less)" to pool.filter { (it.prepMinutes ?: 99) <= 20 }.shuffledStable(kind.ordinal),
             "Newest" to pool.sortedByDescending { it.id.removePrefix("imp-").toLongOrNull() ?: 0 },
+            "Favorite" to pool.filter { it.id in m.favorites } + m.summaries.filter { it.id in m.favorites && it !in pool },
+            "Planned for ${kind.label.lowercase()} before" to planned,
+            "Quick (20 min or less)" to pool.filter { (it.prepMinutes ?: 99) <= 20 }.shuffledStable(kind.ordinal),
             "Meal prep friendly" to pool.filter { "meal-prep" in it.tags }.shuffledStable(kind.ordinal + 7),
         ).filter { it.second.isNotEmpty() }
 
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                // Chips size to their labels, so "Breakfast" and "Lunch/Dinner" are never cut off.
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MealCategory.entries.forEach { k -> FilterChip(kind == k, { kind = k }, label = { Text(k.label, maxLines = 1, softWrap = false) }) }
+                // One connected bar of meal tabs. Labels never wrap, so "Lunch/Dinner" stays whole.
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    MealCategory.entries.forEachIndexed { i, k ->
+                        SegmentedButton(
+                            kind == k, { kind = k }, SegmentedButtonDefaults.itemShape(i, MealCategory.entries.size),
+                            icon = {},
+                        ) { Text(k.label, maxLines = 1, softWrap = false) }
+                    }
                 }
             }
             sections.forEach { (title, list) ->

@@ -22,6 +22,8 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material3.AlertDialog
@@ -266,14 +268,25 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                             TextButton(onClick = { onAddPrices(store) }) { Text("Add prices") }
                         }
                     }
+                    // Each aisle is one rounded card, so a store's list reads as a few blocks rather than one long column.
                     sections.forEach { (section, items) ->
-                        item { Text(section, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
-                        items(items, key = { "$store/${it.key}" }) { i ->
-                            ItemRow(
-                                i, l.amount(i, fmt), i.key in checked, l.storeName(i.storeId),
-                                onCheck = { on -> check(l, i, on) },
-                                onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
-                            )
+                        item(key = "$store/aisle/$section") {
+                            Card(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            ) {
+                                Column(Modifier.padding(vertical = 8.dp)) {
+                                    Text(section, Modifier.padding(start = 16.dp, top = 4.dp, bottom = 2.dp), style = MaterialTheme.typography.titleMedium)
+                                    items.forEach { i ->
+                                        ItemRow(
+                                            i, l.amount(i, fmt), i.key in checked, l.storeName(i.storeId),
+                                            onCheck = { on -> check(l, i, on) },
+                                            onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -440,8 +453,15 @@ private fun ItemRow(
 ) {
     val handAdded = Extras.idsOf(i).isNotEmpty()
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onCheck)
+    Row(Modifier.fillMaxWidth().clickable { onCheck(!checked) }.padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // A round tick, as in the recipe's ingredient list.
+        IconButton(onClick = { onCheck(!checked) }) {
+            Icon(
+                if (checked) androidx.compose.material.icons.Icons.Filled.CheckCircle else androidx.compose.material.icons.Icons.Outlined.RadioButtonUnchecked,
+                if (checked) "Got it" else "Not yet",
+                tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            )
+        }
         Column(Modifier.weight(1f)) {
             Text(i.name, textDecoration = if (checked) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
             if (amount.isNotEmpty()) Text(amount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

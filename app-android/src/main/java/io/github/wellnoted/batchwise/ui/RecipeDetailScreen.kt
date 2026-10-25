@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -34,12 +35,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import io.github.wellnoted.batchwise.data.ThisPhone
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -136,6 +138,8 @@ private class DetailModel(
     val category: MealCategory,
     /** False when the category is only guessed from the title. */
     val categorySet: Boolean,
+    /** The member this phone belongs to, whose portion leads. */
+    val me: String?,
 ) {
     /** What portions are sized from, or null when the recipe has no calories to go on. */
     val basis: BasisChoice? get() = PortionSolver.chooseBasis(resolved)
@@ -191,6 +195,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         group?.takeIf { it.size > 1 }?.let { g -> RecipeGroups.labels(g, store::recipe) }.orEmpty(),
         group?.category ?: MealCategory.of(recipe.tags, recipe.title),
         (group?.categorySet ?: MealCategory.tagged(recipe.tags)) != null,
+        ThisPhone.personId(store, household),
     )
 }
 
@@ -209,7 +214,6 @@ fun RecipeDetailScreen(
     var date by rememberSaveable { mutableStateOf(args.date ?: args.pick?.date ?: Dates.today().toString()) }
     var occasion by rememberSaveable { mutableStateOf(args.occasionId ?: args.pick?.occasionId ?: "dinner") }
     var precise by rememberSaveable { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableStateOf(0) }
     var adding by rememberSaveable { mutableStateOf(args.pick != null) }
     var weighing by rememberSaveable { mutableStateOf(false) }
     val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
@@ -244,7 +248,9 @@ fun RecipeDetailScreen(
                     ActionTile(if (m.favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite") {
                         scope.launch(Dispatchers.IO) { c.store.setFavorite(m.recipe.id, !m.favorite) }
                     }
-                    val kcal = m.portions?.portions?.firstOrNull()?.let { it.solution.rounded(servings = it.attendee.servings).nutrients.kcal.roundToInt() }
+                    // This phone's person's portion, or the first one's.
+                    val kcal = ThisPhone.first(m.portions?.portions.orEmpty(), m.me) { it.attendee.personId }.firstOrNull()
+                        ?.let { it.solution.rounded(servings = it.attendee.servings).nutrients.kcal.roundToInt() }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(kcal?.toString() ?: "—", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         Text("Calories", style = MaterialTheme.typography.labelMedium)
@@ -432,32 +438,6 @@ fun RecipeDetailScreen(
                     TextButton(onClick = onReview) { Text("Review matches") }
                 }
 
-                // How to portion: each person's own portion against their target.
-                if (m.portionable) {
-                    HorizontalDivider()
-                    Text("How to portion", style = MaterialTheme.typography.titleLarge)
-                    if (m.entry == null) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Precise (raw amounts, no rounding)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Switch(precise, { precise = it })
-                    }
-                    val portions = m.portions?.portions.orEmpty()
-                    if (portions.isNotEmpty()) {
-                        val selected = tab.coerceIn(0, portions.lastIndex)
-                        PrimaryTabRow(selectedTabIndex = selected) {
-                            portions.forEachIndexed { i, p ->
-                                Tab(selected == i, { tab = i }, text = { Text(m.household.person(p.attendee.personId)?.name ?: p.attendee.personId) })
-                            }
-                        }
-                        PortionView(portions[selected], precise, m)
-                    }
-                    m.problems.forEach { Text(describe(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                }
-
                 if (m.recipe.steps.isNotEmpty()) {
                     HorizontalDivider()
                     Text("Steps", style = MaterialTheme.typography.titleLarge)
@@ -479,11 +459,20 @@ fun RecipeDetailScreen(
                     }
                 }
 
-                // Nutrients for each person's portion.
-                val portions = m.portions?.portions.orEmpty()
-                if (portions.isNotEmpty()) {
+                // Nutrients for each person's portion, this phone's person first. How to portion it folds out under each.
+                if (m.portionable) {
+                    HorizontalDivider()
                     Text("Nutrients", style = MaterialTheme.typography.titleLarge)
-                    portions.forEach { p -> NutrientGrid(m.household.person(p.attendee.personId)?.name ?: p.attendee.personId, p, precise) }
+                    if (m.entry == null) {
+                        Text("Portioned for", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
+                        }
+                    }
+                    ThisPhone.first(m.portions?.portions.orEmpty(), m.me) { it.attendee.personId }.forEach { p ->
+                        PersonNutrients(p, m, precise, onPrecise = { precise = it })
+                    }
+                    m.problems.forEach { Text(describe(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
@@ -603,8 +592,110 @@ private fun lineAmount(q: Quantity, grams: Double?, precise: Boolean, food: io.g
     return "${"%.2f".format(q.amount)} ${q.unit.symbol}" + (grams?.let { " (${"%.1f".format(it)} g)" } ?: "")
 }
 
+/**
+ * One person's portion: calories against their target, a pie of where the
+ * calories come from, the nutrient grid, and how to portion it (collapsed).
+ * This phone's person is outlined.
+ */
 @Composable
-private fun NutrientGrid(name: String, p: AttendeePortion, precise: Boolean) {
+private fun PersonNutrients(p: AttendeePortion, m: DetailModel, precise: Boolean, onPrecise: (Boolean) -> Unit) {
+    val id = p.attendee.personId
+    val mine = id == m.me
+    var open by rememberSaveable(id) { mutableStateOf(false) }
+    val n = p.solution.rounded(precise, p.attendee.servings).nutrients
+    val target = p.target * p.attendee.servings
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = if (mine) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Avatar(m.avatar(id), if (mine) 40 else 32)
+                Column(Modifier.weight(1f)) {
+                    Text((m.household.person(id)?.name ?: id) + if (mine) " · this phone" else "",
+                        style = if (mine) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
+                    Text("${n.kcal.roundToInt()} of ${target.kcal.roundToInt()} kcal" + if (p.attendee.servings != 1.0) " · ${AmountFormat.decimal(p.attendee.servings)} servings" else "",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                MacroPie(n, Modifier.size(if (mine) 104.dp else 88.dp))
+                MacroLegend(n, Modifier.weight(1f))
+            }
+            NutrientGrid(p, precise)
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("How to portion", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Hide" else "Show", tint = MaterialTheme.colorScheme.primary)
+            }
+            if (open) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Precise (raw amounts, no rounding)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(precise, onPrecise)
+                }
+                PortionView(p, precise, m)
+            }
+        }
+    }
+}
+
+private val KCAL_PER_G = Triple(4.0, 4.0, 9.0)
+
+/** Share of a portion's calories from protein, carbs and fat. */
+private fun macroShares(n: io.github.wellnoted.batchwise.core.nutrition.Nutrients): Triple<Double, Double, Double> {
+    val p = n.proteinG * KCAL_PER_G.first
+    val c = n.carbsTotalG * KCAL_PER_G.second
+    val f = n.fatG * KCAL_PER_G.third
+    val total = p + c + f
+    return if (total <= 0) Triple(0.0, 0.0, 0.0) else Triple(p / total, c / total, f / total)
+}
+
+/** A pie of the calories by macro, in the colors the macro bars use. */
+@Composable
+private fun MacroPie(n: io.github.wellnoted.batchwise.core.nutrition.Nutrients, modifier: Modifier) {
+    val (p, c, f) = macroShares(n)
+    val colors = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.tertiary)
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val gap = MaterialTheme.colorScheme.surfaceContainerHigh
+    Box(modifier, contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            if (p + c + f <= 0) { drawCircle(track); return@Canvas }
+            var start = -90f
+            listOf(p, c, f).zip(colors).forEach { (share, color) ->
+                val sweep = (share * 360).toFloat()
+                if (sweep > 0) drawArc(color, start, sweep, useCenter = true)
+                start += sweep
+            }
+            // A ring reads more clearly than a solid pie, and leaves room for the calories.
+            drawCircle(gap, radius = size.minDimension * 0.30f)
+        }
+        Text("${n.kcal.roundToInt()}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun MacroLegend(n: io.github.wellnoted.batchwise.core.nutrition.Nutrients, modifier: Modifier) {
+    val (p, c, f) = macroShares(n)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            Triple("Protein", n.proteinG to p, MaterialTheme.colorScheme.primary),
+            Triple("Carbs", n.carbsTotalG to c, MaterialTheme.colorScheme.secondary),
+            Triple("Fat", n.fatG to f, MaterialTheme.colorScheme.tertiary),
+        ).forEach { (label, v, color) ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(10.dp).background(color, CircleShape))
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text("${v.first.roundToInt()} g · ${(v.second * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
     val n = p.solution.rounded(precise, p.attendee.servings).nutrients
     fun g(x: Double) = "${x.roundToInt()}g"
     val cells = listOf(
@@ -612,8 +703,7 @@ private fun NutrientGrid(name: String, p: AttendeePortion, precise: Boolean) {
         "Sugar" to g(n.sugarG), "Fat" to g(n.fatG), "Carbs" to g(n.carbsTotalG),
         "Sodium" to "${n.sodiumMg.roundToInt()}mg", "Sat. fat" to g(n.satFatG), "Net carbs" to g(n.netCarbsG),
     )
-    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("$name - nutrition per serving", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         cells.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth()) {
                 row.forEach { (label, value) ->

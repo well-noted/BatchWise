@@ -42,6 +42,8 @@ class PlanView(
     val avatars: Map<String, String>,
     val eaten: Set<Pair<String, String>>,
     val favorites: Set<String>,
+    /** The member this phone belongs to ([ThisPhone]), whose day and portions come first. */
+    val me: String? = null,
 ) {
     fun on(date: IsoDate) = entries.filter { it.entry.date == date }
 
@@ -101,7 +103,7 @@ class PlanView(
                     logged = external != null,
                 )
             }
-            return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites())
+            return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites(), ThisPhone.personId(store, household))
         }
     }
 }
