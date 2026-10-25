@@ -15,6 +15,7 @@ import io.github.wellnoted.batchwise.core.matching.RecipeMatching
 import io.github.wellnoted.batchwise.server.foods.CompositeCatalog
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
 import io.github.wellnoted.batchwise.core.household.EntryPortions
+import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
@@ -588,6 +589,14 @@ class BatchWiseService(
         val edited = edit(food)
         require(edited != food) { "nothing to change" }
         return edited to submit(principal, "Update ${food.name}", listOf(Change.UpsertFood(edited)))
+    }
+
+    /** Replaces the household's dislikes. Null when they're already exactly [words]. */
+    suspend fun setDislikes(principal: Principal, words: List<String>): Pair<List<String>, SubmitResult?> {
+        val clean = Household.cleanDislikes(words)
+        if (clean == snapshot.data.household.dislikes) return clean to null
+        val summary = if (clean.isEmpty()) "Clear dislikes" else "Set dislikes: ${clean.joinToString()}"
+        return clean to submit(principal, summary, listOf(Change.SetDislikes(clean)))
     }
 
     /** Says ingredient names aren't food (foil, skewers), so they're never queued for matching. */

@@ -99,6 +99,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
+- Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
 
@@ -188,7 +189,7 @@ object BatchWiseMcp {
 
         return listOf(
             ToolDef(
-                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, day templates (occasion ids), and stores.",
+                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
@@ -211,6 +212,20 @@ object BatchWiseMcp {
                         }
                     }
                     putJsonArray("stores") { h.stores.forEach { s -> addJsonObject { put("id", s.id); put("name", s.name) } } }
+                    putJsonArray("dislikes") { h.dislikes.forEach { add(JsonPrimitive(it)) } }
+                }
+            },
+            ToolDef(
+                "set_dislikes",
+                "Replace the household's dislikes: words (an ingredient or dish word like 'mushroom' or 'olives') that keep recipes out of generated plans when they appear in the title or ingredients. Only when the user asks. Pass the whole list; an empty list clears it.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { stringArray("words", "Every dislike, e.g. ['mushroom', 'olives']") },
+                required = listOf("words"),
+            ) { a ->
+                val (words, result) = service.setDislikes(p, a.strings("words"))
+                buildJsonObject {
+                    putJsonArray("dislikes") { words.forEach { add(JsonPrimitive(it)) } }
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
                 }
             },
             ToolDef(

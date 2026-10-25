@@ -96,6 +96,8 @@ data class Household(
     val products: List<Product> = emptyList(),
     val mixedBatch: MixedBatchSettings = MixedBatchSettings(),
     val compensation: CompensationSettings = CompensationSettings(),
+    /** Words that rule a recipe out of generated plans ("mushroom", "olives"), lowercase. */
+    val dislikes: List<String> = emptyList(),
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 
@@ -132,5 +134,11 @@ data class Household(
     fun templateFor(personId: String, date: IsoDate): DayTemplate {
         val id = (schedules[personId] ?: Schedule()).templateIdFor(date)
         return dayTemplates.firstOrNull { it.id == id } ?: DayTemplate.STANDARD
+    }
+
+    companion object {
+        /** [words] as stored in [dislikes]: trimmed, lowercase, without blanks or repeats. */
+        fun cleanDislikes(words: List<String>): List<String> =
+            words.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
     }
 }

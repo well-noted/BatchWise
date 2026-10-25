@@ -313,7 +313,8 @@ The server lists only the tools a token's scopes allow.
 
 | Tool | Does |
 | --- | --- |
-| `get_household` | People, daily targets, diets, day templates (occasion ids), stores |
+| `get_household` | People, daily targets, diets, day templates (occasion ids), stores, dislikes |
+| `set_dislikes` | Replace the household's dislikes (synced words like `mushroom` that keep recipes out of generated plans). Only at the user's request. |
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
 | `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
 | `list_pending_matches`, `confirm_ingredient_matches` | Page through names still needing a food, with candidates' kcal, protein and category, and confirm many at once |

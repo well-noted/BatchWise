@@ -30,6 +30,7 @@ class ChangesTest {
         Change.UpsertProduct(Product("chicken", "walmart", "Chicken 2.5 lb", Quantity(2.5, MeasureUnit.LB), sku = "1")),
         Change.RouteFood("gochujang", "hmart"),
         Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee")),
+        Change.SetDislikes(listOf("olives")),
     ).fold(Snapshot()) { s, c -> c.apply(s) }
 
     @Test
@@ -49,6 +50,7 @@ class ChangesTest {
             Change.DeleteStore("walmart"), Change.SetDefaultStore("h-mart"),
             Change.UpsertExtraItem(ExtraItem("x1", "Toilet paper", quantity = Quantity(1.0, MeasureUnit.ITEM))),
             Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee", keep = true)), Change.DeleteExtraItem("x0"),
+            Change.SetDislikes(listOf("olives", "Mushroom")), Change.SetDislikes(emptyList()),
         )
         for (c in changes) {
             val after = c.apply(seeded)
@@ -78,5 +80,15 @@ class ChangesTest {
         assertEquals(listOf("walmart"), removed.data.household.stores.map { it.id })
         assertEquals("hmart", removed.data.household.routing.byFood["gochujang"], "routing rules are left alone")
         assertEquals("h-mart", Change.SetDefaultStore("h-mart").apply(added).data.household.routing.defaultStoreId)
+    }
+
+    @Test
+    fun dislikesAreCleanedAndUndoable() {
+        val c = Change.SetDislikes(listOf(" Mushroom ", "olives", "mushroom", ""))
+        assertEquals(Domain.HOUSEHOLD, c.domain)
+        val after = c.apply(seeded)
+        assertEquals(listOf("mushroom", "olives"), after.data.household.dislikes)
+        assertEquals(setOf("dislikes"), c.keys(seeded))
+        assertEquals(listOf("olives"), c.inverse(seeded).fold(after) { s, inv -> inv.apply(s) }.data.household.dislikes)
     }
 }
