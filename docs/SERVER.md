@@ -329,6 +329,8 @@ The server lists only the tools a token's scopes allow.
 | `search_products` | Search Walmart (when configured) with price, size, unit price and store-brand flag, by relevance or cheapest per unit |
 | `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
 | `list_unmapped_foods` | Foods recipes use that have no product yet, most-used first |
+| `get_foods`, `mark_not_food`, `set_food_details` | Check what food ids are before using them (`confirm_ingredient_matches` also takes `dry_run`); take non-foods like "garnish of choice" out of the match queue (foil, parchment and skewers are recognised already); fix any food's aisle, category, role or unit weights, USDA foods included |
+| `record_prices` | Prices read from a receipt, price tag or shelf photo, for stores with no price API. Always a proposal for the household to confirm, even from a direct token. Products keep when and where each price was seen. |
 | `add_food` | Add a household food the database lacks (a brand, a regional ingredient) with label nutrition if known, and in the same change link ingredient names to it and set its store. Agent-given allergens show as unconfirmed. |
 | `list_stores`, `add_store` | The household's stores (synced), the default, and the foods bought at each; add or rename a store (ids like `h-mart`) |
 | `route_food` | Always buy a food at a known store, or `home`; omit the store to go back to the default |

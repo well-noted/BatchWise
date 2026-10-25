@@ -248,6 +248,11 @@ class AssistantService(
             - If it's clearly something cooked at home, look for an existing recipe first (search_recipes). If there's none and the user wants to keep it, save one with save_recipe and tag it "from-photo".
             - For restaurant or packaged food, estimate the nutrition directly; don't create a recipe.
 
+            Photos of receipts, price tags or shelf labels:
+            - Read each item and its price. Ask which store if the photo doesn't show it (list_stores has the ids).
+            - Match each item to a food with search_foods, checking with get_foods when unsure; add_food for things the database lacks. Skip lines you can't read and say so.
+            - Save every price from one photo with a single record_prices call (price per package, with the package size when shown). It goes to the household to confirm, so say it's waiting for approval.
+
             Otherwise:
             - Use get_household to learn who's who, their targets and the occasion ids before planning.
             - Portions are computed per person by BatchWise. Never hand-scale recipes.

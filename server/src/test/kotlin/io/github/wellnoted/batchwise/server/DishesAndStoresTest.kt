@@ -240,5 +240,57 @@ class DishesAndStoresTest {
             assertTrue(call("remove_from_list", """{"ids":["x-missing"]}""").isError)
         }
     }
+
+    @Test
+    fun agentsCanVerifyMatchesFixAislesAndRecordReceiptPrices() {
+        val s = seeded()
+        runBlocking {
+            s.submit(Principal.admin("x", "x"), "seed", listOf(
+                Change.UpsertFood(io.github.wellnoted.batchwise.core.food.Food(
+                    "usda:170172", "Nuts, coconut milk, raw (liquid expressed from grated meat and water)",
+                    io.github.wellnoted.batchwise.core.nutrition.Nutrients(kcal = 230.0, fatG = 24.0), storeSection = "Nuts & seeds",
+                )),
+                Change.UpsertRecipe(Recipe("foil", "Foil packet fish", 2.0, listOf(
+                    RecipeIngredient("Aluminum foil"), RecipeIngredient("Garnish of choice"), RecipeIngredient("Coconut milk", quantity = 1.0, unit = MeasureUnit.CUP),
+                ))),
+            ))
+        }
+        withMcp(s) { call, _ ->
+            // Verify before saving.
+            val foods = call("get_foods", """{"ids":["usda:170172","usda:1"]}""").json.jsonArray
+            assertEquals("Nuts & seeds", foods[0].jsonObject["aisle"]!!.jsonPrimitive.content)
+            assertEquals("no such food", foods[1].jsonObject["error"]!!.jsonPrimitive.content)
+            val dry = call("confirm_ingredient_matches", """{"matches":[{"name":"Coconut milk","food_id":"usda:170172"}],"dry_run":true}""")
+            assertTrue(dry.text.contains("Nuts, coconut milk") && s.snapshot.data.ingredientMatches.isEmpty(), dry.text)
+            val bad = call("confirm_ingredient_matches", """{"matches":[{"name":"Coconut milk","food_id":"usda:1"}]}""")
+            assertTrue(bad.isError && bad.text.contains("usda:1 (for 'Coconut milk')"), bad.text)
+            assertTrue(call("confirm_ingredient_matches", """{"matches":[{"name":"Coconut milk","food_id":"usda:170172"}]}""").text.contains("applied"))
+
+            // Equipment never reaches the queue; other non-foods can be marked.
+            val pending = call("list_pending_matches", "{}").text
+            assertTrue(!pending.contains("Aluminum foil"), pending)
+            assertTrue(call("mark_not_food", """{"names":["Garnish of choice"]}""").text.contains("applied"))
+            assertTrue(!call("list_pending_matches", "{}").text.contains("Garnish"))
+
+            // Fix an aisle.
+            val moved = call("set_food_details", """{"food_id":"usda:170172","aisle":"International"}""")
+            assertTrue(moved.text.contains("applied"), moved.text)
+            assertEquals("International", s.catalog().food("usda:170172")!!.storeSection)
+
+            // Prices from a receipt always wait for a person.
+            call("add_store", """{"name":"Mekong"}""")
+            val priced = call("record_prices", """{"store_id":"mekong","date":"2026-10-24","items":[
+                {"food_id":"usda:170172","name":"Aroy-D Coconut Milk 13.5 fl oz","price_cents":189,"package_amount":13.5,"package_unit":"FL_OZ"}]}""")
+            assertTrue(priced.text.contains("proposed"), "a direct token still gets a proposal: ${priced.text}")
+            assertTrue(s.snapshot.data.household.products.isEmpty())
+            val proposal = s.store.proposals.single()
+            s.decide(Principal.admin("phone", "phone"), proposal.id, approve = true)
+            val product = s.snapshot.data.household.products.single()
+            assertEquals(189L, product.priceCents)
+            assertEquals("2026-10-24", product.priceSeen)
+            assertEquals("receipt", product.priceSource)
+            assertTrue(call("record_prices", """{"store_id":"nowhere","items":[{"food_id":"usda:170172","name":"x","price_cents":1}]}""").isError)
+        }
+    }
 }
 

@@ -31,6 +31,11 @@ class IngredientMatcherTest {
         f("Spices, pepper, black", "Spices and Herbs"),
         f("Peppers, sweet, red, raw", "Vegetables and Vegetable Products", Role.VEG),
         f("Beans, black, mature seeds, canned", "Legumes and Legume Products", Role.CARB),
+        f("Leavening agents, baking powder, double-acting, sodium aluminum sulfate", "Baked Products"),
+        f("Sausage, pork, fresh, cooked", "Sausages and Luncheon Meats", Role.PROTEIN),
+        f("Sausage, meatless", "Legumes and Legume Products", Role.PROTEIN),
+        f("Cheese, cheddar", "Dairy and Egg Products", Role.FAT),
+        f("Cheese substitute, mozzarella", "Fats and Oils", Role.FAT),
     )
     private val byId = foods.associateBy { it.id }
     private val search = FoodSearch { tokens, limit ->
@@ -85,4 +90,40 @@ class IngredientMatcherTest {
         assertEquals("custom", r.recipe.ingredients[3].foodId)
         assertEquals(Role.FAT, r.recipe.ingredients[3].role)
     }
+
+    @Test
+    fun equipmentIsNotFoodAndIsNeverQueued() {
+        assertEquals(MatchSource.NOT_FOOD to null, best("Aluminum foil"))
+        assertEquals(MatchSource.NOT_FOOD to null, best("Parchment paper, cut to fit"))
+        assertEquals(MatchSource.NOT_FOOD to null, best("Wooden skewers, soaked"))
+        // Someone can also say a name isn't food.
+        assertEquals(MatchSource.NOT_FOOD to null, best("Garnish of choice", mapOf("garnish of choice" to IngredientMatcher.NOT_FOOD)))
+        assertEquals(false, IngredientMatcher.isNonFood("String beans"))
+
+        val r = Recipe("r", "Foil packets", 2.0, listOf(RecipeIngredient("Aluminum foil"), RecipeIngredient("Garlic", quantity = 2.0, unit = MeasureUnit.CLOVE)))
+        val result = RecipeMatching.apply(r, IngredientMatcher(search), MapFoodCatalog(foods))
+        assertEquals(emptyList(), result.review.map { it.name })
+        assertNull(result.recipe.ingredients[0].foodId)
+    }
+
+    @Test
+    fun plantBasedNamesDontMatchTheAnimalVersion() {
+        val sausage = IngredientMatcher(search).match("Vegan sausage")
+        assertEquals(MatchSource.NEEDS_REVIEW, sausage.source, "never settled automatically")
+        assertEquals("Sausage, meatless", byId.getValue(sausage.candidates.first().foodId).name)
+
+        val cheese = IngredientMatcher(search).match("Vegan cheese, shredded")
+        assertEquals("Cheese substitute, mozzarella", byId.getValue(cheese.candidates.first().foodId).name)
+        // Plain names are unaffected.
+        assertEquals(MatchSource.AUTOMATIC to "Cheese, cheddar", best("Cheddar cheese"))
+    }
+
+    @Test
+    fun aislesFollowWhereThingsAreSold() {
+        assertEquals("International", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Nuts, coconut milk, raw (liquid expressed from grated meat and water)", "Nut and Seed Products"))
+        assertEquals("Nuts & seeds", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Nuts, almonds", "Nut and Seed Products"))
+        assertEquals("Dairy & eggs", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Beverages, almond milk, unsweetened", "Beverages"))
+        assertEquals("Produce", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Tofu, firm, prepared with calcium sulfate", "Legumes and Legume Products"))
+    }
 }
+

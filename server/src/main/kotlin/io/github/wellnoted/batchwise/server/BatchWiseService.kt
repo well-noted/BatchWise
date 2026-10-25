@@ -52,6 +52,8 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
+import io.github.wellnoted.batchwise.core.shopping.Product
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import kotlinx.serialization.Serializable
 import java.time.Clock
 import java.util.UUID
@@ -133,6 +135,19 @@ fun foodChoice(foodId: String, name: String, catalog: FoodCatalog): FoodChoice {
     return FoodChoice(foodId, name, f?.per100g?.kcal, f?.per100g?.proteinG, f?.category, f?.source?.dataType)
 }
 
+/** A price someone saw, read by an agent from a receipt, price tag or shelf label. */
+data class PriceSeen(
+    val foodId: String,
+    val storeId: String,
+    /** The product as sold, e.g. "Mae Ploy Red Curry Paste 14 oz". */
+    val name: String,
+    val priceCents: Long,
+    val packageQuantity: Quantity? = null,
+    val sku: String? = null,
+    val seen: String? = null,
+    val source: String = "receipt",
+)
+
 @Serializable
 data class ReviewItem(val name: String, val occurrences: Int, val candidates: List<FoodChoice>)
 
@@ -176,13 +191,14 @@ class BatchWiseService(
      * every domain it touches. Otherwise the whole batch becomes one proposal,
      * so a multi-part edit is never half-applied.
      */
-    suspend fun submit(principal: Principal, summary: String, changes: List<Change>): SubmitResult {
+    /** [alwaysPropose] makes a person confirm the change even when the caller could apply it directly. */
+    suspend fun submit(principal: Principal, summary: String, changes: List<Change>, alwaysPropose: Boolean = false): SubmitResult {
         require(changes.isNotEmpty()) { "nothing to change" }
         changes.forEach { c ->
             if (!principal.can(c.domain, Access.PROPOSE)) throw ForbiddenException("${principal.name} may not change ${c.domain.name.lowercase()}")
         }
         val described = changes.map { it.describe() }
-        return if (changes.all { principal.can(it.domain, Access.DIRECT) }) {
+        return if (!alwaysPropose && changes.all { principal.can(it.domain, Access.DIRECT) }) {
             val e = store.commit(principal.id, principal.name, summary, changes, now())
             SubmitResult("applied", changes = described, auditId = e.id, seq = e.seq)
         } else {
@@ -527,6 +543,60 @@ class BatchWiseService(
     }
 
     fun newExtraId() = "x-" + UUID.randomUUID().toString().take(8)
+
+    /**
+     * Records prices seen on a receipt, a price tag or a shelf, as product
+     * mappings for stores without a price API. Always a proposal: a person
+     * confirms that the agent read and matched each line right. A price for a
+     * food already mapped at that store updates that product and keeps
+     * anything not given (its package size, SKU).
+     */
+    suspend fun recordPrices(principal: Principal, seen: List<PriceSeen>, summary: String?): SubmitResult {
+        require(seen.isNotEmpty()) { "no prices given" }
+        val s = snapshot
+        val catalog = catalog(s)
+        val stores = s.data.household.knownStores().map { it.id }.toSet()
+        val changes = seen.map { p ->
+            val food = catalog.food(p.foodId) ?: throw NotFoundException("food ${p.foodId} (for '${p.name}'); search_foods or add_food first")
+            require(p.storeId in stores) { "no store '${p.storeId}'; list_stores shows the household's stores, add_store adds one" }
+            require(p.priceCents > 0) { "price for '${p.name}' must be positive" }
+            p.seen?.let(::requireIsoDate)
+            val existing = s.data.household.products.firstOrNull { it.foodId == food.id && it.storeId == p.storeId }
+            Change.UpsertProduct(
+                Product(
+                    foodId = food.id, storeId = p.storeId,
+                    name = p.name.trim().ifEmpty { existing?.name ?: food.name },
+                    packageQuantity = p.packageQuantity ?: existing?.packageQuantity ?: Quantity(1.0, MeasureUnit.ITEM),
+                    sku = p.sku ?: existing?.sku,
+                    priceCents = p.priceCents,
+                    priceSeen = p.seen ?: java.time.LocalDate.now(clock).toString(),
+                    priceSource = p.source,
+                ),
+            )
+        }
+        val where = seen.map { it.storeId }.distinct().singleOrNull()?.let { " at $it" } ?: ""
+        return submit(principal, summary ?: "Update ${seen.size} price${if (seen.size == 1) "" else "s"}$where", changes, alwaysPropose = true)
+    }
+
+    /**
+     * Changes how a food is filed or measured: its aisle, category, role and
+     * unit weights. For a USDA food this saves a household copy under the same
+     * id, which takes precedence everywhere; nutrition stays the database's.
+     */
+    suspend fun setFoodDetails(principal: Principal, foodId: String, edit: (Food) -> Food): Pair<Food, SubmitResult> {
+        val food = catalog().food(foodId) ?: throw NotFoundException("food $foodId")
+        val edited = edit(food)
+        require(edited != food) { "nothing to change" }
+        return edited to submit(principal, "Update ${food.name}", listOf(Change.UpsertFood(edited)))
+    }
+
+    /** Says ingredient names aren't food (foil, skewers), so they're never queued for matching. */
+    suspend fun markNotFood(principal: Principal, names: List<String>): SubmitResult {
+        val clean = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(clean.isNotEmpty()) { "no names given" }
+        return submit(principal, if (clean.size == 1) "'${clean[0]}' isn't food" else "${clean.size} names aren't food",
+            clean.map { Change.SetMatchMemory(it, IngredientMatcher.NOT_FOOD) })
+    }
 
     /** A new household food id from a name, unique in the library: "Mae Ploy red curry paste" → "food:mae-ploy-red-curry-paste". */
     fun newFoodId(name: String): String {

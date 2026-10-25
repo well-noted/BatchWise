@@ -47,12 +47,12 @@ enum class MeasureUnit(
         private val byAlias: Map<String, MeasureUnit> =
             entries.flatMap { u -> u.aliases.map { it to u } }.toMap()
 
-        /** Parses a unit string. Returns null for blank input or an unknown unit. */
+        /** Parses a unit string, an alias ("fl oz") or an enum name ("FL_OZ"). Returns null for blank input or an unknown unit. */
         fun parse(raw: String?): MeasureUnit? {
             if (raw == null) return null
             val s = raw.trim().lowercase().removeSuffix(".")
             if (s.isEmpty()) return null
-            return byAlias[s]
+            return byAlias[s] ?: entries.firstOrNull { it.name.equals(s, ignoreCase = true) }
         }
     }
 }

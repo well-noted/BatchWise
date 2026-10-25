@@ -38,6 +38,7 @@ import io.github.wellnoted.batchwise.server.UnmappedFood
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import kotlin.math.roundToLong
 import io.github.wellnoted.batchwise.server.DishView
+import io.github.wellnoted.batchwise.server.PriceSeen
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.SubmitResult
 import io.github.wellnoted.batchwise.server.UncategorizedDish
@@ -92,6 +93,9 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Recipes come in dishes: search_recipes returns one result per dish with its versions (diet or size variations, forks). To vary a dish, get_recipe it, change what differs and save it with save_recipe under a new id, with variant_of and variant_label.
 - A dish's category (breakfast, main or snack) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
+- Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
+- A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
+- Prices from a receipt, price tag or shelf photo: read each line, match it to a food (search_foods, or add_food), and save them all with one record_prices call. It always waits for the household to confirm.
 - When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
@@ -478,12 +482,95 @@ object BatchWiseMcp {
                         put("type", "array"); put("description", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id")
                         putJsonObject("items") { put("type", "object") }
                     }
+                    prop("dry_run", "boolean", "Only check: show what each id is (name, category, kcal) without saving, so the choices can be verified first")
                 },
                 required = listOf("matches"),
             ) { a ->
                 val pairs = a.array("matches").orEmpty().map { el -> Args(el.jsonObject).let { it.str("name") to it.str("food_id") } }
                 if (pairs.isEmpty()) throw ToolInputException("matches is empty")
-                ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatches(p, pairs))
+                val catalog = service.catalog()
+                val check = buildJsonArray {
+                    pairs.forEach { (name, id) ->
+                        val f = catalog.food(id)
+                        addJsonObject {
+                            put("name", name); put("food_id", id)
+                            if (f == null) put("error", "no such food") else { put("food", f.name); f.category?.let { put("category", it) }; put("kcalPer100g", f.per100g.kcal) }
+                        }
+                    }
+                }
+                val unknown = pairs.filter { (_, id) -> catalog.food(id) == null }
+                when {
+                    a.bool("dry_run") == true -> buildJsonObject { put("dry_run", true); put("matches", check) }
+                    unknown.isNotEmpty() -> throw ToolInputException("unknown food ids: ${unknown.joinToString { "${it.second} (for '${it.first}')" }}. Check them with get_foods or search_foods; nothing was saved.")
+                    else -> buildJsonObject {
+                        put("matches", check)
+                        put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatches(p, pairs)))
+                    }
+                }
+            },
+            ToolDef(
+                "mark_not_food",
+                "Say ingredient names aren't food (foil, parchment, skewers, 'garnish of choice'), so they leave the match queue for good. Equipment like foil is recognised already.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = { stringArray("names", "Ingredient names exactly as in recipes") },
+                required = listOf("names"),
+            ) { a -> ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.markNotFood(p, a.strings("names"))) },
+            ToolDef(
+                "get_foods", "Look up foods by id, to check what an id really is before using it: name, category, aisle, role, and nutrition per 100 g.",
+                Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
+                schema = { stringArray("ids", "Food ids") },
+                required = listOf("ids"),
+            ) { a ->
+                val catalog = service.catalog()
+                buildJsonArray {
+                    a.strings("ids").forEach { id ->
+                        val f = catalog.food(id)
+                        addJsonObject {
+                            put("food_id", id)
+                            if (f == null) { put("error", "no such food"); return@addJsonObject }
+                            put("name", f.name); f.category?.let { put("category", it) }; f.storeSection?.let { put("aisle", it) }
+                            put("role", f.defaultRole.name); put("source", f.source?.kind ?: "household")
+                            putJsonObject("per100g") {
+                                put("kcal", f.per100g.kcal); put("protein_g", f.per100g.proteinG); put("carbs_g", f.per100g.carbsTotalG); put("fat_g", f.per100g.fatG)
+                            }
+                            if (f.unitWeightsG.isNotEmpty()) putJsonObject("gramsPer") { f.unitWeightsG.forEach { (k, v) -> put(k, v) } }
+                            if (f.traits.isNotEmpty()) put("allergens", f.traits.joinToString { it.name } + if (f.traitsVerified) "" else " (unconfirmed)")
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "set_food_details",
+                "Fix how any food (USDA or household) is filed or measured: its aisle on shopping lists (e.g. coconut milk under 'International', not 'Nuts & seeds'), category, role, or unit weights. Nutrition isn't changed here.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("food_id", "string", "Food id")
+                    prop("aisle", "string", "Shopping list section, e.g. 'International', 'Canned & dry goods', 'Produce'")
+                    prop("category", "string", "Category")
+                    prop("role", "string", "PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED")
+                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400}") }
+                    prop("density_g_per_ml", "number", "Grams per ml")
+                },
+                required = listOf("food_id"),
+            ) { a ->
+                val role = a.strOrNull("role")?.let { r -> runCatching { Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputException("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
+                val gramsPer = a.obj("grams_per")?.mapNotNull { (k, v) ->
+                    val unit = MeasureUnit.parse(k) ?: throw ToolInputException("unknown unit '$k' in grams_per")
+                    (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
+                }?.toMap().orEmpty()
+                val (food, result) = service.setFoodDetails(p, a.str("food_id")) { f ->
+                    f.copy(
+                        storeSection = a.strOrNull("aisle") ?: f.storeSection,
+                        category = a.strOrNull("category") ?: f.category,
+                        defaultRole = role ?: f.defaultRole,
+                        unitWeightsG = f.unitWeightsG + gramsPer,
+                        densityGPerMl = a.num("density_g_per_ml") ?: f.densityGPerMl,
+                    )
+                }
+                buildJsonObject {
+                    put("food_id", food.id); put("name", food.name); food.storeSection?.let { put("aisle", it) }
+                    put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
+                }
             },
             ToolDef(
                 "get_plan", "Planned meals between two dates (inclusive), including past days.",
@@ -639,6 +726,38 @@ object BatchWiseMcp {
                 val known = service.snapshot.data.extras.map { it.id }.toSet()
                 ids.firstOrNull { it !in known }?.let { throw ToolInputException("no list item '$it'") }
                 submit(if (ids.size == 1) "Remove an item from the list" else "Remove ${ids.size} items from the list", *ids.map { Change.DeleteExtraItem(it) }.toTypedArray())
+            },
+            ToolDef(
+                "record_prices",
+                "Save prices read from a receipt, price tag or shelf label, for stores without a price API. Match each line to a food first (search_foods, or add_food for things the database lacks), and skip lines you can't read. " +
+                    "This always goes to the household for confirmation, so list everything from one receipt in one call.",
+                Domain.LISTS, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("store_id", "string", "Store (from list_stores) for every item, unless an item says otherwise")
+                    prop("date", "string", "yyyy-MM-dd the prices were seen (the receipt's date; default today)")
+                    prop("source", "string", "receipt, price tag or shelf (default receipt)")
+                    putJsonObject("items") {
+                        put("type", "array")
+                        put("description", "{food_id, name (as sold, e.g. 'Mae Ploy Red Curry Paste 14 oz'), price_cents (for one package), package_amount?, package_unit? (OZ, LB, G, FL_OZ, ITEM…), sku?, store_id?}. For an item bought several times, give the price of one.")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                },
+                required = listOf("items"),
+            ) { a ->
+                val defaultStore = a.strOrNull("store_id")
+                val seen = a.array("items").orEmpty().map { el ->
+                    val o = Args(el as? JsonObject ?: throw ToolInputException("each item is an object"))
+                    val unit = o.strOrNull("package_unit")?.let { MeasureUnit.parse(it) ?: throw ToolInputException("unknown unit '$it'") }
+                    PriceSeen(
+                        foodId = o.str("food_id"),
+                        storeId = o.strOrNull("store_id") ?: defaultStore ?: throw ToolInputException("store_id is required"),
+                        name = o.str("name"),
+                        priceCents = o.num("price_cents")?.toLong() ?: throw ToolInputException("price_cents is required"),
+                        packageQuantity = o.num("package_amount")?.takeIf { it > 0 }?.let { Quantity(it, unit ?: MeasureUnit.ITEM) },
+                        sku = o.strOrNull("sku"), seen = a.strOrNull("date"), source = a.strOrNull("source") ?: "receipt",
+                    )
+                }
+                ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.recordPrices(p, seen, null))
             },
             ToolDef(
                 "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",

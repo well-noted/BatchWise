@@ -64,8 +64,39 @@ object UsdaFoods {
             traitsVerified = false,
             defaultRole = guessRole(per100g, row.category),
             category = row.category,
+            storeSection = sectionFor(row.name, row.category),
             source = FoodSource("usda", usdaFdcId = row.fdcId, dataType = row.dataType),
         )
+    }
+
+    /**
+     * The store aisle for a USDA food, so shopping lists group the way a store
+     * does. Mostly from the category, with name exceptions where USDA files
+     * something away from where it's sold (coconut milk is a "nut product").
+     */
+    fun sectionFor(name: String, category: String?): String? {
+        val n = name.lowercase()
+        when {
+            "coconut milk" in n || "coconut cream" in n -> return "International"
+            "tofu" in n || "tempeh" in n -> return "Produce"
+            Regex("""\b(almond|soy|oat|rice|cashew)\s+(milk|beverage)""").containsMatchIn(n) || "milk substitute" in n -> return "Dairy & eggs"
+        }
+        val c = category?.lowercase() ?: return null
+        return when {
+            "vegetable" in c || "fruit" in c -> "Produce"
+            "poultry" in c || "beef" in c || "pork" in c || "lamb" in c || "sausages" in c || "game" in c -> "Meat"
+            "finfish" in c || "shellfish" in c -> "Seafood"
+            "dairy" in c -> "Dairy & eggs"
+            "baked" in c -> "Bakery"
+            "cereal grains" in c || "breakfast cereals" in c -> "Grains, pasta & cereal"
+            "spices" in c -> "Spices"
+            "fats and oils" in c || "soups, sauces" in c -> "Oils & condiments"
+            "nut and seed" in c -> "Nuts & seeds"
+            "legume" in c -> "Canned & dry goods"
+            "beverages" in c -> "Beverages"
+            "sweets" in c || "snacks" in c -> "Snacks & sweets"
+            else -> null
+        }
     }
 
     private fun unitForKey(key: String): MeasureUnit? =
