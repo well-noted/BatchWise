@@ -25,6 +25,9 @@ import io.github.wellnoted.batchwise.data.Categories
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.data.Extras
 import io.github.wellnoted.batchwise.data.HouseholdFoods
+import io.github.wellnoted.batchwise.data.PriceLine
+import io.github.wellnoted.batchwise.data.PriceSeen
+import io.github.wellnoted.batchwise.data.Prices
 import io.github.wellnoted.batchwise.data.Stores
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import kotlinx.serialization.builtins.ListSerializer
@@ -43,12 +46,16 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** A tool the assistant can call: provider-neutral name, description and JSON Schema for its input. */
 data class ToolSpec(val name: String, val description: String, val schema: JsonObject)
 
-/** What a tool did: the JSON handed back to the model, and a short line for the chat (with an undo when it changed data). */
-data class ToolOutcome(val result: JsonElement, val summary: String, val undoId: Long? = null, val isError: Boolean = false)
+/**
+ * What a tool did: the JSON handed back to the model, and a short line for the chat (with an undo when it changed data).
+ * [prices] are receipt lines waiting for the person to approve in the chat; nothing is saved until they do.
+ */
+data class ToolOutcome(val result: JsonElement, val summary: String, val undoId: Long? = null, val isError: Boolean = false, val prices: List<PriceLine>? = null)
 
 class ToolInputError(message: String) : Exception(message)
 
@@ -112,9 +119,34 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe line with that name that has no food yet, and is remembered.") {
             str("name", "Ingredient name exactly as in recipes", required = true); str("food_id", "Food id from search_foods", required = true)
         },
+        spec("confirm_ingredient_matches", "Confirm many ingredient names at once, as one change. Each applies to every recipe using that name and is remembered. Use dry_run first to check what each id is.") {
+            arr("matches", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id", required = true)
+            bool("dry_run", "Only check: show what each id is (name, category, kcal) without saving, so the choices can be verified first")
+        },
+        spec("mark_not_food", "Say ingredient names aren't food (foil, parchment, skewers, 'garnish of choice'), so they leave the match queue for good. Equipment like foil is recognised already.") {
+            strArray("names", "Ingredient names exactly as in recipes", required = true)
+        },
+        spec("get_foods", "Look up foods by id, to check what an id really is before using it: name, category, aisle, role, and nutrition per 100 g.") {
+            strArray("ids", "Food ids", required = true)
+        },
+        spec("set_food_details", "Fix how any food (USDA or household) is filed or measured: its aisle on shopping lists (e.g. coconut milk under 'International', not 'Nuts & seeds'), category, role, or unit weights. Nutrition isn't changed here.") {
+            str("food_id", "Food id", required = true)
+            str("aisle", "Shopping list section, e.g. 'International', 'Canned & dry goods', 'Produce'"); str("category", "Category")
+            str("role", "PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED")
+            obj("grams_per", "Weight of one count unit in grams, e.g. {\"can\": 400}"); num("density_g_per_ml", "Grams per ml")
+        },
         spec("map_product", "Remember which store product to buy for a food, for package rounding and cart links. For Walmart, product is the walmart.com link or item id. store_id 'home' means the household grows or always has it (never bought); then name says what to use.") {
             str("food_id", "Food id", required = true); str("store_id", "Store id (default walmart)"); str("product", "Walmart link/item id, or another store's SKU")
             str("name", "Product name as sold", required = true); num("package_amount", "Package size, e.g. 2.5"); str("package_unit", "e.g. LB, G, FL_OZ, ITEM"); int("price_cents", "Price per package in cents")
+        },
+        spec(
+            "record_prices",
+            "Save prices read from a receipt, price tag or shelf label, for stores without a price API. Match each line to a food first (search_foods, or add_food for things the database lacks), and skip lines you can't read. " +
+                "The lines are shown to the person with checkboxes and nothing is saved until they approve, so list everything from one receipt in one call.",
+        ) {
+            str("store_id", "Store (from list_stores) for every item, unless an item says otherwise")
+            str("date", "yyyy-MM-dd the prices were seen (the receipt's date; default today)"); str("source", "receipt, price tag or shelf (default receipt)")
+            arr("items", "{food_id, name (as sold, e.g. 'Mae Ploy Red Curry Paste 14 oz'), price_cents (for one package), package_amount?, package_unit? (OZ, LB, G, FL_OZ, ITEM…), sku?, store_id?}. For an item bought several times, give the price of one.", required = true)
         },
         spec("list_stores", "The household's stores, the default store, and which foods are always bought at each.") {},
         spec("add_store", "Add a store the household shops at, e.g. 'H Mart' or 'Costco'. Returns its store_id for route_food and map_product. Only when the user asks.") {
@@ -167,6 +199,15 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "build_shopping_list" -> shoppingList(input)
             "list_pending_matches" -> pendingMatches(input)
             "confirm_ingredient_match" -> confirmMatch(input)
+            "confirm_ingredient_matches" -> confirmMatches(input)
+            "mark_not_food" -> {
+                val names = input.strings("names").ifEmpty { throw ToolInputError("names is empty") }
+                val undo = matching.markNotFood(names)
+                ToolOutcome(buildJsonObject { put("not_food", names.size) }, if (names.size == 1) "“${names[0]}” isn't food" else "${names.size} names aren't food", undo)
+            }
+            "get_foods" -> getFoods(input)
+            "set_food_details" -> setFoodDetails(input)
+            "record_prices" -> recordPrices(input)
             "map_product" -> mapProduct(input)
             "list_stores" -> listStores()
             "add_store" -> addStore(input)
@@ -403,6 +444,90 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         return ToolOutcome(buildJsonObject { put("matched", IngredientMatcher.normalizeName(name)); put("foodId", food.id) }, "Matched “$name” → ${food.name}", id)
     }
 
+    private fun confirmMatches(a: JsonObject): ToolOutcome {
+        val pairs = (a["matches"] as? JsonArray).orEmpty().map { el ->
+            val o = el as? JsonObject ?: throw ToolInputError("each match is an object")
+            o.str("name") to o.str("food_id")
+        }.ifEmpty { throw ToolInputError("matches is empty") }
+        val check = buildJsonArray {
+            pairs.forEach { (name, id) ->
+                val f = catalog.food(id)
+                add(buildJsonObject {
+                    put("name", name); put("food_id", id)
+                    if (f == null) put("error", "no such food") else { put("food", f.name); f.category?.let { put("category", it) }; put("kcalPer100g", f.per100g.kcal.roundToInt()) }
+                })
+            }
+        }
+        if ((a["dry_run"] as? JsonPrimitive)?.booleanOrNull == true) return ToolOutcome(buildJsonObject { put("dry_run", true); put("matches", check) }, "Checked ${pairs.size} matches")
+        val unknown = pairs.filter { (_, id) -> catalog.food(id) == null }
+        if (unknown.isNotEmpty()) throw ToolInputError("unknown food ids: ${unknown.joinToString { "${it.second} (for '${it.first}')" }}. Check them with get_foods or search_foods; nothing was saved.")
+        val undo = matching.confirmAll(pairs)
+        return ToolOutcome(buildJsonObject { put("matches", check); put("status", "applied") }, "Matched ${pairs.size} ingredient names", undo)
+    }
+
+    private fun getFoods(a: JsonObject): ToolOutcome {
+        val ids = a.strings("ids").ifEmpty { throw ToolInputError("ids is empty") }
+        return ToolOutcome(buildJsonArray {
+            ids.forEach { id ->
+                val f = catalog.food(id)
+                add(buildJsonObject {
+                    put("food_id", id)
+                    if (f == null) { put("error", "no such food"); return@buildJsonObject }
+                    put("name", f.name); f.category?.let { put("category", it) }; f.storeSection?.let { put("aisle", it) }
+                    put("role", f.defaultRole.name); put("source", f.source?.kind ?: "household")
+                    putJsonObject("per100g") { nutrients(f.per100g) }
+                    if (f.unitWeightsG.isNotEmpty()) putJsonObject("gramsPer") { f.unitWeightsG.forEach { (k, v) -> put(k, v) } }
+                    if (f.traits.isNotEmpty()) put("allergens", f.traits.joinToString { it.name } + if (f.traitsVerified) "" else " (unconfirmed)")
+                })
+            }
+        }, "Looked up ${ids.size} food${if (ids.size == 1) "" else "s"}")
+    }
+
+    /** A household copy under the same id, for a USDA food: it takes precedence everywhere, and undo goes back to the database's. */
+    private fun setFoodDetails(a: JsonObject): ToolOutcome {
+        val food = catalog.food(a.str("food_id")) ?: throw ToolInputError("no food ${a.str("food_id")}")
+        val role = a.strOrNull("role")?.let { r -> runCatching { io.github.wellnoted.batchwise.core.recipe.Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputError("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
+        val gramsPer = (a["grams_per"] as? JsonObject)?.mapNotNull { (k, v) ->
+            val unit = MeasureUnit.parse(k) ?: throw ToolInputError("unknown unit '$k' in grams_per")
+            (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
+        }?.toMap().orEmpty()
+        val edited = food.copy(
+            storeSection = a.strOrNull("aisle") ?: food.storeSection,
+            category = a.strOrNull("category") ?: food.category,
+            defaultRole = role ?: food.defaultRole,
+            unitWeightsG = food.unitWeightsG + gramsPer,
+            densityGPerMl = a.num("density_g_per_ml") ?: food.densityGPerMl,
+        )
+        if (edited == food) throw ToolInputError("nothing to change")
+        val undo = store.commit("Update ${food.name}", listOf(Change.UpsertFood(edited)))
+        return ToolOutcome(
+            buildJsonObject { put("food_id", edited.id); put("name", edited.name); edited.storeSection?.let { put("aisle", it) }; put("status", "applied") },
+            "Updated ${food.name}" + (edited.storeSection?.takeIf { it != food.storeSection }?.let { " (aisle: $it)" } ?: ""), undo,
+        )
+    }
+
+    private fun recordPrices(a: JsonObject): ToolOutcome {
+        val defaultStore = a.strOrNull("store_id")
+        val raw = (a["items"] as? JsonArray)?.takeIf { it.isNotEmpty() } ?: throw ToolInputError("items is required")
+        val seen = raw.map { el ->
+            val o = el as? JsonObject ?: throw ToolInputError("each item is an object")
+            val unit = o.strOrNull("package_unit")?.let { MeasureUnit.parse(it) ?: throw ToolInputError("unknown unit '$it'") }
+            PriceSeen(
+                foodId = o.str("food_id"),
+                storeId = o.strOrNull("store_id") ?: defaultStore ?: throw ToolInputError("store_id is required"),
+                name = o.str("name"),
+                priceCents = o.num("price_cents")?.roundToLong() ?: throw ToolInputError("price_cents is required"),
+                packageQuantity = o.num("package_amount")?.takeIf { it > 0 }?.let { Quantity(it, unit ?: MeasureUnit.ITEM) },
+                sku = o.strOrNull("sku"), seen = a.strOrNull("date"), source = a.strOrNull("source") ?: "receipt",
+            )
+        }
+        val lines = runCatching { Prices.prepare(store, catalog, seen) }.getOrElse { throw ToolInputError(it.message ?: "couldn't read the prices") }
+        return ToolOutcome(
+            buildJsonObject { put("status", "waiting_for_approval"); put("lines", lines.size); put("note", "Shown to the person with checkboxes. Nothing is saved until they approve.") },
+            "Read ${lines.size} price${if (lines.size == 1) "" else "s"}", prices = lines,
+        )
+    }
+
     private fun mapProduct(a: JsonObject): ToolOutcome {
         val foodId = a.str("food_id")
         val food = catalog.food(foodId) ?: throw ToolInputError("no food $foodId")
@@ -415,7 +540,11 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val unit = a.strOrNull("package_unit")?.let { MeasureUnit.parse(it) ?: runCatching { MeasureUnit.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputError("unknown unit $it") }
         val qty = if (storeId == Stores.HOME) Quantity(1.0, MeasureUnit.ITEM)
         else Quantity(a.num("package_amount") ?: throw ToolInputError("package_amount is required"), unit ?: throw ToolInputError("package_unit is required"))
-        val product = Product(food.id, storeId, a.str("name"), qty, sku = sku, priceCents = a.int("price_cents")?.toLong())
+        val price = a.int("price_cents")?.toLong()
+        val product = Product(
+            food.id, storeId, a.str("name"), qty, sku = sku, priceCents = price,
+            priceSeen = price?.let { java.time.LocalDate.now().toString() }, priceSource = price?.let { "manual" },
+        )
         val id = store.commit("Assistant mapped ${food.name} at $storeId", listOf(Change.UpsertProduct(product)))
         return ToolOutcome(buildJsonObject { put("mapped", food.id); put("store", storeId) }, "Mapped ${food.name} → ${product.name}", id)
     }
@@ -533,6 +662,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             add(n, buildJsonObject { put("type", "array"); put("description", d); putJsonObject("items") { put("type", "string") } }, required)
         fun arr(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "array"); put("description", d); put("items", buildJsonObject { put("type", "object") }) }, required)
         fun obj(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "object"); put("description", d) }, required)
+        fun bool(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "boolean"); put("description", d) }, required)
     }
 
     private fun spec(name: String, description: String, build: SchemaBuilder.() -> Unit): ToolSpec {

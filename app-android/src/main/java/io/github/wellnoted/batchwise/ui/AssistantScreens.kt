@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,6 +60,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,16 +99,19 @@ private fun encodePhoto(resolver: ContentResolver, uri: Uri, cacheDir: File): At
     Attachment(Part.Image(Base64.encodeToString(bytes, Base64.NO_WRAP)), thumb.path)
 }.getOrNull()
 
-/** Chat with an assistant that can read and change BatchWise: plan, log a photo of a meal, build recipes and lists. */
+/**
+ * Chat with an assistant that can read and change BatchWise: plan, log a photo of a meal, build recipes and lists.
+ * [starter] fills the message box, and [openCamera] opens the camera once, e.g. for "Add prices" from a receipt.
+ */
 @Composable
-fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
+fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit, starter: String? = null, openCamera: Boolean = false) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val agent = c.agent
     val items by agent.items.collectAsState()
     val busy by agent.busy.collectAsState()
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf(starter.orEmpty()) }
     val attachments = remember { mutableStateListOf<Attachment>() }
     val list = rememberLazyListState()
     LaunchedEffect(items.size) { if (items.isNotEmpty()) list.animateScrollToItem(items.lastIndex) }
@@ -118,6 +123,14 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris -> uris.forEach { add(it) } }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) cameraUri?.let { add(it) } }
+    fun takePhoto() {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val f = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        cameraUri = FileProvider.getUriForFile(context, context.packageName + ".files", f)
+        camera.launch(cameraUri!!)
+    }
+    var cameraOpened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (openCamera && !cameraOpened) { cameraOpened = true; takePhoto() } }
 
     val setup by rememberQuery { agent.settings.let { s -> s.mode to (s.mode == AgentMode.SERVER || s.readyProviders().isNotEmpty()) } }
     val serverWarnings by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.warnings(store) }
@@ -151,7 +164,7 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (items.isEmpty()) item {
                     Text(
-                        "Try: \"Log this as my lunch\" with a photo, \"What's planned this week?\", or \"Plan a high-protein dinner for both of us tomorrow\".",
+                        "Try: \"Log this as my lunch\" with a photo, \"What's planned this week?\", \"Plan a high-protein dinner for both of us tomorrow\", or a photo of a receipt to save its prices.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -168,12 +181,7 @@ fun AssistantScreen(onBack: () -> Unit, onSettings: () -> Unit) {
             }
             HorizontalDivider()
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-                    val f = File(dir, "photo-${System.currentTimeMillis()}.jpg")
-                    cameraUri = FileProvider.getUriForFile(context, context.packageName + ".files", f)
-                    camera.launch(cameraUri!!)
-                }) { Icon(Icons.Outlined.PhotoCamera, "Take a photo") }
+                IconButton(onClick = ::takePhoto) { Icon(Icons.Outlined.PhotoCamera, "Take a photo") }
                 IconButton(onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Outlined.Image, "Add a photo") }
                 OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
                 IconButton(enabled = !busy && (text.isNotBlank() || attachments.isNotEmpty()), onClick = {
@@ -310,6 +318,58 @@ private fun ChatRow(item: ChatItem) {
             }
         }
         is ChatItem.Notice -> Text(item.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+        is ChatItem.Prices -> PricesCard(item)
+    }
+}
+
+/** Prices read from a receipt: nothing is saved until the person ticks the right lines and saves. */
+@Composable
+private fun PricesCard(item: ChatItem.Prices) {
+    val c = appContainer()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val keep = remember(item.id) { mutableStateListOf<Int>().apply { addAll(item.lines.indices) } }
+    var saving by remember { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val stores = item.lines.map { it.storeName }.distinct()
+            Text("Prices" + (stores.singleOrNull()?.let { " at $it" } ?: ""), style = MaterialTheme.typography.titleSmall)
+            item.lines.forEachIndexed { i, l ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(i in keep, { on -> if (on) keep += i else keep -= i }, enabled = item.waiting)
+                    Column(Modifier.weight(1f)) {
+                        Text(l.product.name + " · " + io.github.wellnoted.batchwise.data.Money.format(l.product.priceCents ?: 0), style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "for ${l.foodName}" + (if (stores.size > 1) " at ${l.storeName}" else "") +
+                                (l.previousCents?.let { " · was ${io.github.wellnoted.batchwise.data.Money.format(it)}" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            when {
+                item.undoId != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Saved.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = {
+                        scope.launch {
+                            val msg = withContext(Dispatchers.IO) { runCatching { c.store.undo(item.undoId); "Undone" }.getOrElse { it.message ?: "Couldn't undo" } }
+                            context.toast(msg)
+                        }
+                    }) { Text("Undo") }
+                }
+                item.discarded -> Text("Not saved.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = keep.isNotEmpty() && !saving, onClick = {
+                        saving = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { c.agent.approvePrices(item.id, keep.toSet()) }
+                            saving = false
+                        }
+                    }) { Text(if (keep.size == item.lines.size) "Save all" else "Save ${keep.size}") }
+                    OutlinedButton(onClick = { c.agent.discardPrices(item.id) }) { Text("Discard") }
+                }
+            }
+        }
     }
 }
 

@@ -74,38 +74,11 @@ class UsdaDatabase(private val conn: SQLiteConnection) : FoodCatalog, FoodSearch
                 while (st.step()) add(UsdaPortionRow(st.getLong(0), st.getText(1), st.getDouble(2), st.getDouble(3), st.textOrNull(4)))
             }
         }.groupBy { it.fdcId }
-        return rows.map { withSection(UsdaFoods.toFood(it, portions[it.fdcId].orEmpty())) }
+        return rows.map { UsdaFoods.toFood(it, portions[it.fdcId].orEmpty()) }
     }
 
     private fun SQLiteStatement.double(i: Int): Double? = if (isNull(i)) null else getDouble(i)
     private fun SQLiteStatement.textOrNull(i: Int): String? = if (isNull(i)) null else getText(i)
 
     override fun close() = synchronized(conn) { conn.close() }
-
-    companion object {
-        /**
-         * Store aisle for a USDA category, so shopping lists group by aisle.
-         * TODO(core): UsdaFoods.toFood leaves storeSection null. This belongs in core so the server agrees.
-         */
-        fun sectionFor(category: String?): String? {
-            val c = category?.lowercase() ?: return null
-            return when {
-                "vegetable" in c || "fruit" in c -> "Produce"
-                "poultry" in c || "beef" in c || "pork" in c || "lamb" in c || "sausages" in c || "game" in c -> "Meat"
-                "finfish" in c || "shellfish" in c -> "Seafood"
-                "dairy" in c -> "Dairy & eggs"
-                "baked" in c -> "Bakery"
-                "cereal grains" in c || "breakfast cereals" in c -> "Grains, pasta & cereal"
-                "spices" in c -> "Spices"
-                "fats and oils" in c || "soups, sauces" in c -> "Oils & condiments"
-                "nut and seed" in c -> "Nuts & seeds"
-                "legume" in c -> "Canned & dry goods"
-                "beverages" in c -> "Beverages"
-                "sweets" in c || "snacks" in c -> "Snacks & sweets"
-                else -> null
-            }
-        }
-
-        private fun withSection(f: Food): Food = if (f.storeSection != null) f else f.copy(storeSection = sectionFor(f.category))
-    }
 }

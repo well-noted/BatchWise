@@ -3,6 +3,7 @@ package io.github.wellnoted.batchwise.data
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.ListItem
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
@@ -29,7 +30,7 @@ object Extras {
             item.forDate?.let(::requireIsoDate)
             item.copy(
                 name = item.name.trim(),
-                foodId = item.foodId ?: matches[ShoppingListBuilder.normalizeName(item.name)],
+                foodId = item.foodId ?: matches[ShoppingListBuilder.normalizeName(item.name)]?.takeIf { it != IngredientMatcher.NOT_FOOD },
                 addedBy = item.addedBy ?: addedBy,
             )
         }

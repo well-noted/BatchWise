@@ -108,6 +108,14 @@ sealed interface ChatItem {
     /** A tool the assistant used, with an undo when it changed data. */
     data class Action(val summary: String, val undoId: Long?, val isError: Boolean) : ChatItem
     data class Notice(val text: String) : ChatItem
+
+    /**
+     * Prices the assistant read from a receipt, waiting for the person to tick
+     * the right lines and save. [undoId] is set once saved; [discarded] once dismissed.
+     */
+    data class Prices(val id: Long, val lines: List<io.github.wellnoted.batchwise.data.PriceLine>, val undoId: Long? = null, val discarded: Boolean = false) : ChatItem {
+        val waiting: Boolean get() = undoId == null && !discarded
+    }
 }
 
 /**
@@ -200,6 +208,21 @@ class AgentSession(
     private fun emit(item: ChatItem) {
         _items.value = _items.value + item
     }
+
+    private fun replace(id: Long, update: (ChatItem.Prices) -> ChatItem.Prices) {
+        _items.value = _items.value.map { if (it is ChatItem.Prices && it.id == id) update(it) else it }
+    }
+
+    /** Saves the ticked lines of a receipt card ([keep] are line indexes) as one undoable change. Blocking. */
+    fun approvePrices(id: Long, keep: Set<Int>): Long? {
+        val card = _items.value.firstOrNull { it is ChatItem.Prices && it.id == id } as? ChatItem.Prices ?: return null
+        if (!card.waiting) return card.undoId
+        val undo = io.github.wellnoted.batchwise.data.Prices.save(store, card.lines.filterIndexed { i, _ -> i in keep })
+        if (undo == null) replace(id) { it.copy(discarded = true) } else replace(id) { it.copy(undoId = undo) }
+        return undo
+    }
+
+    fun discardPrices(id: Long) = replace(id) { it.copy(discarded = true) }
 
     fun clear() {
         history.clear()
@@ -303,6 +326,7 @@ class AgentSession(
                     val results = calls.map { call ->
                         val out = tools.execute(call.name, call.input)
                         emit(ChatItem.Action(out.summary, out.undoId, out.isError))
+                        out.prices?.let { emit(ChatItem.Prices(System.nanoTime(), it)) }
                         Part.ToolResult(call.id, call.name, out.result.toString(), out.isError)
                     }
                     // Every result goes back in one user turn.
@@ -331,6 +355,8 @@ class AgentSession(
         }
         bridgeSession = res.sessionId
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
+        // The server saves prices as a proposal, never directly.
+        if (res.actions.any { it.tool?.endsWith("record_prices") == true && !it.isError }) emit(ChatItem.Notice("The prices are waiting for approval in Proposals."))
         val agent = res.agent ?: c.provider
         val label = Choice.agentLabel(agent) + ((res.model ?: c.model)?.let { " · $it" } ?: "")
         if (res.text.isNotBlank()) emit(ChatItem.Assistant(res.text, label, agent))
@@ -353,6 +379,15 @@ class AgentSession(
             - If it's something they cooked and want to keep, check search_recipes first; reuse a clear match, otherwise save_recipe with ingredients matched to foods via search_foods, tagged "from-photo", amounts as made, servings estimated.
             - For restaurant food, packaged food or a quick snack, estimate nutrition directly from the photo without building a recipe.
             - Never invent food ids or recipe ids; get them from the tools.
+
+            Photos of receipts, price tags or shelf labels:
+            - Read each item and its price. Ask which store if the photo doesn't show it (list_stores has the ids).
+            - Match each item to a food with search_foods, checking with get_foods when unsure; add_food for things the database lacks. Skip lines you can't read and say so.
+            - Save every price from one photo with a single record_prices call (price per package, with the package size when shown). The person ticks the right lines and saves them in the chat, so say they're waiting for approval.
+
+            Ingredients and foods:
+            - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
+            - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
 
             Recipes:
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.

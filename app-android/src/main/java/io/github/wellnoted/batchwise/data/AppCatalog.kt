@@ -8,6 +8,8 @@ import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 /**
  * The app's food catalog: the user `food` table first (user-defined foods and
  * overrides), then the bundled USDA database. The server's `CompositeCatalog`.
+ * A household copy of a USDA food (same id, e.g. moved to another aisle with
+ * set_food_details) wins everywhere, search results included.
  */
 class AppCatalog(private val store: Store, private val usda: UsdaDatabase?) : FoodCatalog, FoodSearch {
     @Volatile private var userFoods: Pair<Long, Map<String, Food>>? = null
@@ -21,8 +23,11 @@ class AppCatalog(private val store: Store, private val usda: UsdaDatabase?) : Fo
     override fun food(id: String): Food? = user()[id] ?: usda?.food(id)
 
     override fun candidates(tokens: List<String>, limit: Int): List<Food> {
-        val local = user().values.filter { f -> IngredientMatcher.tokens(f.name).any { it in tokens } }
-        return local + (usda?.candidates(tokens, limit) ?: emptyList())
+        val user = user()
+        val local = user.values.filter { f -> IngredientMatcher.tokens(f.name).any { it in tokens } }
+        val localIds = local.mapTo(HashSet()) { it.id }
+        val fromUsda = usda?.candidates(tokens, limit).orEmpty().filter { it.id !in localIds }.map { user[it.id] ?: it }
+        return local + fromUsda
     }
 
     val hasUsda: Boolean get() = usda != null

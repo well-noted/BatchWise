@@ -8,6 +8,8 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -59,7 +61,7 @@ private object Routes {
     const val PROPOSALS = "proposals"
     const val PRODUCTS = "products"
     const val FIX_MATCH = "fix-match"
-    const val ASSISTANT = "assistant"
+    const val ASSISTANT = "assistant?starter={starter}&camera={camera}"
     const val ASSISTANT_SETTINGS = "assistant-settings"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
@@ -67,6 +69,8 @@ private object Routes {
     fun detail(id: String, date: String? = null, occasion: String? = null, entry: String? = null, pick: PickTarget? = null, quick: Boolean = false) =
         "recipe/${q(id)}?date=${q(date)}&occasion=${q(occasion)}&entry=${q(entry)}" +
             "&pickDate=${q(pick?.date)}&pickOccasion=${q(pick?.occasionId)}&replacing=${q(pick?.replacing)}&quick=${if (quick) "1" else ""}"
+
+    fun assistant(starter: String? = null, camera: Boolean = false) = "assistant?starter=${q(starter)}&camera=${if (camera) "1" else ""}"
 
     fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}"
 }
@@ -100,6 +104,8 @@ fun BatchWiseApp() {
     }
 
     val showBar = Destination.entries.any { d -> current?.hierarchy?.any { it.route == d.route } == true }
+    // Agents' changes (prices from receipts, most often) wait on the server for a person.
+    val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
@@ -108,7 +114,11 @@ fun BatchWiseApp() {
                     NavigationBarItem(
                         selected = current?.hierarchy?.any { it.route == dest.route } == true,
                         onClick = { nav.goTop(dest.route) },
-                        icon = { Icon(dest.icon, contentDescription = null) },
+                        icon = {
+                            val n = if (dest == Destination.Lists) pending ?: 0 else 0
+                            if (n > 0) BadgedBox(badge = { Badge { Text("$n") } }) { Icon(dest.icon, contentDescription = "$n waiting for approval") }
+                            else Icon(dest.icon, contentDescription = null)
+                        },
                         label = { Text(dest.label) },
                     )
                 }
@@ -123,7 +133,7 @@ fun BatchWiseApp() {
             }
             composable(Destination.Day.route) {
                 DayScreen(
-                    onAssistant = { nav.navigate(Routes.ASSISTANT) },
+                    onAssistant = { nav.navigate(Routes.assistant()) },
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
                 )
@@ -171,7 +181,12 @@ fun BatchWiseApp() {
                     },
                 )
             }
-            composable(Destination.Lists.route) { ShoppingScreen() }
+            composable(Destination.Lists.route) {
+                ShoppingScreen(
+                    onAddPrices = { storeName -> nav.navigate(Routes.assistant("Here's a receipt from $storeName. Save its prices.", camera = true)) },
+                    onProposals = { nav.navigate(Routes.PROPOSALS) },
+                )
+            }
             composable(Destination.More.route) {
                 MoreScreen(
                     onPerson = { nav.navigate(if (it == null) "person/new" else "person/${Uri.encode(it)}") },
@@ -193,7 +208,12 @@ fun BatchWiseApp() {
             }
             composable(Routes.REVIEW) { ReviewScreen(onBack = { nav.popBackStack() }, onFix = { nav.navigate(Routes.FIX_MATCH) }) }
             composable(Routes.FIX_MATCH) { FixMatchScreen(onBack = { nav.popBackStack() }) }
-            composable(Routes.ASSISTANT) { AssistantScreen(onBack = { nav.popBackStack() }, onSettings = { nav.navigate(Routes.ASSISTANT_SETTINGS) }) }
+            composable(Routes.ASSISTANT) { e ->
+                AssistantScreen(
+                    onBack = { nav.popBackStack() }, onSettings = { nav.navigate(Routes.ASSISTANT_SETTINGS) },
+                    starter = e.arg("starter"), openCamera = e.arg("camera") != null,
+                )
+            }
             composable(Routes.ASSISTANT_SETTINGS) { AssistantSettingsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PERSON) { e -> PersonScreen(e.arg("id")?.takeIf { it != "new" }, onBack = { nav.popBackStack() }) }
             composable(Routes.HISTORY) { HistoryScreen(onBack = { nav.popBackStack() }) }

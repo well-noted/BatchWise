@@ -2,17 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
-        <!-- Debug builds only: manual check of the Walmart add-to-cart link format. -->
+        <!-- Debug builds only: manual check of the Walmart add-to-cart link format. No launcher icon;
+             open it from Profile → Debug or adb shell am start -n io.github.wellnoted.batchwise/.debug.WalmartLinkTestActivity -->
         <activity
             android:name=".debug.WalmartLinkTestActivity"
             android:exported="true"
             android:label="Walmart link test"
-            android:taskAffinity="io.github.wellnoted.batchwise.walmarttest">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:taskAffinity="io.github.wellnoted.batchwise.walmarttest" />
     </application>
 
 </manifest>

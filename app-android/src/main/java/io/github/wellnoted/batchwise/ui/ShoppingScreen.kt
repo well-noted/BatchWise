@@ -90,9 +90,13 @@ private data class CartResult(
     val notes: List<String>,
 )
 
+/**
+ * The list for a date range. [onAddPrices] opens the assistant with the camera to read a
+ * store's receipt; [onProposals] shows changes (such as those prices) waiting for approval.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ShoppingScreen() {
+fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: () -> Unit = {}) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -102,6 +106,8 @@ fun ShoppingScreen() {
     var picking by remember { mutableStateOf(false) }
     var mapping by remember { mutableStateOf<ListItem?>(null) }
     var routing by remember { mutableStateOf<ListItem?>(null) }
+    var aisle by remember { mutableStateOf<ListItem?>(null) }
+    val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
     var cart by remember { mutableStateOf<CartResult?>(null) }
     var shareMenu by remember { mutableStateOf(false) }
     var recipeFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -212,6 +218,15 @@ fun ShoppingScreen() {
                     }
                 }
                 item { AddItemRow { adding = it } }
+                if ((pending ?: 0) > 0) item {
+                    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onProposals),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${pending} change${if (pending == 1) "" else "s"} waiting for approval, such as prices from receipts.", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = onProposals) { Text("Review") }
+                        }
+                    }
+                }
                 if (recipeFilter != null) item {
                     Text("Showing what ${full.recipes.firstOrNull { it.id == recipeFilter }?.title} needs. Amounts are totals for the dates, shared with other recipes that use them.",
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -238,12 +253,17 @@ fun ShoppingScreen() {
                 l.grouped().forEach { (store, sections) ->
                     item {
                         val (cents, priced, count) = l.storeTotal(store)
-                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(store, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            if (priced > 0) Text(
-                                "about ${Money.format(cents)}" + if (priced < count) " ($priced of $count priced)" else "",
-                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        val stale = l.staleCount(store)
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(store, style = MaterialTheme.typography.titleMedium)
+                                if (priced > 0) Text(
+                                    "about ${Money.format(cents)}" + (if (priced < count) " ($priced of $count priced)" else "") +
+                                        if (stale > 0) " · $stale over ${io.github.wellnoted.batchwise.data.Prices.STALE_DAYS} days old" else "",
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { onAddPrices(store) }) { Text("Add prices") }
                         }
                     }
                     sections.forEach { (section, items) ->
@@ -252,7 +272,7 @@ fun ShoppingScreen() {
                             ItemRow(
                                 i, l.amount(i, fmt), i.key in checked, l.storeName(i.storeId),
                                 onCheck = { on -> check(l, i, on) },
-                                onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) },
+                                onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
                             )
                         }
                     }
@@ -340,6 +360,22 @@ fun ShoppingScreen() {
         }
     }
 
+    aisle?.let { item ->
+        AisleDialog(item, listNow?.aisles() ?: RangeList.AISLES, onDismiss = { aisle = null }) { section ->
+            aisle = null
+            scope.launch {
+                val r = withContext(Dispatchers.IO) {
+                    runCatching {
+                        // Same id: a household copy of a USDA food wins everywhere, so this fixes every list, not just this one.
+                        val food = c.catalog.food(item.foodId!!) ?: error("no food ${item.foodId}")
+                        c.store.commit("Move ${food.name} to $section", listOf(Change.UpsertFood(food.copy(storeSection = section))))
+                    }
+                }
+                r.onSuccess { UndoBus.offer("Moved ${item.name} to $section", it) }.onFailure { context.toast(it.message ?: "Couldn't move it") }
+            }
+        }
+    }
+
     adding?.let { name ->
         AddItemDialog(name, storesForExtras(listNow?.stores.orEmpty()), units, onDismiss = { adding = null }) { item ->
             adding = null
@@ -398,7 +434,10 @@ private fun ByRecipeRow(image: String?, title: String, count: String?, selected:
 }
 
 @Composable
-private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?, onRemove: (() -> Unit)? = null) {
+private fun ItemRow(
+    i: ListItem, amount: String, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?,
+    onRemove: (() -> Unit)? = null, onAisle: (() -> Unit)? = null,
+) {
     val handAdded = Extras.idsOf(i).isNotEmpty()
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -413,6 +452,7 @@ private fun ItemRow(i: ListItem, amount: String, checked: Boolean, storeName: St
             DropdownMenu(menu, { menu = false }) {
                 if (onMap != null && i.foodId != null) DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
                 if (onRoute != null && i.foodId != null) DropdownMenuItem(text = { Text("Buy at another store…") }, onClick = { menu = false; onRoute() })
+                if (onAisle != null && i.foodId != null) DropdownMenuItem(text = { Text("Move to aisle…") }, onClick = { menu = false; onAisle() })
                 if (onRemove != null && handAdded) DropdownMenuItem(text = { Text("Remove from the list") }, onClick = { menu = false; onRemove() })
             }
         }
@@ -467,9 +507,40 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
         },
         confirmButton = {
             TextButton(enabled = (sku != null || !walmart) && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
-                onSave(Product(item.foodId!!, item.storeId, name.trim(), Quantity(qty!!, unit), sku = sku, priceCents = Money.parse(price)))
+                val cents = Money.parse(price)
+                // A price typed here is dated today; an unchanged one keeps where it came from.
+                val same = cents == item.product?.priceCents
+                onSave(Product(
+                    item.foodId!!, item.storeId, name.trim(), Quantity(qty!!, unit), sku = sku, priceCents = cents,
+                    priceSeen = if (same) item.product?.priceSeen else cents?.let { LocalDate.now().toString() },
+                    priceSource = if (same) item.product?.priceSource else cents?.let { "manual" },
+                ))
             }) { Text("Save") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Choose the aisle a food is filed under. It changes the food, so every list uses it from now on. */
+@Composable
+private fun AisleDialog(item: ListItem, aisles: List<String>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    var other by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Move ${item.name} to") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                aisles.forEach { a ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(a) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(a, Modifier.weight(1f), fontWeight = if (a == item.section) FontWeight.SemiBold else null)
+                        if (a == item.section) Text("current", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                OutlinedTextField(other, { other = it }, label = { Text("Another aisle") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Every list files ${item.name} here from now on.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(enabled = other.isNotBlank(), onClick = { onPick(other.trim()) }) { Text("Use") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

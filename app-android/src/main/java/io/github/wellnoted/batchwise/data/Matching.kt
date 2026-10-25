@@ -62,6 +62,7 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
             when (m.source) {
                 MatchSource.AUTOMATIC -> autoPicks[key] = m.foodId!!
                 MatchSource.REMEMBERED -> remembered++
+                MatchSource.NOT_FOOD -> Unit
                 MatchSource.NEEDS_REVIEW, MatchSource.NO_CANDIDATES -> {
                     if (m.source == MatchSource.NO_CANDIDATES) noCandidates++
                     review += ReviewItem(key, display.getValue(key), occurrences.getValue(key), m.source.name, Store.candidates(m.candidates), false)
@@ -117,6 +118,30 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
         val food = catalog.food(foodId) ?: error("unknown food $foodId")
         val id = store.commit("Match '${name.trim()}' → ${food.name}", listOf(Change.RememberMatch(name, food.id, food.name, food.defaultRole)))
         refreshUnitProblems(name)
+        return id
+    }
+
+    /**
+     * Says a name isn't food (foil, "garnish of choice"): remembered as
+     * [IngredientMatcher.NOT_FOOD], so it leaves the review queue for good and syncs.
+     */
+    fun markNotFood(names: List<String>): Long? {
+        val clean = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        require(clean.isNotEmpty()) { "no names given" }
+        return store.commit(
+            if (clean.size == 1) "'${clean[0]}' isn't food" else "${clean.size} names aren't food",
+            clean.map { Change.SetMatchMemory(it, IngredientMatcher.NOT_FOOD) },
+        )
+    }
+
+    /** Confirms many names as one logged change, e.g. from the assistant. */
+    fun confirmAll(pairs: List<Pair<String, String>>): Long? {
+        val changes = pairs.map { (name, foodId) ->
+            val food = catalog.food(foodId) ?: error("unknown food $foodId")
+            Change.RememberMatch(name, food.id, food.name, food.defaultRole)
+        }
+        val id = store.commit(if (pairs.size == 1) "Match '${pairs[0].first.trim()}'" else "Match ${pairs.size} ingredient names", changes)
+        pairs.forEach { refreshUnitProblems(it.first) }
         return id
     }
 

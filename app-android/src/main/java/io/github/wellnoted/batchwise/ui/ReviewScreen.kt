@@ -144,6 +144,15 @@ private fun ReviewRow(r: ReviewItem, expanded: Boolean, onToggle: () -> Unit, on
             if (results.isEmpty()) Text("No foods found. Try a simpler name.", style = MaterialTheme.typography.bodySmall)
             Row {
                 TextButton(onClick = { scope.launch(Dispatchers.IO) { c.store.skipReview(r.name) }; onDone() }) { Text("Skip for now") }
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        val id = withContext(Dispatchers.IO) { c.matching.markNotFood(listOf(r.displayName)) }
+                        busy = false
+                        onDone()
+                        UndoBus.offer("${r.displayName} isn't a food", id)
+                    }
+                }) { Text("Not a food") }
             }
         }
     }

@@ -18,6 +18,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +106,10 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                 if (server != null) {
                     ListItem(
                         headlineContent = { Text("Agent proposals") },
-                        supportingContent = { Text("Approve or reject changes agents suggested") },
+                        supportingContent = {
+                            val waiting by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
+                            Text(waiting?.takeIf { it > 0 }?.let { "$it waiting for approval" } ?: "Approve or reject changes agents suggested, like prices from receipts")
+                        },
                         modifier = Modifier.clickable(onClick = onProposals),
                     )
                     HorizontalDivider()
@@ -115,6 +119,7 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                     supportingContent = { Text("Every change made on this phone") },
                     modifier = Modifier.clickable(onClick = onHistory),
                 )
+                DebugTools()
             }
         }
     }
@@ -157,6 +162,23 @@ fun HistoryScreen(onBack: () -> Unit) {
     }
 }
 
+
+/** Debug builds only: their manifest adds these activities, so release builds show nothing here. */
+@Composable
+private fun DebugTools() {
+    val context = LocalContext.current
+    val walmartTest = remember {
+        android.content.Intent().setClassName(context, "io.github.wellnoted.batchwise.debug.WalmartLinkTestActivity")
+            .takeIf { context.packageManager.resolveActivity(it, 0) != null }
+    } ?: return
+    HorizontalDivider()
+    Text("Debug", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium)
+    ListItem(
+        headlineContent = { Text("Walmart link test") },
+        supportingContent = { Text("Check the add-to-cart link format") },
+        modifier = Modifier.clickable { context.startActivity(walmartTest) },
+    )
+}
 
 /** Metric or imperial for recipes, portions and shopping lists, on this phone. */
 @Composable

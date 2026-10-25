@@ -56,6 +56,12 @@ class RangeList(
         return Triple(priced.sum(), priced.size, items.size)
     }
 
+    /** How many of a store's priced items have a price seen more than [Prices.STALE_DAYS] ago. */
+    fun staleCount(storeName: String): Int = grouped()[storeName]?.values?.flatten().orEmpty().count { Money.itemCents(it) != null && Prices.isStale(it) }
+
+    /** Every aisle on this list plus the usual ones, for "Move to aisle". */
+    fun aisles(): List<String> = (AISLES + list.items.map { it.section }).filter { it.isNotBlank() && it != "Other" }.distinct().sorted()
+
     /** [format] shows a quantity in the phone's measurement system. */
     fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String {
         val need = i.needed?.let(format) ?: ""
@@ -97,6 +103,12 @@ class RangeList(
         }
 
         fun listKey(from: IsoDate, to: IsoDate) = "$from..$to"
+
+        /** The aisles core's USDA mapping uses, plus a few a store has that the database doesn't. */
+        val AISLES = listOf(
+            "Produce", "Meat", "Seafood", "Dairy & eggs", "Bakery", "Grains, pasta & cereal", "Spices", "Oils & condiments",
+            "Nuts & seeds", "Canned & dry goods", "Beverages", "Snacks & sweets", "International", "Frozen", "Household",
+        )
 
         fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate): RangeList {
             val household = store.household() ?: Household()

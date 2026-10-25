@@ -86,7 +86,7 @@ data class SyncReport(
  */
 class SyncClient(private val store: Store, private val transport: SyncTransport, private val deviceId: String) {
 
-    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport = syncOnce(now).also { refreshHealth() }
+    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport = syncOnce(now).also { refreshHealth(); refreshProposals() }
 
     /**
      * Keeps the server's warnings (e.g. no food database) on the phone, so the
@@ -159,7 +159,12 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
     // ---- Proposals (agents' changes awaiting approval) ----
 
     fun pendingProposals(): List<ProposalView> =
-        decode(transport.get("/proposals?status=pending"), ListSerializer(ProposalView.serializer()))
+        decode(transport.get("/proposals?status=pending"), ListSerializer(ProposalView.serializer())).also { setPendingCount(store, it.size) }
+
+    /** Keeps the number waiting on the phone, for the Shopping tab's badge. */
+    fun refreshProposals() {
+        runCatching { pendingProposals() }
+    }
 
     /** Approves or rejects. An approved proposal becomes a server event, which the next pull applies here. */
     fun decide(id: String, approve: Boolean) {
@@ -191,6 +196,15 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
         const val META_LAST_SEQ = "sync_last_seq"
         const val META_REPORT = "sync_last_report"
         const val META_WARNINGS = "sync_server_warnings"
+
+        const val META_PENDING = "sync_pending_proposals"
+
+        /** Proposals waiting for a person when the phone last asked (prices from receipts, agents' edits). */
+        fun pendingCount(store: Store): Int = store.meta(META_PENDING)?.toIntOrNull() ?: 0
+
+        fun setPendingCount(store: Store, n: Int) {
+            if (pendingCount(store) != n) store.setMeta(META_PENDING, n.toString())
+        }
 
         /** What the server last said needs attention, e.g. "no food database". */
         fun warnings(store: Store): List<String> = store.meta(META_WARNINGS)?.takeIf { it.isNotBlank() }
