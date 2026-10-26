@@ -162,6 +162,21 @@ turn in the background and answers at once with a `turnId`. The phone then asks
 (with the reply in `result`) or `failed` (with `error`). A turn is only visible
 to the device that started it, and a finished one is kept for an hour.
 
+**Drinks for a recipe, without a chat.** `POST /api/recipes/{id}/pairings/suggest`
+with `{agent?, model?, people?, alcohol?, add?, ask?}` asks an agent once for
+drinks that go with the recipe and saves them on it, where they stay until
+someone asks again (`add: true` keeps what's there and adds new ones). The
+agent is given the recipe, the household's drink recipes and whether alcohol
+is allowed, and answers with a short list; it doesn't use tools. Alcohol is
+allowed only when `alcohol` is true (the phone's switch) and nobody in
+`people` avoids it (by default everyone in the household, so a child rules it
+out). Anything the agent suggests that has alcohol, by its label, its name
+("Pinot Noir") or its drink recipe, is left out otherwise and counted in
+`withheld`. An answer with no drink without alcohol saves nothing. The reply
+is `{recipeId, pairings, result, withheld}`. The server saves before it
+answers, so a dropped connection loses nothing: the drinks arrive with the
+next sync. Device tokens only.
+
 **Models and switching.** `GET /api/assistant` returns each agent's
 `defaultModel` and `models` (`{id, name, description, images}`). Claude Code
 offers its aliases `opus`, `sonnet` and `haiku`, which always mean the latest

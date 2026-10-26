@@ -221,13 +221,28 @@ class AssistantService(
 
     private class Prepared(val agent: AssistantAgent, val input: TurnInput, val model: String?, val sessionId: String?)
 
+    private fun agentFor(id: String): AssistantAgent = agents[id]
+        ?: throw AssistantException(
+            if (agents.isEmpty()) "no assistant is configured on this server"
+            else "agent '$id' isn't available here; this server offers ${agents.keys.joinToString()}",
+            status = 404,
+        )
+
+    /**
+     * One question with no chat around it, answered once, e.g. which drinks go
+     * with a recipe. Nothing is kept: each call starts a new session. Returns
+     * the answer's text.
+     */
+    suspend fun ask(agentId: String, model: String?, text: String, systemPrompt: String): String {
+        val agent = agentFor(agentId)
+        require(model == null || MODEL.matches(model)) { "invalid model name" }
+        require(text.length <= MAX_TEXT) { "message is longer than $MAX_TEXT characters" }
+        val input = TurnInput(null, model ?: agent.defaultModel, text, emptyList(), systemPrompt, mcpUrl, token)
+        return scrub(slots.withPermit { agent.turn(input) }.text)
+    }
+
     private fun prepare(req: AssistantTurnRequest): Prepared {
-        val agent = agents[req.agent]
-            ?: throw AssistantException(
-                if (agents.isEmpty()) "no assistant is configured on this server"
-                else "agent '${req.agent}' isn't available here; this server offers ${agents.keys.joinToString()}",
-                status = 404,
-            )
+        val agent = agentFor(req.agent)
         val text = req.text.trim()
         require(text.isNotEmpty() || req.images.isNotEmpty()) { "say something or attach a photo" }
         require(text.length <= MAX_TEXT) { "message is longer than $MAX_TEXT characters" }
