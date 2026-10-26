@@ -14,6 +14,8 @@ import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -24,8 +26,28 @@ private val ISO_DATE = Regex("""^\d{4}-\d{2}-\d{2}$""")
 
 fun requireIsoDate(d: String): IsoDate = d.also { require(ISO_DATE.matches(it)) { "expected yyyy-MM-dd, got '$it'" } }
 
+/**
+ * One person at a planned meal. [servings] multiplies their target-sized
+ * portion: 1.5 is half as much again of everything.
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class Attendee(val personId: String, val servings: Double = 1.0)
+data class Attendee(
+    val personId: String,
+    val servings: Double = 1.0,
+    /**
+     * What this person actually had of single ingredients, when it differs
+     * from their portion: 4 eggs where the portion had 3. Keyed by the
+     * ingredient's position in the recipe's ingredient list, as a string
+     * ("0" is the first line; see [PortionAmounts]). Each amount is the
+     * total they ate of that line: it replaces the portion's amount and
+     * isn't multiplied by [servings]. Lines not listed keep the portion's
+     * amounts, times [servings]. Left out of the JSON when empty, so
+     * entries look the same to apps that don't know about it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val amounts: Map<String, Quantity> = emptyMap(),
+)
 
 /** Where an eating occasion's food comes from. */
 @Serializable

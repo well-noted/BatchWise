@@ -46,6 +46,7 @@ class ChangesTest {
             Change.UpsertPlanEntry(PlanEntry("p2", "2026-10-20", "lunch", MealSource.Skip, listOf(Attendee("thomas")))), Change.DeletePlanEntry("p1"),
             Change.UpsertInventoryItem(InventoryItem("i1", "Rice", quantity = Quantity(500.0, MeasureUnit.G))), Change.DeleteInventoryItem("i1"),
             Change.SetEaten("p1", "thomas", "2026-10-19"),
+            Change.SetAttendeeAmounts("p1", "thomas", mapOf("0" to Quantity(200.0, MeasureUnit.G))),
             Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0)), Change.DeletePerson("thomas"),
             Change.SetSchedule("thomas", Schedule("16_8")),
             Change.UpsertProduct(Product("chicken", "walmart", "Chicken 5 lb", Quantity(5.0, MeasureUnit.LB), sku = "2")), Change.DeleteProduct("chicken", "walmart"),
