@@ -323,6 +323,8 @@ The server lists only the tools a token's scopes allow.
 | `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main or snack |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
+| `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
+| `swap_plan_chunk` | Put another recipe on all the days of one applied chunk, as one change |
 | `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
 | `build_shopping_list` | Any date range, past days included, minus inventory, plus items added by hand, grouped by store and aisle |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
@@ -352,7 +354,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
 | Products | `GET /products/search?q=&store=` · `GET /foods/unmapped?from=&to=` |
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
-| Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` |
+| Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` · `POST /plan/generate` (see [Create plan](#create-plan)) |
 | Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
@@ -380,6 +382,46 @@ BatchWise records what each date range has sent, and the next request for the
 same range links only what's new. Pass `reset=true` after you've emptied the
 cart, or `onlyNew=false` to send everything again. Walmart quietly skips
 unavailable items, so check the cart against the list.
+
+
+### Create plan
+
+`create_plan` and `POST /api/plan/generate` take the same JSON body and
+return the same preview, so a web or desktop client can reuse the phone's
+generator:
+
+```json
+{
+  "from": "2026-11-02", "to": "2026-11-07",
+  "occasions": ["lunch", "dinner"],
+  "people": {"thomas": ["lunch", "dinner"], "ande": ["dinner"]},
+  "portions_per_cook": 3,
+  "keep_existing": true,
+  "favorites_first": true,
+  "favorites": ["recipe-id"],
+  "max_prep_minutes": 30,
+  "seed": 0,
+  "apply": false
+}
+```
+
+- Give `days` (a list of dates) or `from` and `to`, up to 31 days.
+- `people` maps each person to the occasions they eat. Each occasion is
+  filled from its category: `breakfast` from breakfasts, `snack…` from
+  snacks, anything else from lunch/dinner dishes.
+- A recipe is left out when it breaks any eater's diet or allergies, can't
+  be portioned, contains one of the household's dislikes (title or
+  ingredient), or is slower than `max_prep_minutes`. Favourites score
+  higher (they live on each phone, so pass them in `favorites`), as do fully
+  linked recipes; last week's meals score lower.
+- The same body and `seed` always give the same plan. Change the seed to
+  shuffle.
+
+The response has `chunks` (`occasion`, `days`, `people`, `recipeId`,
+`title`, `alternatives` as `{id, title}`), `notes` (kept meals, repeats,
+nothing fitting), `entries`, and `status`: `preview`, or with `apply: true`
+`applied` / `proposed` plus `result`. Applying writes every entry in one
+change set, so it's one proposal or one undoable audit event.
 
 ## Security notes
 

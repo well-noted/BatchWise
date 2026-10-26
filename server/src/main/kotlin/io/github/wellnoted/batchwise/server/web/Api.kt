@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ConflictException
+import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.server.assistant.AssistantAgent
 import io.github.wellnoted.batchwise.server.assistant.AssistantAvailability
@@ -403,6 +404,9 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
                 call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: today(), q["to"] ?: q["from"] ?: today()), ListSerializer(PlanEntry.serializer()))
+            }
+            post("/plan/generate") {
+                call.respondJson(HttpStatusCode.OK, service.createPlan(call.principal, call.receiveJson(CreatePlanBody.serializer())))
             }
             put("/plan/{id}") {
                 val entry = call.receiveJson(PlanEntry.serializer()).copy(id = call.parameters["id"]!!)
