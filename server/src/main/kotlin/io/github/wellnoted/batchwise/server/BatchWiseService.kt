@@ -536,7 +536,7 @@ class BatchWiseService(
      * pairings keeps the ones it had: those change with [setPairings]. With
      * [prep] null it keeps how it was prepped too (bulk for a new recipe).
      */
-    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?, prep: PrepStyle?): SubmitResult {
+    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?, prep: PrepStyle? = null): SubmitResult {
         val parent = variantOf?.let { recipe(it) }
         require(parent == null || parent.id != recipe.id) { "a variation needs its own id, not the original's" }
         val filed = category ?: parent?.let { MealCategory.tagged(it.tags) }
