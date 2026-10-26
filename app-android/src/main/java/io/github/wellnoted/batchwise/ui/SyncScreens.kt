@@ -203,16 +203,19 @@ fun ProposalsScreen(onBack: () -> Unit) {
         fun decide(p: ProposalView, approve: Boolean) {
             status[p.id] = if (approve) "Approving…" else "Rejecting…"
             c.background.launch {
-                val outcome = runCatching {
-                    val client = SyncClient.configured(c.store)!!
-                    client.decide(p.id, approve)
+                val decided = runCatching {
+                    SyncClient.configured(c.store)!!.decide(p.id, approve)
                     SyncClient.dropPending(c.store, p.id)
-                    if (approve) client.sync()
                 }
-                val msg = outcome.fold(
-                    onSuccess = { if (approve) "Approved, and it's on this phone now" else "Rejected" },
-                    onFailure = { "Couldn't ${if (approve) "approve" else "reject"}: ${it.message}" },
-                )
+                // The server has it; bring it here now. If that fails, the decision still stands and the next sync brings it.
+                val pulled = decided.isSuccess && approve && runCatching { SyncClient.configured(c.store)!!.sync().error == null }.getOrDefault(false)
+                if (decided.isSuccess && approve && !pulled) SyncWorker.now(context)
+                val msg = when {
+                    decided.isFailure -> "Couldn't ${if (approve) "approve" else "reject"}: ${decided.exceptionOrNull()?.message}"
+                    !approve -> "Rejected"
+                    pulled -> "Approved, and it's on this phone now"
+                    else -> "Approved. It'll reach this phone on the next sync"
+                }
                 withContext(Dispatchers.Main) {
                     status[p.id] = msg
                     context.toast(msg)
