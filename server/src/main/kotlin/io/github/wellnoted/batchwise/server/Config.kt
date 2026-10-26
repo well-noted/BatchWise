@@ -28,12 +28,16 @@ data class Config(
     val walmart: WalmartIoConfig? = null,
     /** Local agent CLIs the phone can chat with. Both are off unless a path is set. */
     val assistant: AssistantConfig = AssistantConfig(),
+    /** The largest recipe photo the server will store. */
+    val maxImageBytes: Int = DEFAULT_MAX_IMAGE_BYTES,
     /** Look barcodes up on Open Food Facts (only the barcode is sent). */
     val barcodeLookups: Boolean = true,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
     companion object {
+        const val DEFAULT_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
         fun fromEnv(env: Map<String, String> = System.getenv()) = Config(
             dataDir = Paths.get(env["BATCHWISE_DATA_DIR"] ?: "data"),
             host = env["BATCHWISE_HOST"] ?: "0.0.0.0",
@@ -48,6 +52,7 @@ data class Config(
             serverName = env["BATCHWISE_NAME"]?.takeIf { it.isNotBlank() } ?: "BatchWise",
             walmart = WalmartIoConfig.fromEnv(env),
             assistant = AssistantConfig.fromEnv(env),
+            maxImageBytes = env["BATCHWISE_MAX_IMAGE_BYTES"]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_MAX_IMAGE_BYTES,
             barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
         )
     }

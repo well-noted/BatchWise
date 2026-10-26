@@ -26,6 +26,11 @@ data class HouseholdData(
     val extras: List<ExtraItem> = emptyList(),
     /** Planned meals people have said they ate, so every phone shows the same day. */
     val eaten: List<EatenMark> = emptyList(),
+    /**
+     * Recipe id → SHA-256 of its photo, for the photos the household has set. The bytes live
+     * in the server's image store and each phone's cache, never in the snapshot.
+     */
+    val recipeImages: Map<String, String> = emptyMap(),
 )
 
 /** [personId] ate plan entry [entryId], planned for [date] (kept so a day's marks can be found without the entry). */

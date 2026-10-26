@@ -17,7 +17,9 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
 
 class ChangesTest {
     private val unmatched = Fixtures.bowl.copy(id = "raw", ingredients = Fixtures.bowl.ingredients.map { it.copy(foodId = null, role = Role.FLAVOR) })
@@ -31,6 +33,7 @@ class ChangesTest {
         Change.RouteFood("gochujang", "hmart"),
         Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee")),
         Change.SetDislikes(listOf("olives")),
+        Change.SetRecipeImage("bowl", HASH_A),
     ).fold(Snapshot()) { s, c -> c.apply(s) }
 
     @Test
@@ -52,6 +55,7 @@ class ChangesTest {
             Change.UpsertExtraItem(ExtraItem("x1", "Toilet paper", quantity = Quantity(1.0, MeasureUnit.ITEM))),
             Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee", keep = true)), Change.DeleteExtraItem("x0"),
             Change.SetDislikes(listOf("olives", "Mushroom")), Change.SetDislikes(emptyList()),
+            Change.SetRecipeImage("raw", HASH_A), Change.SetRecipeImage("bowl", HASH_B), Change.SetRecipeImage("bowl", null),
         )
         for (c in changes) {
             val after = c.apply(seeded)
@@ -91,5 +95,48 @@ class ChangesTest {
         assertEquals(listOf("mushroom", "olives"), after.data.household.dislikes)
         assertEquals(setOf("dislikes"), c.keys(seeded))
         assertEquals(listOf("olives"), c.inverse(seeded).fold(after) { s, inv -> inv.apply(s) }.data.household.dislikes)
+    }
+
+    @Test
+    fun aRecipePhotoIsAPointerKeyedPerRecipe() {
+        val set = Change.SetRecipeImage("raw", HASH_B)
+        assertEquals(Domain.RECIPES, set.domain)
+        assertEquals(setOf("recipe-image:raw"), set.keys(seeded), "independent of recipe:raw, so a photo and a recipe edit don't conflict")
+        val after = set.apply(seeded)
+        assertEquals(mapOf("bowl" to HASH_A, "raw" to HASH_B), after.data.recipeImages)
+        assertEquals(seeded.library, after.library, "the recipe itself, including imageRef, is untouched")
+        assertEquals(seeded, set.inverse(seeded).fold(after) { s, inv -> inv.apply(s) })
+        assertEquals(mapOf("raw" to HASH_B), Change.SetRecipeImage("bowl", null).apply(after).data.recipeImages)
+        assertEquals(HASH_A, Change.SetRecipeImage("bowl", null).inverse(seeded).single().let { (it as Change.SetRecipeImage).sha256 })
+    }
+
+    @Test
+    fun aPhotoPointerMustBeALowercaseSha256() {
+        for (bad in listOf("", "abc", HASH_A.uppercase(), HASH_A + "0", "g".repeat(64), "../" + HASH_A.drop(3))) {
+            assertFailsWith<IllegalArgumentException>(bad) { Change.SetRecipeImage("bowl", bad) }
+        }
+        val wire = Json { classDiscriminator = "kind" }
+        assertFailsWith<IllegalArgumentException> {
+            wire.decodeFromString(Change.serializer(), """{"kind":"set_recipe_image","recipeId":"bowl","sha256":"nope"}""")
+        }
+        val set: Change = Change.SetRecipeImage("bowl", HASH_B)
+        assertEquals(set, wire.decodeFromString(Change.serializer(), wire.encodeToString(Change.serializer(), set)))
+        assertTrue(wire.encodeToString(Change.serializer(), set).contains(""""kind":"set_recipe_image""""))
+    }
+
+    @Test
+    fun theSnapshotCarriesPhotoPointers() {
+        val wire = Json { classDiscriminator = "kind"; encodeDefaults = true }
+        val snap = SyncSnapshot(7, seeded.library, seeded.data)
+        val back = wire.decodeFromString(SyncSnapshot.serializer(), wire.encodeToString(SyncSnapshot.serializer(), snap))
+        assertEquals(mapOf("bowl" to HASH_A), back.data.recipeImages)
+        // A snapshot from before photos existed still decodes, with no pointers.
+        val old = wire.decodeFromString(HouseholdData.serializer(), "{}")
+        assertEquals(emptyMap(), old.recipeImages)
+    }
+
+    private companion object {
+        val HASH_A = "a".repeat(64)
+        val HASH_B = "0123456789abcdef".repeat(4)
     }
 }

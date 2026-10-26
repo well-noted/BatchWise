@@ -64,11 +64,20 @@ import io.github.wellnoted.batchwise.server.UnmappedFood
 import io.github.wellnoted.batchwise.server.foodChoice
 import io.github.wellnoted.batchwise.server.PortionView
 import io.github.wellnoted.batchwise.server.store.AuditEvent
+import io.github.wellnoted.batchwise.server.store.ImageRejected
+import io.github.wellnoted.batchwise.server.store.ImageStore
+import io.github.wellnoted.batchwise.core.state.ImageHash
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.store.Proposal
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
+import io.ktor.server.routing.head
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
@@ -143,6 +152,19 @@ data class PairRequest(
 
 @Serializable
 data class RenameDevice(val name: String)
+
+@Serializable
+data class ImageUploaded(val sha256: String, val size: Int, val created: Boolean)
+
+/** The photo hashes a phone holds (`have`), asking which of them the server lacks. */
+@Serializable
+data class ImageHave(val have: List<String>)
+
+@Serializable
+data class ImageMissing(val missing: List<String>)
+
+private const val MAX_HAVE_QUERY = 200
+private const val MAX_HAVE_BODY = 20_000
 
 @Serializable
 data class AdjustRequest(val by: Double)
@@ -251,6 +273,7 @@ fun Application.batchWiseModule(
 ) {
     val auth = TokenAuth(service, config, assistant)
     val devices = Devices(service.store)
+    val images = ImageStore(config.dataDir.resolve("images"), config.maxImageBytes)
 
     install(StatusPages) {
         exception<ForbiddenException> { call, e -> call.respondJson(HttpStatusCode.Forbidden, ErrorBody(e.message ?: "forbidden")) }
@@ -259,6 +282,7 @@ fun Application.batchWiseModule(
         exception<ConflictException> { call, e -> call.respondJson(HttpStatusCode.Conflict, ErrorBody(e.message ?: "conflict")) }
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
         exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
+        exception<ImageRejected> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "image refused")) }
         exception<FetchRefusedException> { call, e -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(e.message ?: "fetch refused")) }
     }
 
@@ -348,6 +372,61 @@ fun Application.batchWiseModule(
                 val removed = devices.revoke(call.principal, call.parameters["id"]!!)
                 if (!removed) throw NotFoundException("device")
                 call.respondJson(HttpStatusCode.OK, buildJsonObject { put("revoked", call.parameters["id"]) })
+            }
+
+            // Recipe photos, addressed by the SHA-256 of their bytes (docs/SERVER.md). Device tokens only.
+            put("/images/{sha256}") {
+                requireAdmin(call.principal)
+                val declared = ImageStore.kindOfMime(call.request.header(HttpHeaders.ContentType))
+                    ?: throw ImageRejected(415, "Content-Type must be image/jpeg, image/png or image/webp")
+                val max = images.maxBytes
+                if ((call.request.header(HttpHeaders.ContentLength)?.toLongOrNull() ?: 0L) > max) {
+                    throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
+                }
+                val bytes = call.receiveChannel().readRemaining(max + 1L).readByteArray()
+                val put = withContext(Dispatchers.IO) { images.put(call.parameters["sha256"]!!, declared, bytes) }
+                call.respondJson(if (put.created) HttpStatusCode.Created else HttpStatusCode.OK, ImageUploaded(put.sha256, put.size, put.created))
+            }
+            get("/images/{sha256}") {
+                requireAdmin(call.principal)
+                val sha = call.parameters["sha256"]!!
+                val kind = images.kind(sha) ?: throw NotFoundException("image $sha")
+                call.response.header(HttpHeaders.CacheControl, IMAGE_CACHE)
+                call.response.header(HttpHeaders.ETag, "\"$sha\"")
+                call.response.header("X-Content-Type-Options", "nosniff")
+                if (call.request.header(HttpHeaders.IfNoneMatch)?.contains(sha) == true) {
+                    call.respond(HttpStatusCode.NotModified)
+                    return@get
+                }
+                val bytes = withContext(Dispatchers.IO) { images.path(sha)?.let(java.nio.file.Files::readAllBytes) } ?: throw NotFoundException("image $sha")
+                call.respondBytes(bytes, ContentType.parse(kind.mime))
+            }
+            head("/images/{sha256}") {
+                requireAdmin(call.principal)
+                val sha = call.parameters["sha256"]!!
+                val kind = images.kind(sha)
+                val size = images.size(sha)
+                if (kind == null || size == null) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@head
+                }
+                call.response.header(HttpHeaders.CacheControl, IMAGE_CACHE)
+                call.response.header(HttpHeaders.ETag, "\"$sha\"")
+                call.respond(object : OutgoingContent.NoContent() {
+                    override val status = HttpStatusCode.OK
+                    override val contentLength = size
+                    override val contentType = ContentType.parse(kind.mime)
+                })
+            }
+            // Which of the photos a phone holds the server lacks, so a back-fill uploads only those.
+            get("/images/missing") {
+                requireAdmin(call.principal)
+                val have = call.request.queryParameters["have"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                call.respondJson(HttpStatusCode.OK, missingImages(images, have, MAX_HAVE_QUERY))
+            }
+            post("/images/missing") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, missingImages(images, call.receiveJson(ImageHave.serializer()).have, MAX_HAVE_BODY))
             }
 
             get("/household") {
@@ -652,7 +731,15 @@ fun Application.batchWiseModule(
         }
     }
 
-    BatchWiseMcp.install(this, service, fetcher, config)
+    BatchWiseMcp.install(this, service, fetcher, config, images)
+}
+
+private const val IMAGE_CACHE = "private, max-age=31536000, immutable"
+
+private fun missingImages(images: ImageStore, have: List<String>, max: Int): ImageMissing {
+    require(have.size <= max) { "at most $max hashes at a time" }
+    have.firstOrNull { !ImageHash.isValid(it) }?.let { throw IllegalArgumentException("'${it.take(80)}' is not a lowercase SHA-256 in hex") }
+    return ImageMissing(images.missing(have))
 }
 
 private fun requireAdmin(p: Principal) {

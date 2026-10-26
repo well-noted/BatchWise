@@ -179,6 +179,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
             is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes -> Unit
+            // TODO: photo sync on the phone. The pointer isn't stored yet, so a pulled one changes nothing here.
+            is Change.SetRecipeImage -> Unit
         }
         recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
         return Snapshot(

@@ -8,6 +8,12 @@ import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlinx.serialization.KSerializer
+import io.github.wellnoted.batchwise.core.state.SyncEvent
+import io.github.wellnoted.batchwise.core.state.Change
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -113,6 +119,11 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
         var pushed = 0
         var pulled = 0
         var skipped = 0
+        var unknownKinds = 0
+        fun report(): SyncReport {
+            if (unknownKinds > 0) conflicts += "$unknownKinds change(s) from a newer version of BatchWise were skipped. Update the app to get them."
+            return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
+        }
         // Push then pull, repeated while edits keep arriving mid-sync.
         repeat(MAX_ROUNDS) {
             val outbox = store.outbox(PUSH_BATCHES)
@@ -136,7 +147,8 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
             }
             val touched = hashSetOf<String>()
             while (true) {
-                val page = decode(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"), SyncChanges.serializer())
+                val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
+                if (page.unknown > 0) unknownKinds += page.unknown
                 if (page.events.isEmpty()) break
                 for (e in page.events) {
                     val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
@@ -150,9 +162,9 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
                     store.setMeta(META_LAST_SEQ, e.seq.toString())
                 }
             }
-            if (store.outboxSize() == 0L) return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
+            if (store.outboxSize() == 0L) return report()
         }
-        return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
+        return report()
     }
 
     /** A one-use pairing code for another phone (POST /api/pairing). */
@@ -191,6 +203,27 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
     }
 
     private fun <T> decode(text: String, s: KSerializer<T>): T = AppJson.decodeFromString(s, text)
+
+    /** A page of server events, and how many changes in it this build couldn't read. */
+    private class ChangesPage(val events: List<SyncEvent>, val unknown: Int)
+
+    /**
+     * Decodes a page of events one change at a time. A change kind this build doesn't know
+     * (added by a newer server or app) is skipped rather than failing the whole page, which
+     * would stall sync on that page forever. The event still counts as seen.
+     */
+    private fun decodeChanges(text: String): ChangesPage {
+        val root = AppJson.parseToJsonElement(text).jsonObject
+        var unknown = 0
+        val events = root["events"]!!.jsonArray.map { el ->
+            val o = el.jsonObject
+            val changes = o["changes"]?.jsonArray.orEmpty().mapNotNull { c ->
+                runCatching { AppJson.decodeFromJsonElement(Change.serializer(), c) }.getOrElse { unknown++; null }
+            }
+            AppJson.decodeFromJsonElement(SyncEvent.serializer(), JsonObject(o + ("changes" to JsonArray(emptyList())))).copy(changes = changes)
+        }
+        return ChangesPage(events, unknown)
+    }
 
     companion object {
         const val META_URL = "sync_url"
