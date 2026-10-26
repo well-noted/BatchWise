@@ -187,7 +187,8 @@ calories constant while shifting P/C/F, which is component-level balancing.
    use-by dates.
 
 Steps imported from the other app or the web are plain text. Annotations come from a
-heuristic parser (durations, "oven", "microwave", temperatures). Where that
+heuristic parser (durations, in digits or words like "an hour" or "two to
+three minutes", "oven", "microwave", temperatures). Where that
 misses, an agent or LLM can annotate them. Annotated steps are saved on the
 recipe so the work is done once.
 

@@ -6,6 +6,7 @@ import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.cart.CartPushes
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkConfig
+import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
 import io.github.wellnoted.batchwise.core.matching.Candidate
@@ -15,6 +16,12 @@ import io.github.wellnoted.batchwise.core.matching.RecipeMatching
 import io.github.wellnoted.batchwise.server.foods.CompositeCatalog
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
 import io.github.wellnoted.batchwise.core.household.EntryPortions
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.IsoDates
+import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
+import io.github.wellnoted.batchwise.core.planning.PlanGenerator
+import io.github.wellnoted.batchwise.core.planning.PlanRequest
+import io.github.wellnoted.batchwise.core.planning.RecipeCandidate
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
@@ -54,6 +61,7 @@ import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Clock
 import java.util.UUID
@@ -163,6 +171,71 @@ data class MatchReport(
 )
 
 data class PlanShoppingList(val list: ShoppingList, val problems: List<PlanProblem>)
+
+/** The body of create_plan and `POST /api/plan/generate`. Give [days], or [from] and [to]. */
+@Serializable
+data class CreatePlanBody(
+    val days: List<String> = emptyList(),
+    val from: String? = null,
+    val to: String? = null,
+    val occasions: List<String> = emptyList(),
+    /** Person id → the occasions they eat. */
+    val people: Map<String, List<String>> = emptyMap(),
+    @SerialName("portions_per_cook") val portionsPerCook: Int = 3,
+    @SerialName("keep_existing") val keepExisting: Boolean = true,
+    @SerialName("favorites_first") val favoritesFirst: Boolean = true,
+    @SerialName("max_prep_minutes") val maxPrepMinutes: Int? = null,
+    val seed: Long = 0,
+    /** Recipe ids to prefer. Favourites live on each phone, so the caller passes them. */
+    val favorites: List<String> = emptyList(),
+    /** Save the plan; false (the default) only previews it. */
+    val apply: Boolean = false,
+) {
+    fun request(): PlanRequest {
+        val range = when {
+            days.isNotEmpty() -> days.map(::requireIsoDate)
+            from != null -> IsoDates.range(from, to ?: from)
+            else -> throw IllegalArgumentException("give days, or from and to")
+        }.distinct().sorted()
+        require(range.isNotEmpty()) { "to is before from" }
+        require(range.size <= MAX_DAYS) { "plan at most $MAX_DAYS days at once" }
+        require(occasions.isNotEmpty()) { "occasions is empty" }
+        require(people.isNotEmpty()) { "people is empty: give each person's occasions, e.g. {\"thomas\": [\"lunch\", \"dinner\"]}" }
+        require(portionsPerCook in 1..7) { "portions_per_cook is 1 to 7" }
+        return PlanRequest(range, occasions, people, portionsPerCook, keepExisting, favoritesFirst, maxPrepMinutes, seed)
+    }
+
+    companion object {
+        const val MAX_DAYS = 31
+    }
+}
+
+@Serializable
+data class RecipeChoice(val id: String, val title: String)
+
+@Serializable
+data class PlanChunkView(
+    val occasion: String,
+    val days: List<String>,
+    val people: List<String>,
+    val recipeId: String,
+    val title: String,
+    /** Other recipes that fit the same people, best first. */
+    val alternatives: List<RecipeChoice>,
+)
+
+/** A generated plan as agents and other clients see it, and what saving it did. */
+@Serializable
+data class PlanPreview(
+    val request: PlanRequest,
+    val chunks: List<PlanChunkView>,
+    val notes: List<String>,
+    /** How many plan entries saving it writes. */
+    val entries: Int,
+    /** "preview", "applied", "proposed" or "nothing to apply". */
+    val status: String,
+    val result: SubmitResult? = null,
+)
 
 /**
  * The server's single write path and its queries. REST and MCP are thin
@@ -591,6 +664,14 @@ class BatchWiseService(
         return edited to submit(principal, "Update ${food.name}", listOf(Change.UpsertFood(edited)))
     }
 
+    /** Replaces the household's dislikes. Null when they're already exactly [words]. */
+    suspend fun setDislikes(principal: Principal, words: List<String>): Pair<List<String>, SubmitResult?> {
+        val clean = Household.cleanDislikes(words)
+        if (clean == snapshot.data.household.dislikes) return clean to null
+        val summary = if (clean.isEmpty()) "Clear dislikes" else "Set dislikes: ${clean.joinToString()}"
+        return clean to submit(principal, summary, listOf(Change.SetDislikes(clean)))
+    }
+
     /** Says ingredient names aren't food (foil, skewers), so they're never queued for matching. */
     suspend fun markNotFood(principal: Principal, names: List<String>): SubmitResult {
         val clean = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -658,6 +739,73 @@ class BatchWiseService(
                 (q?.let { AmountFormat.format(it) + " " } ?: "") + ing.name + (ing.prep?.let { ", $it" } ?: "")
             },
         )
+    }
+
+    // ---- Create plan (see core PlanGenerator) ----
+
+    /** A plan for [req] from the whole library. [favorites] are recipe ids to prefer. */
+    fun generatePlan(req: PlanRequest, favorites: Set<String> = emptySet()): GeneratedPlan {
+        val s = snapshot
+        val days = req.days.toSet()
+        val recent = PlanGenerator.recentWindow(req.days)?.let { (from, to) -> s.data.plan.filter { it.date in from..to } }.orEmpty()
+        val byId = s.library.recipes.associateBy { it.id }
+        return PlanGenerator.generate(
+            s.library.recipes.map(RecipeCandidate::of), byId::get, catalog(s), s.data.household,
+            favorites, s.data.plan.filter { it.date in days }, recent, req,
+        )
+    }
+
+    /**
+     * Generates a plan and, with [CreatePlanBody.apply], saves every entry as
+     * one change set: one proposal or one audit event.
+     */
+    suspend fun createPlan(principal: Principal, body: CreatePlanBody): PlanPreview {
+        listOf(Domain.PLAN, Domain.RECIPES, Domain.HOUSEHOLD).forEach { requireRead(principal, it) }
+        val req = body.request()
+        val household = snapshot.data.household
+        req.people.keys.forEach { id -> require(household.person(id) != null) { "no person '$id'; get_household lists the household" } }
+        val plan = generatePlan(req, body.favorites.toSet())
+        val titles = snapshot.library.recipes.associate { it.id to it.title }
+        val result = if (body.apply && plan.chunks.isNotEmpty()) submit(principal, plan.summary(), plan.changes()) else null
+        return PlanPreview(
+            request = req,
+            chunks = plan.chunks.map { c ->
+                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) })
+            },
+            notes = plan.notes,
+            entries = plan.entries().size,
+            status = result?.status ?: if (body.apply) "nothing to apply" else "preview",
+            result = result,
+        )
+    }
+
+    /** Puts [recipeId] on [days] at [occasionId] for [people], replacing what they had there, as one change. */
+    suspend fun swapPlanChunk(principal: Principal, days: List<IsoDate>, occasionId: String, people: List<String>, recipeId: String): SubmitResult {
+        require(days.isNotEmpty()) { "no days given" }
+        require(people.isNotEmpty()) { "no people given" }
+        val recipe = recipe(recipeId)
+        val ids = people.distinct().sorted()
+        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }
+        // Anyone of these people already planned in a slot under another grouping is moved out of it, as set_meal would.
+        val replaced = snapshot.data.plan.filter { e ->
+            e.date in entries.map { it.date } && e.occasionId == occasionId && e.attendees.any { it.personId in ids } && entries.none { it.id == e.id }
+        }
+        val changes = replaced.flatMap { e ->
+            val rest = e.attendees.filter { it.personId !in ids }
+            listOf<Change>(Change.DeletePlanEntry(e.id)) + if (rest.isEmpty()) emptyList()
+            else listOf(Change.UpsertPlanEntry(e.copy(id = PlanEntry.idFor(e.date, e.occasionId, rest.map { it.personId }), attendees = rest)))
+        } + entries.map { Change.UpsertPlanEntry(it) }
+        return submit(principal, "Plan ${recipe.title} for $occasionId on ${entries.size} day${if (entries.size == 1) "" else "s"}", changes)
+    }
+
+    /** A cooking session for [recipeIds] planned between [from] and [to] (see core PrepSession). */
+    fun prepSession(recipeIds: List<String>, from: IsoDate, to: IsoDate): PrepSession {
+        require(recipeIds.isNotEmpty()) { "recipe_ids is empty" }
+        requireIsoDate(from); requireIsoDate(to)
+        val s = snapshot
+        val byId = s.library.recipes.associateBy { it.id }
+        recipeIds.forEach { if (it !in byId) throw NotFoundException("recipe $it") }
+        return PrepSession.build(recipeIds, from, to, s.data.plan, byId::get, s.data.household, catalog(s))
     }
 
     fun plan(from: IsoDate, to: IsoDate): List<PlanEntry> {

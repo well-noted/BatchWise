@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.core.state
 
 import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
@@ -246,6 +247,17 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("schedule:$personId")
         override fun inverse(before: Snapshot) = listOf(SetSchedule(personId, before.data.household.schedules[personId]))
+    }
+
+    /** Replaces the household's dislikes: words that keep recipes out of generated plans. */
+    @Serializable @SerialName("set_dislikes")
+    data class SetDislikes(val words: List<String>) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = if (words.isEmpty()) "Clear dislikes" else "Set dislikes: ${words.joinToString()}"
+        override fun apply(s: Snapshot) =
+            s.copy(data = s.data.copy(household = s.data.household.copy(dislikes = Household.cleanDislikes(words))))
+        override fun keys(before: Snapshot) = setOf("dislikes")
+        override fun inverse(before: Snapshot) = listOf(SetDislikes(before.data.household.dislikes))
     }
 
     @Serializable @SerialName("upsert_product")

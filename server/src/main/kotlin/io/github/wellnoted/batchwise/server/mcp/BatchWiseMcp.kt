@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StorageLocation
@@ -32,6 +33,8 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
+import io.github.wellnoted.batchwise.server.CreatePlanBody
+import io.github.wellnoted.batchwise.server.PlanPreview
 import io.github.wellnoted.batchwise.server.MatchReport
 import io.github.wellnoted.batchwise.server.ReviewItem
 import io.github.wellnoted.batchwise.server.UnmappedFood
@@ -48,6 +51,7 @@ import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.web.ApiJson
 import io.github.wellnoted.batchwise.server.web.PageFetcher
+import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import io.github.wellnoted.batchwise.server.web.principal
 import io.github.wellnoted.batchwise.server.web.today
@@ -90,6 +94,8 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
 - Before planning a week, check get_inventory for items expiring soon and prefer recipes that use them.
+- To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
+- To talk someone through cooking several planned recipes at once, use prep_session.
 - Recipes come in dishes: search_recipes returns one result per dish with its versions (diet or size variations, forks). To vary a dish, get_recipe it, change what differs and save it with save_recipe under a new id, with variant_of and variant_label.
 - A dish's category (breakfast, main or snack) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
@@ -99,6 +105,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
+- Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
 
@@ -131,6 +138,7 @@ private class Args(private val o: JsonObject) {
     }
     fun obj(k: String): JsonObject? = o[k] as? JsonObject
     fun array(k: String): JsonArray? = o[k] as? JsonArray
+    val all: JsonObject get() = o
 }
 
 private fun JsonObjectBuilder.prop(name: String, type: String, description: String) =
@@ -188,7 +196,7 @@ object BatchWiseMcp {
 
         return listOf(
             ToolDef(
-                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, day templates (occasion ids), and stores.",
+                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
@@ -211,6 +219,20 @@ object BatchWiseMcp {
                         }
                     }
                     putJsonArray("stores") { h.stores.forEach { s -> addJsonObject { put("id", s.id); put("name", s.name) } } }
+                    putJsonArray("dislikes") { h.dislikes.forEach { add(JsonPrimitive(it)) } }
+                }
+            },
+            ToolDef(
+                "set_dislikes",
+                "Replace the household's dislikes: words (an ingredient or dish word like 'mushroom' or 'olives') that keep recipes out of generated plans when they appear in the title or ingredients. Only when the user asks. Pass the whole list; an empty list clears it.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { stringArray("words", "Every dislike, e.g. ['mushroom', 'olives']") },
+                required = listOf("words"),
+            ) { a ->
+                val (words, result) = service.setDislikes(p, a.strings("words"))
+                buildJsonObject {
+                    putJsonArray("dislikes") { words.forEach { add(JsonPrimitive(it)) } }
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
                 }
             },
             ToolDef(
@@ -617,10 +639,69 @@ object BatchWiseMcp {
                 val date = a.str("date")
                 val occasion = a.str("occasion")
                 val entry = PlanEntry(
-                    id = "$date:$occasion:${people.joinToString("+")}", date = date, occasionId = occasion, source = source,
+                    id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
                     attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
                 )
                 buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", Change.UpsertPlanEntry(entry))) }
+            },
+            ToolDef(
+                "create_plan",
+                "Plan several days at once: picks recipes for each occasion that suit everyone eating it (diets, allergies, the household's dislikes), batch-cooked so one recipe covers portions_per_cook days in a row. " +
+                    "Prefers recipes that can be portioned and weren't eaten last week, and never repeats lunch's recipe at dinner on the same days if it can help it. " +
+                    "With apply=false (the default) it only returns the preview: chunks with titles, days, people and alternatives, plus notes. apply=true with the same arguments and seed saves every entry as one change.",
+                Domain.PLAN, Access.READ, readOnly = false, needsFoods = true,
+                schema = {
+                    stringArray("days", "yyyy-MM-dd dates to plan (or give from and to)")
+                    prop("from", "string", "yyyy-MM-dd first day"); prop("to", "string", "yyyy-MM-dd last day (default = from)")
+                    stringArray("occasions", "Occasion ids to fill, e.g. ['lunch', 'dinner']")
+                    putJsonObject("people") { put("type", "object"); put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
+                    prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3)")
+                    prop("keep_existing", "boolean", "Leave meals already planned alone and fill only empty slots (default true)")
+                    prop("favorites_first", "boolean", "Prefer the favorites given (default true)")
+                    stringArray("favorites", "Recipe ids the user likes best")
+                    prop("max_prep_minutes", "integer", "Only recipes this quick, e.g. 30")
+                    prop("seed", "integer", "Same seed, same plan; another seed shuffles (default 0)")
+                    prop("apply", "boolean", "Save it (default false: preview only)")
+                },
+                required = listOf("occasions", "people"),
+            ) { a ->
+                val body = runCatching { ApiJson.decodeFromJsonElement(CreatePlanBody.serializer(), a.all) }
+                    .getOrElse { throw ToolInputException("bad create_plan arguments: ${it.message?.take(200)}") }
+                ApiJson.encodeToJsonElement(PlanPreview.serializer(), service.createPlan(p, body))
+            },
+            ToolDef(
+                "swap_plan_chunk",
+                "Change the recipe of one chunk of an applied plan: puts recipe_id on all its days at one occasion for the same people, as one change. Use a chunk's alternatives from create_plan.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = {
+                    stringArray("days", "yyyy-MM-dd dates the chunk covers")
+                    prop("occasion", "string", "Occasion id")
+                    stringArray("people", "Person ids eating it")
+                    prop("recipe_id", "string", "The recipe to cook instead")
+                },
+                required = listOf("days", "occasion", "people", "recipe_id"),
+            ) { a ->
+                ApiJson.encodeToJsonElement(
+                    SubmitResult.serializer(),
+                    service.swapPlanChunk(p, a.strings("days"), a.str("occasion"), a.strings("people"), a.str("recipe_id")),
+                )
+            },
+            ToolDef(
+                "prep_session",
+                "A cooking session for several planned recipes at once, cooked for all their entries between from and to: what to gather (merged across recipes), prep grouped by food (chop all the onions at once), " +
+                    "one timeline that starts slow hands-free steps first (start/end minutes, recipe, text, passive), steps left for later (serving time, overnight), and each person's containers for splitting each batch. Use it to talk someone through a cook.",
+                Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
+                schema = {
+                    stringArray("recipe_ids", "Recipes to cook together")
+                    prop("from", "string", "yyyy-MM-dd first day of the meals being cooked for")
+                    prop("to", "string", "yyyy-MM-dd last day (default from + 6 days)")
+                },
+                required = listOf("recipe_ids", "from"),
+            ) { a ->
+                service.requireRead(p, Domain.RECIPES)
+                val from = a.str("from")
+                val session = service.prepSession(a.strings("recipe_ids"), from, a.strOrNull("to") ?: IsoDates.plusDays(from, 6))
+                ApiJson.encodeToJsonElement(PrepSessionView.serializer(), PrepSessionView.of(session))
             },
             ToolDef(
                 "remove_meal", "Remove a plan entry by id.", Domain.PLAN, Access.PROPOSE, readOnly = false,
