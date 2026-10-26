@@ -505,7 +505,7 @@ class AgentSession(
 
             Eating more or less than planned:
             - Portions are sized to each person's calories. When someone says they had more or less ("I had 4 eggs", "only half"), record what they actually ate; don't change the recipe. Find the meal with get_plan and their portion with get_recipe (people, date, occasion).
-            - Scale the whole portion with set_portion (4 eggs where the portion has 3 is 1.33). If only one ingredient changed and the rest stayed, set_portion can't express that yet: scale by that ingredient's share when it's most of the meal, or log the meal with set_meal external_name and your estimate of what they ate, and say which you did.
+            - Use set_portion: amounts for single ingredients when only some changed ("4 eggs, same toast": amounts [{ingredient: "egg", quantity: 4, unit: "ITEM"}]), scale when they had more or less of everything (1.5 is half as much again).
             - Food from a photo, eating out or fast food is logged as what's on the plate (set_meal with external_name and its kcal and macros), even when it's well over their target.
 
             Kitchen:

@@ -266,7 +266,7 @@ fun RecipeDetailScreen(
                     }
                     // This phone's person's portion, or the first one's.
                     val kcal = ThisPhone.first(m.portions?.portions.orEmpty(), m.me) { it.attendee.personId }.firstOrNull()
-                        ?.let { it.solution.rounded(servings = it.attendee.servings).nutrients.kcal.roundToInt() }
+                        ?.let { it.solution.rounded(servings = it.attendee.servings, amounts = it.attendee.amounts).nutrients.kcal.roundToInt() }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(kcal?.toString() ?: "—", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         Text("Calories", style = MaterialTheme.typography.labelMedium)
@@ -596,7 +596,7 @@ private fun describe(p: PlanProblem) = io.github.wellnoted.batchwise.data.RangeL
 
 @Composable
 private fun PortionView(p: AttendeePortion, precise: Boolean, m: DetailModel) {
-    val r = p.solution.rounded(precise = precise, servings = p.attendee.servings)
+    val r = p.solution.rounded(precise = precise, servings = p.attendee.servings, amounts = p.attendee.amounts)
     val target = p.target * p.attendee.servings
     val n = r.nutrients
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -642,7 +642,7 @@ private fun PersonNutrients(p: AttendeePortion, m: DetailModel, precise: Boolean
     val id = p.attendee.personId
     val mine = id == m.me
     var open by rememberSaveable(id) { mutableStateOf(false) }
-    val n = p.solution.rounded(precise, p.attendee.servings).nutrients
+    val n = p.solution.rounded(precise, p.attendee.servings, p.attendee.amounts).nutrients
     val target = p.target * p.attendee.servings
     Card(
         Modifier.fillMaxWidth(),
@@ -736,7 +736,7 @@ private fun MacroLegend(n: io.github.wellnoted.batchwise.core.nutrition.Nutrient
 
 @Composable
 private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
-    val n = p.solution.rounded(precise, p.attendee.servings).nutrients
+    val n = p.solution.rounded(precise, p.attendee.servings, p.attendee.amounts).nutrients
     fun g(x: Double) = "${x.roundToInt()}g"
     val cells = listOf(
         "Calories" to "${n.kcal.roundToInt()}", "Fiber" to g(n.fiberG), "Protein" to g(n.proteinG),

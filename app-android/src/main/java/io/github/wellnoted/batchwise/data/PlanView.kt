@@ -92,7 +92,7 @@ class PlanView(
                     a.personId to (
                         // An outside meal's nutrition is per person per serving.
                         external?.let { it * a.servings }
-                            ?: ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p -> p.solution.rounded(servings = p.attendee.servings).nutrients }
+                            ?: ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p -> p.solution.rounded(servings = p.attendee.servings, amounts = p.attendee.amounts).nutrients }
                         )
                 }
                 EntryView(

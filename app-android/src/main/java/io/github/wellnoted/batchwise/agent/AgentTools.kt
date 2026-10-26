@@ -137,7 +137,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                 "Calories eaten follow it; the others at the meal keep theirs. Use it when someone ate more or less than planned. get_recipe with people shows what one portion holds.",
         ) {
             str("entry_id", "Entry id from get_plan", required = true); str("person", "Person id", required = true)
-            num("scale", "Multiple of their portion, e.g. 1.33 for 4 eggs where the portion has 3", required = true)
+            num("scale", "Multiple of their whole portion (default: as it is). 1.5 is half as much again of everything")
+            arr("amounts", "What they had of single ingredients, when only some changed: [{ingredient (its name, or position from 0), quantity, unit}]. Each is the total eaten, e.g. 4 ITEM for 4 eggs. An empty list clears them")
         },
         spec("remove_meal", "Remove a planned or logged meal by its entry id (from get_plan).") { str("entry_id", "Entry id", required = true) },
         spec("build_shopping_list", "The shopping list for meals planned between two dates, grouped by store and aisle, with mapped products and prices.") {
@@ -304,10 +305,34 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                 val entry = store.planEntry(input.str("entry_id")) ?: throw ToolInputError("no planned meal ${input.str("entry_id")}; get_plan lists the ids")
                 val person = input.str("person")
                 if (entry.attendees.none { it.personId == person }) throw ToolInputError("$person isn't at that meal")
-                val scale = input.num("scale")?.takeIf { it > 0 && it <= 10 } ?: throw ToolInputError("scale is a number above 0 (1 is the planned portion)")
-                val title = (entry.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title ?: entry.occasionId
-                val undo = io.github.wellnoted.batchwise.data.Planning.setPortion(store, entry, person, scale, title)
-                ToolOutcome(buildJsonObject { put("status", "applied"); put("scale", scale) }, "$title: ${io.github.wellnoted.batchwise.data.Planning.portionText(scale)}", undo)
+                val me = entry.attendees.first { it.personId == person }
+                val scale = input["scale"]?.let { input.num("scale")?.takeIf { it > 0 && it <= 10 } ?: throw ToolInputError("scale is a number above 0 (1 is the planned portion)") } ?: me.servings
+                val recipe = (entry.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)
+                val amounts = (input["amounts"] as? JsonArray)?.map { el ->
+                    val o = el as? JsonObject ?: throw ToolInputError("each amount is an object")
+                    val r = recipe ?: throw ToolInputError("only a meal from a recipe has ingredients to change")
+                    val key = io.github.wellnoted.batchwise.core.household.PortionAmounts.keyFor(r, o.str("ingredient"))
+                        ?: throw ToolInputError("no single ingredient '${o.str("ingredient")}' in ${r.title}; its lines are ${r.ingredients.mapIndexed { i, l -> "$i ${l.name}" }.joinToString()}")
+                    val unit = MeasureUnit.parse(o.str("unit")) ?: throw ToolInputError("unknown unit '${o.str("unit")}'")
+                    key to Quantity(o.num("quantity") ?: throw ToolInputError("quantity is required"), unit)
+                }?.toMap()
+                if (input["scale"] == null && amounts == null) throw ToolInputError("give scale, amounts, or both")
+                val title = recipe?.title ?: entry.occasionId
+                val undo = runCatching { io.github.wellnoted.batchwise.data.Planning.setPortion(store, catalog, entry, person, scale, amounts, title) }
+                    .getOrElse { throw ToolInputError(it.message ?: "couldn't record that") }
+                val now = store.planEntry(entry.id)!!
+                val nutrients = runCatching {
+                    PlanCalculator(store.household() ?: error("no household"), store::recipe, catalog)
+                        .portions(now.copy(attendees = now.attendees.filter { it.personId == person }))?.portions?.firstOrNull()
+                        ?.let { p -> p.solution.rounded(servings = p.attendee.servings, amounts = p.attendee.amounts) }
+                }.getOrNull()
+                ToolOutcome(buildJsonObject {
+                    put("status", "applied"); put("scale", scale)
+                    nutrients?.let { rp ->
+                        putJsonObject("portion") { nutrients(rp.nutrients) }
+                        putJsonArray("lines") { rp.lines.forEach { l -> add((l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name) } }
+                    }
+                }, "$title: " + listOfNotNull(io.github.wellnoted.batchwise.data.Planning.portionText(scale).takeIf { scale != me.servings }, "changed amounts".takeIf { !amounts.isNullOrEmpty() }).joinToString().ifEmpty { "portion recorded" }, undo)
             }
             "build_shopping_list" -> shoppingList(input)
             "list_pending_matches" -> pendingMatches(input)
@@ -471,7 +496,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             put("recipe", AppJson.encodeToJsonElement(Recipe.serializer(), r))
             if (people.isNotEmpty()) putJsonArray("portions") {
                 portions?.portions?.forEach { p ->
-                    val rp = p.solution.rounded(servings = p.attendee.servings)
+                    val rp = p.solution.rounded(servings = p.attendee.servings, amounts = p.attendee.amounts)
                     add(buildJsonObject {
                         put("personId", p.attendee.personId); nutrients(rp.nutrients); put("targetKcal", p.target.kcal.roundToInt())
                         putJsonArray("ingredients") { rp.lines.forEach { l -> add((l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name) } }

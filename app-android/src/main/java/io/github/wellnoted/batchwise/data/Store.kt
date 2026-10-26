@@ -225,6 +225,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.FinishProcess -> inventoryIds += c.id
             is Change.DiscardProcess -> inventoryIds += c.id
             is Change.SetCooked -> planIds += c.entryIds
+            is Change.SetAttendeeAmounts -> planIds += c.entryId
             is Change.UpsertExtraItem -> extraIds += c.item.id
             is Change.DeleteExtraItem -> extraIds += c.id
             is Change.SetEaten -> eatenKeys += c.entryId to c.personId

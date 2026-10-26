@@ -54,4 +54,38 @@ class PortionTest {
         assertEquals("2 portions", Planning.portionText(2.0))
         assertEquals("1.33× portion", Planning.portionText(1.333))
     }
+
+    @Test
+    fun oneMoreBananaCountsOneBananaAndNothingElse() {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, testFoods())
+        store.commit("People", listOf(Change.UpsertPerson(Person("a", "A", kcalOverride = 2200.0))))
+        store.commit("Recipe", listOf(Change.UpsertRecipe(Recipe("bb", "Quillon banana bowl", 2.0, listOf(
+            RecipeIngredient("Chicken breast", "usda:1", 400.0, MeasureUnit.G, role = Role.PROTEIN),
+            RecipeIngredient("Banana", "usda:7", 2.0, MeasureUnit.ITEM, role = Role.CARB),
+        )))))
+        Planning.saveAll(store, listOf(Planning.entry(monday, "lunch", "bb", listOf(Attendee("a")))), "Bowl")
+        val entry = store.planEntries(monday, monday).single()
+        fun kcal() = PlanView.build(store, catalog, monday, monday).plannedOn("a", monday).kcal
+        val before = kcal()
+
+        val lines = Planning.portionLines(store, catalog, entry, "a")!!
+        val banana = lines.single { it.name == "Banana" }
+        val one = 118 * 0.89 // a medium banana in the test foods
+        val undo = Planning.setPortion(store, catalog, entry, "a", 1.0, mapOf(banana.key to banana.planned!!.copy(amount = banana.planned!!.amount + 1)), "Bowl")
+        assertEquals(before + one, kcal(), 2.0, "one banana more, the chicken as planned")
+        assertEquals(banana.planned!!.amount + 1, Planning.portionLines(store, catalog, store.planEntry(entry.id)!!, "a")!!.single { it.name == "Banana" }.had!!.amount)
+
+        store.undo(undo!!)
+        assertEquals(before, kcal(), 0.5)
+
+        // The assistant names the ingredient; a unit that doesn't fit is refused.
+        val tools = AgentTools(store, catalog, Matching(store, catalog))
+        fun call(json: String) = tools.execute("set_portion", Json.parseToJsonElement(json).jsonObject)
+        assertFalse(call("""{"entry_id":"${entry.id}","person":"a","amounts":[{"ingredient":"banana","quantity":${banana.planned!!.amount + 1},"unit":"ITEM"}]}""").isError)
+        assertEquals(before + one, kcal(), 2.0)
+        assertTrue(call("""{"entry_id":"${entry.id}","person":"a","amounts":[{"ingredient":"banana","quantity":2,"unit":"CUP"}]}""").isError)
+        assertFalse(call("""{"entry_id":"${entry.id}","person":"a","amounts":[]}""").isError, "an empty list clears them")
+        assertEquals(before, kcal(), 0.5)
+    }
 }
