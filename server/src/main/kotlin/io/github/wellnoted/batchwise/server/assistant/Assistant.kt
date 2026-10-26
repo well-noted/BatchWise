@@ -350,6 +350,11 @@ class AssistantService(
             - When the user picks drinks for a recipe, save them with set_recipe_pairings (add=true keeps the ones already there), marking the ones with alcohol.
             - A mixed drink can be saved as its own recipe with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
 
+            Bulk or fresh:
+            - A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep.
+            - When the user says a recipe is made to order, cooked on the day, or not something they prep ahead, mark it with set_recipe_prep prep=fresh.
+            - Don't batch a fresh recipe when planning: create_plan gives it one day per cook, so don't stretch it over several days yourself. Prep sessions leave fresh recipes out, and record_cooking never boxes them for later days.
+
             Sorting the library into breakfast, main (lunch/dinner), snack and drink:
             - Page through list_uncategorized (limit 50, then offset 50, 100, … until total is reached) and file each page with categorize_recipes, one call per category. Its guesses come from the title; check them against the title.
             - Don't use search_recipes for this: it finds dishes by words, not the whole library. Already-filed dishes don't need doing again unless the user says some are wrong.

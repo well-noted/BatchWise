@@ -70,6 +70,7 @@ import io.github.wellnoted.batchwise.core.people.Sex
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.Role
@@ -160,6 +161,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
 - To talk someone through cooking several planned recipes at once, use prep_session.
+- A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep. When the user says a recipe is made to order, cooked on the day, or not something they prep ahead, mark it with set_recipe_prep prep=fresh. Don't batch a fresh recipe when planning: create_plan already gives it one day per cook, so don't stretch it over days with set_meal or swap_plan_chunk either. Prep sessions leave fresh recipes out, and record_cooking never boxes them for later days.
 - Recipes come in dishes: search_recipes returns one result per dish with its versions (diet or size variations, forks). To vary a dish, get_recipe it, change what differs and save it with save_recipe under a new id, with variant_of and variant_label.
 - A dish's category (breakfast, main, snack or drink) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target. Drinks are never planned as meals.
 - Drinks: suggest them only when the user asks. Never suggest alcohol for anyone eating who avoids it (get_household: avoidsAlcohol, which is always true for a child), and always include at least one drink without alcohol. When the user picks drinks for a recipe, save them with set_recipe_pairings (add=true to keep the ones already there) and mark the ones with alcohol. A mixed drink can be its own recipe: save_recipe with category drink and its ingredients linked to foods, so it draws on the inventory like any recipe; then pair it by its recipe_id.
@@ -197,6 +199,9 @@ private class Args(private val o: JsonObject) {
     fun num(k: String): Double? = (o[k] as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
     fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.intOrNull
     fun bool(k: String): Boolean? = (o[k] as? JsonPrimitive)?.booleanOrNull
+
+    /** The "prep" argument: bulk or fresh, null when not given. */
+    fun prep(): PrepStyle? = strOrNull("prep")?.let { PrepStyle.parse(it) ?: throw ToolInputException("prep is bulk or fresh") }
     fun strings(k: String): List<String> = when (val v = o[k]) {
         is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         is JsonPrimitive -> v.contentOrNull?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
@@ -332,7 +337,7 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "search_recipes",
-                "Search the recipe library by words in the title, tags or ingredients. Returns one result per dish, with its category and, when it has several, every version (diet or size variations, forks) as {id, label}. " +
+                "Search the recipe library by words in the title, tags or ingredients. Returns one result per dish, with its category, its prep (bulk or fresh) and, when it has several, every version (diet or size variations, forks) as {id, label}. " +
                     "To go through the whole library (e.g. to file dishes by category), page with offset, or use list_uncategorized.",
                 Domain.RECIPES, Access.READ, readOnly = true,
                 schema = {
@@ -379,7 +384,7 @@ object BatchWiseMcp {
                     ?: buildJsonObject { put("status", "unchanged"); put("message", "Those dishes are already filed that way") }
             },
             ToolDef(
-                "get_recipe", "Full recipe, with the drinks saved to go with it (pairings) and whether it has alcohol in it. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
+                "get_recipe", "Full recipe, with its prep (bulk: cooked once and eaten over several days; fresh: made each time it's eaten), the drinks saved to go with it (pairings) and whether it has alcohol in it. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
                 Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("id", "string", "Recipe id")
@@ -392,6 +397,9 @@ object BatchWiseMcp {
                 val recipe = service.recipe(a.str("id"))
                 buildJsonObject {
                     put("recipe", ApiJson.encodeToJsonElement(Recipe.serializer(), recipe.copy(pairings = emptyList())))
+                    put("prep", recipe.prep.name.lowercase())
+                    // Only a suggestion: set_recipe_prep changes it when the user agrees.
+                    PrepStyle.guess(recipe).takeIf { it != recipe.prep }?.let { put("prepGuess", it.name.lowercase()) }
                     put("alcoholic", Drinks.isAlcoholic(recipe, service.catalog()))
                     if (recipe.pairings.isNotEmpty()) putJsonArray("pairings") {
                         recipe.pairings.forEach { d ->
@@ -413,21 +421,25 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
-                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original. A recipe saved without pairings keeps the drinks it had; change those with set_recipe_pairings.",
+                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original. A recipe saved without pairings keeps the drinks it had; change those with set_recipe_pairings. Saved without prep, it keeps how it was prepped (bulk for a new recipe).",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
                     putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}] (one short action each, no amounts), tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
                     prop("variant_of", "string", "Id of the recipe this is a variation of (dairy-free, higher protein…). It then shows as a version of that dish. Give the variation its own id.")
                     prop("variant_label", "string", "Short name for the variation, e.g. 'Dairy-free'")
                     prop("category", "string", "breakfast, main (lunch/dinner), snack or drink. A variation defaults to its original's.")
+                    prop("prep", "string", "bulk (cooked once, eaten over several days) or fresh (made each time it's eaten)")
                 },
                 required = listOf("recipe"),
             ) { a ->
-                val recipe = decodeRecipe(a.obj("recipe") ?: throw ToolInputException("recipe object is required"))
+                val raw = a.obj("recipe") ?: throw ToolInputException("recipe object is required")
+                val recipe = decodeRecipe(raw)
                 val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main, snack or drink") }
+                // Said here or in the recipe itself; otherwise the recipe keeps the one it had.
+                val prep = a.prep() ?: recipe.prep.takeIf { "prep" in raw }
                 ApiJson.encodeToJsonElement(
                     SubmitResult.serializer(),
-                    service.saveRecipe(p, recipe, a.strOrNull("variant_of"), a.strOrNull("variant_label"), category),
+                    service.saveRecipe(p, recipe, a.strOrNull("variant_of"), a.strOrNull("variant_label"), category, prep),
                 )
             },
             ToolDef(
@@ -439,6 +451,7 @@ object BatchWiseMcp {
                     putJsonObject("ingredients") { put("type", "array"); put("description", "Replacement ingredient list in BatchWise format"); putJsonObject("items") { put("type", "object") } }
                     stringArray("steps", "Replacement steps as plain text: one short action each, with no amounts (those stay in the ingredients)")
                     prop("intro", "string", "Replacement intro or a note on what changed")
+                    prop("prep", "string", "bulk or fresh (default the original's)")
                 },
                 required = listOf("id", "title"),
             ) { a ->
@@ -451,6 +464,7 @@ object BatchWiseMcp {
                         steps = steps ?: r.steps,
                         intro = a.strOrNull("intro") ?: r.intro,
                         source = r.source.copy(kind = "agent"),
+                        prep = a.prep() ?: r.prep,
                     )
                 }
                 buildJsonObject { put("recipeId", fork.id); put("result", submit("Fork ${base.title} → ${fork.title}", Change.UpsertRecipe(fork))) }
@@ -529,6 +543,27 @@ object BatchWiseMcp {
                 buildJsonObject {
                     put("recipeId", recipe.id)
                     putJsonArray("pairings") { service.recipe(recipe.id).pairings.forEach { add(ApiJson.encodeToJsonElement(DrinkPairing.serializer(), it)) } }
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
+                }
+            },
+            ToolDef(
+                "set_recipe_prep",
+                "Say how a recipe is made: bulk (the default: cooked once and eaten over several days, so prep sessions cook it ahead and cooking boxes later days) " +
+                    "or fresh (made each time it's eaten, never ahead, like a fried egg on toast). Use fresh when the user says a recipe is made to order, cooked on the day, or not prepped ahead. " +
+                    "Plans then give a fresh recipe one day per cook, prep sessions leave it out, and record_cooking never boxes it for later days.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("recipe_id", "string", "The recipe")
+                    prop("prep", "string", "bulk or fresh")
+                },
+                required = listOf("recipe_id", "prep"),
+            ) { a ->
+                val recipe = service.recipe(a.str("recipe_id"))
+                val prep = a.prep() ?: throw ToolInputException("prep is bulk or fresh")
+                val result = service.setPrep(p, recipe.id, prep)
+                buildJsonObject {
+                    put("recipeId", recipe.id)
+                    put("prep", prep.name.lowercase())
                     result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
                 }
             },
@@ -812,7 +847,7 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "create_plan",
-                "Plan several days at once: picks recipes for each occasion that suit everyone eating it (diets, allergies, the household's dislikes), batch-cooked so one recipe covers portions_per_cook days in a row. " +
+                "Plan several days at once: picks recipes for each occasion that suit everyone eating it (diets, allergies, the household's dislikes), batch-cooked so one recipe covers portions_per_cook days in a row. A recipe made fresh is never batched: it comes back as one chunk per day, each marked fresh and cooked on its day. " +
                     "Prefers recipes that can be portioned and weren't eaten last week, and never repeats lunch's recipe at dinner on the same days if it can help it. " +
                     "With apply=false (the default) it only returns the preview: chunks with titles, days, people and alternatives, plus notes. apply=true with the same arguments and seed saves every entry as one change.",
                 Domain.PLAN, Access.READ, readOnly = false, needsFoods = true,
@@ -821,7 +856,7 @@ object BatchWiseMcp {
                     prop("from", "string", "yyyy-MM-dd first day"); prop("to", "string", "yyyy-MM-dd last day (default = from)")
                     stringArray("occasions", "Occasion ids to fill, e.g. ['lunch', 'dinner']")
                     putJsonObject("people") { put("type", "object"); put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
-                    prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3)")
+                    prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3). Fresh recipes are cooked every day whatever this says.")
                     prop("keep_existing", "boolean", "Leave meals already planned alone and fill only empty slots (default true)")
                     prop("favorites_first", "boolean", "Prefer the favorites given (default true)")
                     stringArray("favorites", "Recipe ids the user likes best")
@@ -855,7 +890,7 @@ object BatchWiseMcp {
             ToolDef(
                 "prep_session",
                 "A cooking session for several planned recipes at once, cooked for all their entries between from and to: what to gather (merged across recipes), prep grouped by food (chop all the onions at once), " +
-                    "one timeline that starts slow hands-free steps first (start/end minutes, recipe, text, passive), steps left for later (serving time, overnight), and each person's containers for splitting each batch. Use it to talk someone through a cook.",
+                    "one timeline that starts slow hands-free steps first (start/end minutes, recipe, text, passive), steps left for later (serving time, overnight), and each person's containers for splitting each batch. Recipes made fresh are left out (they're cooked on the day), and a note names them. Use it to talk someone through a cook.",
                 Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     stringArray("recipe_ids", "Recipes to cook together")
@@ -1182,7 +1217,7 @@ object BatchWiseMcp {
             ToolDef(
                 "record_cooking",
                 "Record that the user cooked, as one undoable change: what the recipes used comes out of the inventory (whole units, opening the next one for part of one), planned meals are marked cooked, " +
-                    "and portions for later days are boxed as leftovers per person (frozen when they'd outlast the fridge and the recipe freezes). Give entry_ids (planned meals), or recipe_ids with from/to for a prep session, or recipe_id with servings for something unplanned. " +
+                    "and portions for later days are boxed as leftovers per person (frozen when they'd outlast the fridge and the recipe freezes). A recipe made fresh is never boxed: only its meals up to the cook date are cooked, and later ones are left for their own day, with a note. Give entry_ids (planned meals), or recipe_ids with from/to for a prep session, or recipe_id with servings for something unplanned. " +
                     "apply=false previews. Meals already cooked are skipped.",
                 Domain.INVENTORY, Access.PROPOSE, readOnly = false, needsFoods = true,
                 schema = {

@@ -39,6 +39,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroup
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
@@ -104,6 +105,8 @@ data class DishView(
     val category: String,
     /** True when no version is tagged, so [category] comes from the title. */
     val categoryGuessed: Boolean,
+    /** "bulk" (cooked once, eaten over several days) or "fresh" (made each time it's eaten). */
+    val prep: String = "bulk",
     /** Every version of the dish, this one included, when there's more than one. */
     val versions: List<DishVersion> = emptyList(),
 )
@@ -260,6 +263,8 @@ data class PlanChunkView(
     val alternatives: List<RecipeChoice>,
     /** Things at home it uses up before they go off. */
     val usesUp: List<String> = emptyList(),
+    /** The recipe is made fresh: this is one day, cooked on the day, not a batch. */
+    val fresh: Boolean = false,
 )
 
 /** A generated plan as agents and other clients see it, and what saving it did. */
@@ -500,7 +505,7 @@ class BatchWiseService(
         val labels = if (g.size > 1) RecipeGroups.labels(g, load) else emptyMap()
         return DishView(
             id = hit.id, title = hit.title, servings = hit.servings, tags = hit.tags.sorted(), prepMinutes = hit.prepMinutes,
-            category = g.category.name.lowercase(), categoryGuessed = g.categorySet == null,
+            category = g.category.name.lowercase(), categoryGuessed = g.categorySet == null, prep = hit.prep.name.lowercase(),
             versions = g.members.takeIf { g.size > 1 }?.map { DishVersion(it.id, labels[it.id] ?: it.title) }.orEmpty(),
         )
     }
@@ -528,9 +533,10 @@ class BatchWiseService(
      * Saves a recipe. With [variantOf] it becomes a version of that dish
      * ([Recipe.parentId] and a `variant:` tag), filed in the original's
      * category unless [category] says otherwise. A recipe saved without
-     * pairings keeps the ones it had: those change with [setPairings].
+     * pairings keeps the ones it had: those change with [setPairings]. With
+     * [prep] null it keeps how it was prepped too (bulk for a new recipe).
      */
-    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?): SubmitResult {
+    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?, prep: PrepStyle?): SubmitResult {
         val parent = variantOf?.let { recipe(it) }
         require(parent == null || parent.id != recipe.id) { "a variation needs its own id, not the original's" }
         val filed = category ?: parent?.let { MealCategory.tagged(it.tags) }
@@ -540,7 +546,8 @@ class BatchWiseService(
             .let { if (filed != null) MealCategory.retag(it, filed) else it } +
             listOfNotNull(label?.let { RecipeGroups.VARIANT_TAG + it })
         val pairings = recipe.pairings.ifEmpty { snapshot.library.recipes.firstOrNull { it.id == recipe.id }?.pairings.orEmpty() }
-        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags, pairings = pairings)
+        val keptPrep = prep ?: snapshot.library.recipes.firstOrNull { it.id == recipe.id }?.prep ?: PrepStyle.BULK
+        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags, pairings = pairings, prep = keptPrep)
         val summary = if (parent != null) "Save ${label ?: "a variation"} of ${parent.title}" else "Save recipe ${saved.title}"
         return submit(principal, summary, listOf(Change.UpsertRecipe(saved)))
     }
@@ -567,6 +574,20 @@ class BatchWiseService(
             else -> "Pair ${r.title} with ${checked.joinToString { it.name }}"
         }
         return submit(principal, summary, listOf(change))
+    }
+
+    /**
+     * Marks recipe [recipeId] prepped in bulk or made fresh each time (see
+     * [Change.SetRecipePrep]). Null when it already is.
+     */
+    suspend fun setPrep(principal: Principal, recipeId: String, prep: PrepStyle): SubmitResult? {
+        val r = recipe(recipeId)
+        if (r.prep == prep) return null
+        val summary = when (prep) {
+            PrepStyle.FRESH -> "Make ${r.title} fresh each time"
+            PrepStyle.BULK -> "Prep ${r.title} in bulk"
+        }
+        return submit(principal, summary, listOf(Change.SetRecipePrep(r.id, prep)))
     }
 
     fun searchRecipes(query: String?, tag: String?, limit: Int): List<Recipe> {
@@ -935,7 +956,7 @@ class BatchWiseService(
         return PlanPreview(
             request = req,
             chunks = plan.chunks.map { c ->
-                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) }, c.usesUp)
+                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) }, c.usesUp, c.fresh)
             },
             leftovers = plan.leftovers,
             notes = plan.notes,
