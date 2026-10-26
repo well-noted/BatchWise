@@ -54,6 +54,8 @@ private object Routes {
     const val SETUP = "setup"
     const val PROFILE = "more"
     const val PREPPED = "kitchen/prepped"
+    const val WHAT_TO_COOK = "kitchen/cook"
+    const val NAME_THIS = "kitchen/name"
     const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
@@ -219,8 +221,13 @@ fun BatchWiseApp() {
                 )
             }
             composable(Destination.Kitchen.route) {
-                KitchenScreen(onProfile = { nav.navigate(Routes.PROFILE) }, onPrepped = { nav.navigate(Routes.PREPPED) })
+                KitchenScreen(
+                    onProfile = { nav.navigate(Routes.PROFILE) }, onPrepped = { nav.navigate(Routes.PREPPED) },
+                    onWhatToCook = { nav.navigate(Routes.WHAT_TO_COOK) }, onNameThis = { nav.navigate(Routes.NAME_THIS) },
+                )
             }
+            composable(Routes.WHAT_TO_COOK) { WhatToCookScreen(onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) }) }
+            composable(Routes.NAME_THIS) { NameThisScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PREPPED) {
                 PreppedMealsScreen(onBack = { nav.popBackStack() })
             }

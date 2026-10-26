@@ -69,7 +69,12 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.Dimension
+import io.github.wellnoted.batchwise.data.Barcodes
 import io.github.wellnoted.batchwise.data.Kitchen
+import io.github.wellnoted.batchwise.data.KitchenCheck
+import io.github.wellnoted.batchwise.data.NameThis
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,10 +85,14 @@ import java.time.ZoneOffset
 
 /** What's in the fridge, freezer and pantry, and the prepped meals. */
 @Composable
-fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit) {
+fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onNameThis: () -> Unit) {
     val c = appContainer()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val view by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) }
+    // The inventory check's questions, and how many items still need a name.
+    val extras by rememberQuery { KitchenCheck.questions(store, catalog, Dates.today().toString()) to NameThis.count(store) }
+    var scanned by remember { mutableStateOf<Scanned?>(null) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var showOut by rememberSaveable { mutableStateOf(false) }
@@ -91,10 +100,15 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit) {
 
     ScreenScaffold(
         "Kitchen",
-        actions = { IconButton(onClick = onProfile) { Icon(Icons.Outlined.AccountCircle, "Profile and settings") } },
+        actions = {
+            IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
+            IconButton(onClick = onProfile) { Icon(Icons.Outlined.AccountCircle, "Profile and settings") }
+        },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
     ) { pad ->
         val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        // Drawn together with the list: rows arriving later above it would be scrolled out of sight.
+        val (questions, unnamed) = extras ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (v.isEmpty) return@ScreenScaffold EmptyState(
             "Nothing in the kitchen yet",
             "Add what's in your fridge, freezer and pantry. Counts are enough: nobody needs to weigh anything or type dates.",
@@ -107,6 +121,15 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit) {
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
         )
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)) {
+            if (questions.isNotEmpty()) item(key = "check") { CheckCard(questions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+            if (unnamed > 0) item(key = "name-this") {
+                ListItem(
+                    headlineContent = { Text("$unnamed thing${if (unnamed == 1) "" else "s"} to name") },
+                    supportingContent = { Text("So shopping lists and recipes count them") },
+                    trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) },
+                    modifier = Modifier.clickable(onClick = onNameThis),
+                )
+            }
             if (v.useSoon.isNotEmpty()) {
                 header("Use soon")
                 items(v.useSoon, key = { "soon:" + it.item.id }) { ItemRow(it, v, actions) }
@@ -160,11 +183,21 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit) {
             if (live == null) open = null else ItemSheet(live, v.today, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
         }
     }
-    if (adding) AddItemDialog(onDismiss = { adding = false }) { p ->
+    if (adding) AddItemDialog(
+        scanned,
+        onScan = { scanProduct(context) { code -> scope.launch { scanned = lookUp(c, code) } } },
+        onDismiss = { adding = false; scanned = null },
+    ) { p ->
         adding = false
+        val s = scanned
+        scanned = null
         scope.launch {
             val today = Dates.today().toString()
-            val id = withContext(Dispatchers.IO) { c.store.commit("Add ${p.name}", Kitchen.addChanges(c.store, c.catalog, p, today)) }
+            val id = withContext(Dispatchers.IO) {
+                val changes = if (s == null) Kitchen.addChanges(c.store, c.catalog, p, today)
+                else Barcodes.changes(c.store, c.catalog, p.copy(barcode = s.code), s.product, today)
+                c.store.commit("Add ${p.name}", changes)
+            }
             UndoBus.offer("Added ${p.name}", id)
         }
     }
@@ -489,8 +522,8 @@ private val ADD_UNITS = listOf(MeasureUnit.ITEM, MeasureUnit.CAN, MeasureUnit.PI
 /** Add something by name: how many, and where (its usual place unless picked). */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun AddItemDialog(onDismiss: () -> Unit, onAdd: (Purchase) -> Unit) {
-    var name by rememberSaveable { mutableStateOf("") }
+private fun AddItemDialog(scanned: Scanned?, onScan: () -> Unit, onDismiss: () -> Unit, onAdd: (Purchase) -> Unit) {
+    var name by rememberSaveable(scanned?.code) { mutableStateOf(scanned?.name.orEmpty()) }
     var count by rememberSaveable { mutableStateOf("1") }
     var unit by rememberSaveable { mutableStateOf(MeasureUnit.ITEM) }
     var where by rememberSaveable { mutableStateOf<StorageLocation?>(null) }
@@ -501,6 +534,18 @@ private fun AddItemDialog(onDismiss: () -> Unit, onAdd: (Purchase) -> Unit) {
         title = { Text("Add to the kitchen") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            scanned == null -> "Type it, or scan the barcode."
+                            scanned.known != null || scanned.product != null -> "Barcode ${scanned.code}" + (scanned.product?.quantityText?.let { " · $it" } ?: "")
+                            scanned.offline -> "Couldn't look up ${scanned.code} (no connection). Name it and it's remembered for next time."
+                            else -> "Open Food Facts doesn't know ${scanned.code}. Name it and it's remembered for next time."
+                        },
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onScan) { Text("Scan") }
+                }
                 OutlinedTextField(
                     name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("What is it?") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
