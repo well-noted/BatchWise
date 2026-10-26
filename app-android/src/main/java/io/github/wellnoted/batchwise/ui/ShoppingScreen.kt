@@ -72,6 +72,8 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.Money
 import io.github.wellnoted.batchwise.data.RangeList
+import io.github.wellnoted.batchwise.data.Kitchen
+import io.github.wellnoted.batchwise.core.inventory.Purchases
 import io.github.wellnoted.batchwise.data.StoreInfo
 import io.github.wellnoted.batchwise.data.Extras
 import io.github.wellnoted.batchwise.data.Stores
@@ -101,7 +103,10 @@ private object ShoppingSelection {
 }
 
 /** The whole range's list, the one shown (narrowed to the selected recipes), and what's ticked. */
-private class Built(val full: RangeList, val shown: RangeList, val checked: Set<String>)
+private class Built(val full: RangeList, val shown: RangeList, val checked: Set<String>, val putAway: Set<String>) {
+    /** Ticked as bought and not put away yet: things that go in the kitchen, not staples kept at home or pantry checks. */
+    fun toPutAway(): List<ListItem> = full.list.items.filter { it.key in checked && it.key !in putAway && !it.pantryCheck && it.storeId != Stores.HOME }
+}
 
 /**
  * The shopping list for a date range, in two stages: an overview of the planned recipes
@@ -131,6 +136,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     var adding by remember { mutableStateOf<String?>(null) }
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
     val fmt: (Quantity) -> String = { Measures.amount(it, units) }
+    var puttingAway by remember { mutableStateOf<List<ListItem>?>(null) }
     val rangeKey = RangeList.listKey(fromText, toText)
     var selected by remember(rangeKey) { mutableStateOf(ShoppingSelection.get(rangeKey)) }
     fun select(ids: Set<String>) { selected = ids; ShoppingSelection.set(rangeKey, ids) }
@@ -154,7 +160,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         val ids = selected.filter { id -> full.recipes.any { it.id == id } }.toSet()
         val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids)
         units = WeightUnits.of(store)
-        Built(full, shown, store.checkedItems(full.key))
+        Built(full, shown, store.checkedItems(full.key), store.checkedItems(RangeList.putAwayKey(full.key)))
     }
     val from = LocalDate.parse(fromText)
     val to = LocalDate.parse(toText)
@@ -308,6 +314,13 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
             val checked = b.checked
             LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
                 item { AddItemRow { adding = it } }
+                val away = b.toPutAway()
+                if (away.isNotEmpty()) item(key = "put-away") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${away.size} bought", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.FilledTonalButton(onClick = { puttingAway = away }) { Text("Put away") }
+                    }
+                }
                 l.selected?.let { ids ->
                     item {
                         Text(
@@ -339,7 +352,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                             AisleCard(section) {
                                 items.forEach { i ->
                                     ItemRow(
-                                        i, i.needed?.let(fmt).orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
+                                        i, i.needed?.let { fmt(RangeList.buyable(it)) }.orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
                                         onCheck = { on -> check(l, i, on) },
                                         onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
                                     )
@@ -367,9 +380,25 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                     }
                 }
                 if (l.list.coveredByInventory.isNotEmpty()) item {
-                    Text("Covered by inventory: " + l.list.coveredByInventory.joinToString(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+                    Text("Already in the kitchen: " + l.list.coveredByInventory.joinToString(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 planNote(b.full)?.let { note -> item { QuietNote(note, onReview.takeIf { b.full.needsLinks.isNotEmpty() }) } }
+            }
+        }
+    }
+
+    puttingAway?.let { items ->
+        PutAwayDialog(items, fmt, onDismiss = { puttingAway = null }) { chosen ->
+            puttingAway = null
+            val listKey = built?.full?.key ?: return@PutAwayDialog
+            scope.launch {
+                val id = withContext(Dispatchers.IO) {
+                    // Everything offered counts as dealt with, put away or not, so it isn't offered again.
+                    items.forEach { c.store.setChecked(RangeList.putAwayKey(listKey), it.key, true) }
+                    if (chosen.isEmpty()) null
+                    else c.store.commit("Put away ${chosen.size} things", Kitchen.putAwayChanges(c.store, c.catalog, chosen, Dates.today().toString()))
+                }
+                if (id != null) UndoBus.offer("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}", id)
             }
         }
     }
@@ -603,6 +632,8 @@ private fun ItemRow(
                 color = if (checked) muted else MaterialTheme.colorScheme.onSurface,
             )
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+            // What's in the kitchen that didn't cover it: "1 opened at home", "running low at home".
+            i.atHome.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             i.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
         if (((onMap != null || onRoute != null) && i.foodId != null) || (onRemove != null && handAdded)) {
@@ -747,5 +778,30 @@ internal fun BuyAtDialog(
         },
         confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { onPick(null, newName.trim()) }) { Text("Add store") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** After shopping: what was bought goes into the kitchen, each where it usually goes. Untick what isn't food or isn't staying. */
+@Composable
+private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
+    var keep by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Put away") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("These go in the kitchen, in the fridge, freezer or pantry as usual. Untick anything that isn't staying.", style = MaterialTheme.typography.bodySmall)
+                items.forEach { i ->
+                    val on = i.key in keep
+                    Row(Modifier.fillMaxWidth().clickable { keep = if (on) keep - i.key else keep + i.key }, verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(on, { keep = if (on) keep - i.key else keep + i.key })
+                        // What the list asked for reads better than "1" of a pack.
+                        Text(listOfNotNull((i.needed ?: Purchases.fromListItem(i).quantity)?.let { fmt(RangeList.buyable(it)) }, i.name).joinToString(" "))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onPut(items.filter { it.key in keep }) }) { Text("Put away") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
     )
 }

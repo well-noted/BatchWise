@@ -5,6 +5,9 @@ import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.units.Dimension
+import kotlin.math.ceil
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.shopping.Demand
 import io.github.wellnoted.batchwise.core.shopping.ListItem
@@ -65,7 +68,7 @@ class RangeList(
 
     /** [format] shows a quantity in the phone's measurement system. */
     fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String =
-        listOfNotNull(i.needed?.let(format)?.ifEmpty { null }, pack(i)).joinToString(" → ")
+        listOfNotNull(i.needed?.let { format(buyable(it)) }?.ifEmpty { null }, pack(i)).joinToString(" → ")
 
     /** "buy 2 × Great Value rice · $3.48", when the item is mapped to a product. */
     fun pack(i: ListItem): String? {
@@ -108,6 +111,13 @@ class RangeList(
 
         fun listKey(from: IsoDate, to: IsoDate) = "$from..$to"
 
+        /** Ticks for what's been put away after shopping, kept beside the list's own ticks. */
+        fun putAwayKey(listKey: String) = "away:$listKey"
+
+        /** A need as it's bought: counted things round up to whole ones (2 limes, not 1.9). */
+        fun buyable(q: Quantity): Quantity =
+            if (q.unit.dimension == Dimension.COUNT) q.copy(amount = ceil(q.amount - 1e-6).coerceAtLeast(1.0)) else q
+
         /**
          * Tapping a recipe on the overview. From everything, the first tap narrows the
          * list to that recipe; later taps add or remove recipes. Empty means everything.
@@ -130,16 +140,21 @@ class RangeList(
             val household = store.household() ?: Household()
             val entries = store.planEntries(from, to)
             val selected = recipeIds?.takeIf { it.isNotEmpty() }
-            val used = if (selected == null) entries else entries.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
+            // Meals already cooked took their ingredients out of the kitchen when they were cooked.
+            val uncooked = entries.filter { it.cookedOn == null }
+            val used = if (selected == null) uncooked else uncooked.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog)
             val extras = store.extras().filter { it.appliesTo(from, to) }
             // Recipes that can't be portioned come back scaled by servings (PlanProblem.ScaledByServings).
             // Extras are things to buy that no recipe needs; the builder never offsets them with inventory.
-            val demands = calc.demands(used, problems) + extras.map { it.toDemand() }
+            // What's in the kitchen counts toward recipe needs; regulars that are low or out go on the list.
+            val inventory = store.inventory()
+            val matches = store.confirmedMatches()
+            val demands = calc.demands(used, problems) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
             val list = ShoppingListBuilder(catalog).build(
                 demands, household.routing,
-                inventory = emptyList(), products = household.products,
+                inventory = InventoryStock.of(inventory, catalog, matches), products = household.products,
             )
             // The builder lists on-hand staples by name only; give them their food and what to use from home.
             val onHand = list.onHand.toSet()

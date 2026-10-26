@@ -117,6 +117,10 @@ object Kitchen {
         return build(store.inventory(), catalog, store::recipe, h, today, ThisPhone.personId(store, h), showEveryone(store))
     }
 
+    /** Changes that put bought shopping-list lines away, as [Purchases.fromListItem] reads them. */
+    fun putAwayChanges(store: Store, catalog: FoodCatalog, items: List<io.github.wellnoted.batchwise.core.shopping.ListItem>, today: IsoDate): List<Change> =
+        Purchases.changes(items.map { Purchases.fromListItem(it) }, store.inventory(), catalog, today, ::newId, store.confirmedMatches())
+
     /** Changes that put a hand-added item away: into a matching item, or as a new one in the usual place for its kind. */
     fun addChanges(store: Store, catalog: FoodCatalog, purchase: Purchase, today: IsoDate): List<Change> =
         Purchases.changes(listOf(purchase), store.inventory(), catalog, today, ::newId, store.confirmedMatches())
