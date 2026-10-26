@@ -9,6 +9,10 @@
             android:exported="true"
             android:label="Walmart link test"
             android:taskAffinity="io.github.wellnoted.batchwise.walmarttest" />
+        <!-- Debug builds only: a large invented library and replayed sync batches for timing screens. See PerfLab. -->
+        <receiver
+            android:name=".debug.PerfLab"
+            android:exported="true" />
     </application>
 
 </manifest>

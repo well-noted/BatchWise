@@ -22,6 +22,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +35,7 @@ import io.github.wellnoted.batchwise.container
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
@@ -53,8 +55,26 @@ fun appContainer(): AppContainer = LocalContext.current.container
 fun <T> rememberQuery(vararg keys: Any?, block: suspend AppContainer.() -> T): State<T?> {
     val c = appContainer()
     val version by c.store.changes.collectAsState()
+    val label = remember { QueryTiming.label() }
+    val shown = remember { QueryTiming.now() }
     return produceState<T?>(initialValue = null, version, *keys) {
-        value = withContext(Dispatchers.IO) { c.block() }
+        if (label == null) {
+            value = withContext(Dispatchers.IO) { c.block() }
+            return@produceState
+        }
+        val first = value == null
+        val asked = QueryTiming.now()
+        var ran = -1L
+        try {
+            value = withContext(Dispatchers.IO) {
+                val t0 = QueryTiming.now()
+                c.block().also { ran = QueryTiming.now() - t0 }
+            }
+            QueryTiming.log("query $label ${if (first) "first" else "rerun"} v=$version ran=${ran}ms waited=${QueryTiming.now() - asked - ran}ms" + if (first) " sinceShown=${QueryTiming.now() - shown}ms" else "")
+        } catch (e: CancellationException) {
+            QueryTiming.log("query $label cancelled v=$version ran=${ran}ms")
+            throw e
+        }
     }
 }
 
