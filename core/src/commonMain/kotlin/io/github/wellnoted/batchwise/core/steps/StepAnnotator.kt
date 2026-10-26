@@ -38,10 +38,31 @@ data class StepAnnotation(
 
 object StepAnnotator {
     private val SENTENCE = Regex("""(?<=[.!?])\s+""")
+    private const val UNIT = """(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b"""
     private val DURATION = Regex(
-        """(\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(\d+(?:\.\d+)?))?\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\b""",
+        """(\d+(?:\.\d+)?)(?:\s*(?:-|–|to|or)\s*(\d+(?:\.\d+)?))?\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\b""",
         RegexOption.IGNORE_CASE,
     )
+
+    // Times written in words ("an hour", "two to three minutes", "half an hour") are rewritten as digits before DURATION runs.
+    private val ONES = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+    private val TENS = mapOf("twenty" to 20, "thirty" to 30, "forty" to 40, "fifty" to 50, "sixty" to 60, "ninety" to 90)
+    private val NUMBER_WORDS = ONES.mapIndexed { i, w -> w to i + 1 }.toMap() + TENS
+    private val COMPOUND = Regex("""\b(${TENS.keys.joinToString("|")})[\s-]+(${ONES.take(9).joinToString("|")})\b""", RegexOption.IGNORE_CASE)
+    private val NUMBER_WORD = Regex("""\b(${NUMBER_WORDS.keys.joinToString("|")})\b""", RegexOption.IGNORE_CASE)
+    private val WORD_TIMES: List<Pair<Regex, String>> = listOf(
+        """\b(?:half an? hour|a half[ -]hour|half[ -]hour)\b""" to "30 minutes",
+        """\bhalf a minute\b""" to "30 seconds",
+        """\b(?:a|an|one) (minute|hour) or two\b""" to "1 to 2 $1s",
+        """\ba couple(?: of)?(?=\s+$UNIT)""" to "2",
+        """\ba few(?=\s+$UNIT)""" to "3",
+    ).map { (p, r) -> Regex(p, RegexOption.IGNORE_CASE) to r }
+    // Not "a second": that's usually "a second time".
+    private val A_UNIT = Regex("""\b(?:a|an)\s+(?=(?:minutes?|mins?|hours?|hrs?)\b)""", RegexOption.IGNORE_CASE)
+    private val AND_A_HALF = Regex("""(\d+)\s+and a half\s+($UNIT)|(\d+)\s+($UNIT)\s+and a half\b""", RegexOption.IGNORE_CASE)
+
+
     private val TEMP_F = Regex("""(\d{3})\s*°?\s*F\b""")
     private val TEMP_C = Regex("""(\d{2,3})\s*°\s*C\b""")
 
@@ -71,6 +92,17 @@ object StepAnnotator {
     private val ALTERNATIVE = Regex("""^(alternatively|or,? |if you prefer)""", RegexOption.IGNORE_CASE)
     private val HEAT = setOf(Equipment.OVEN, Equipment.STOVETOP, Equipment.MICROWAVE, Equipment.AIR_FRYER, Equipment.GRILL, Equipment.SLOW_COOKER, Equipment.PRESSURE_COOKER, Equipment.TOASTER)
 
+    /** [text] with spelled-out times as digits: "an hour and a half" → "1.5 hour", "two to three minutes" → "2 to 3 minutes". */
+    internal fun digitTimes(text: String): String {
+        var t = WORD_TIMES.fold(text) { acc, (re, r) -> re.replace(acc, r) }
+        t = COMPOUND.replace(t) { m -> (TENS.getValue(m.groupValues[1].lowercase()) + NUMBER_WORDS.getValue(m.groupValues[2].lowercase())).toString() }
+        t = NUMBER_WORD.replace(t) { m -> NUMBER_WORDS.getValue(m.groupValues[1].lowercase()).toString() }
+        t = A_UNIT.replace(t, "1 ")
+        return AND_A_HALF.replace(t) { m ->
+            if (m.groupValues[1].isNotEmpty()) "${m.groupValues[1]}.5 ${m.groupValues[2]}" else "${m.groupValues[3]}.5 ${m.groupValues[4]}"
+        }
+    }
+
     fun annotate(text: String): StepAnnotation {
         val sentences = text.trim().split(SENTENCE)
         val (alts, primary) = sentences.partition { ALTERNATIVE.containsMatchIn(it.trim()) }
@@ -79,7 +111,7 @@ object StepAnnotator {
         var min = 0.0
         var max = 0.0
         var any = false
-        for (m in DURATION.findAll(body)) {
+        for (m in DURATION.findAll(digitTimes(body))) {
             val lo = m.groupValues[1].toDouble()
             val hi = m.groupValues[2].ifEmpty { null }?.toDouble() ?: lo
             val perMinute = when (m.groupValues[3].lowercase().first()) {
