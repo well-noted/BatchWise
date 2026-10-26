@@ -79,6 +79,7 @@ import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.server.PortionResult
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.CreatePlanBody
@@ -138,6 +139,8 @@ private const val INSTRUCTIONS = """
 BatchWise is a household meal-prep planner. Use these tools to read and change its recipes, meal plan, inventory and shopping lists.
 - Dates are ISO yyyy-MM-dd. Occasions are ids from the person's day template (get_household lists them), such as breakfast, lunch, dinner, snack1. You can also use a new id for an extra meal.
 - Portions are computed per person from their calorie and macro targets. Never hand-scale recipes; ask get_recipe with people=… instead.
+- When someone says they had more or less than planned, record what they ate with set_portion: amounts for single ingredients ("4 eggs, same toast"), scale for the whole meal. Never edit the recipe for it. get_recipe with people shows what each line of their portion was.
+- Fast food, restaurant meals and meals from a photo stay set_meal with external_name and your real estimate of what was eaten, even when it's well over their target.
 - Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending.
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
@@ -719,6 +722,33 @@ object BatchWiseMcp {
                     attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
                 )
                 buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", Change.UpsertPlanEntry(entry))) }
+            },
+            ToolDef(
+                "set_portion",
+                "Record how much of a planned meal one person actually had, when it differs from their portion. Calories eaten follow it; the others at the meal keep theirs. " +
+                    "amounts changes single ingredients and leaves the rest of the portion as it was: give what they had in total of each (4 eggs where the portion had 3). Ingredients not named keep what was recorded; amounts=[] clears them all. " +
+                    "scale changes the whole portion as a multiple of it (1 is the portion sized to their targets, 1.5 half as much again). " +
+                    "get_recipe with people shows each line of a portion. Returns that person's portion and nutrients as they now stand.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false, needsFoods = true,
+                schema = {
+                    prop("entry_id", "string", "Entry id from get_plan")
+                    prop("person", "string", "Person id")
+                    prop("scale", "number", "Multiple of their whole portion, e.g. 1.5 for half as much again")
+                    putJsonObject("amounts") {
+                        put("type", "array")
+                        put("description", "What they had of single ingredients: [{ingredient (its name, or its index from get_recipe's lines), quantity (the total they had), unit (e.g. item, slice, g)}]")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                },
+                required = listOf("entry_id", "person"),
+            ) { a ->
+                val amounts = a.array("amounts")?.map { el ->
+                    val o = Args(el as? JsonObject ?: throw ToolInputException("each amount is an object"))
+                    val quantity = o.num("quantity") ?: throw ToolInputException("'quantity' is required")
+                    o.str("ingredient") to Quantity(quantity, unit(o.str("unit")))
+                }
+                val r = service.setPortion(p, a.str("entry_id"), a.str("person"), a.num("scale"), amounts)
+                ApiJson.encodeToJsonElement(PortionResult.serializer(), r)
             },
             ToolDef(
                 "create_plan",

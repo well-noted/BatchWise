@@ -331,6 +331,8 @@ class AssistantService(
             Otherwise:
             - Use get_household to learn who's who, their targets and the occasion ids before planning.
             - Portions are computed per person by BatchWise. Never hand-scale recipes.
+            - When someone says they had more or less than planned, record what they ate with set_portion: amounts for one ingredient ("4 eggs, same toast"), scale for the whole meal. Never edit the recipe for it.
+            - Fast food and meals from a photo stay set_meal with external_name and your real estimate, even when it's well over their target.
             - Keep replies short and concrete: say what you changed, with the key numbers.
             - If something is ambiguous (which day, who ate it), make a sensible assumption, say what you assumed, and offer to change it.
         """.trimIndent()
