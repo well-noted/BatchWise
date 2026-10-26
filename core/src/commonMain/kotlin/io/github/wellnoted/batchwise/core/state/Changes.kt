@@ -21,6 +21,7 @@ import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Drinks
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
@@ -137,6 +138,35 @@ sealed interface Change {
         override fun inverse(before: Snapshot): List<Change> {
             val was = before.library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
             return listOf(SetRecipePairings(recipeId, was.pairings))
+        }
+        override fun wholeRecords(before: Snapshot): List<Change> {
+            val now = apply(before).library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
+            return if (now == before.library.recipes.firstOrNull { it.id == recipeId }) emptyList() else listOf(UpsertRecipe(now))
+        }
+    }
+
+    /**
+     * Marks a recipe prepped in bulk or made fresh each time it's eaten (see
+     * [PrepStyle]). A missing recipe is left alone. Undo puts back the one it had.
+     */
+    @Serializable @SerialName("set_recipe_prep")
+    data class SetRecipePrep(val recipeId: String, val prep: PrepStyle) : Change {
+        override val domain get() = Domain.RECIPES
+        override fun describe() = when (prep) {
+            PrepStyle.BULK -> "Prep recipe $recipeId in bulk"
+            PrepStyle.FRESH -> "Make recipe $recipeId fresh each time"
+        }
+        override fun apply(s: Snapshot): Snapshot {
+            val i = s.library.recipes.indexOfFirst { it.id == recipeId }
+            if (i < 0) return s
+            val r = s.library.recipes[i]
+            if (r.prep == prep) return s
+            return s.copy(library = s.library.copy(recipes = s.library.recipes.toMutableList().also { it[i] = r.copy(prep = prep) }))
+        }
+        override fun keys(before: Snapshot) = setOf("recipe:$recipeId")
+        override fun inverse(before: Snapshot): List<Change> {
+            val was = before.library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
+            return listOf(SetRecipePrep(recipeId, was.prep))
         }
         override fun wholeRecords(before: Snapshot): List<Change> {
             val now = apply(before).library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()

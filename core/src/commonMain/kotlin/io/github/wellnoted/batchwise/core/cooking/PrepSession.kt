@@ -7,6 +7,7 @@ import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.shopping.Demand
@@ -52,7 +53,9 @@ data class PrepSession(
     companion object {
         /**
          * A session for these recipes, cooked for all their [plan] entries
-         * between [from] and [to]. Recipes with no entries in the range are left out.
+         * between [from] and [to]. Recipes with no entries in the range are left out,
+         * and so are recipes made fresh ([PrepStyle.FRESH]): they're cooked on
+         * the day, not ahead, so a note names them instead.
          */
         fun build(
             recipeIds: List<String>,
@@ -65,13 +68,18 @@ data class PrepSession(
         ): PrepSession {
             val calc = PlanCalculator(household, load, catalog)
             val problems = mutableListOf<PlanProblem>()
-            val planned = plan.filter { it.date in from..to && (it.source as? MealSource.FromRecipe)?.recipeId in recipeIds }
+            val fresh = recipeIds.distinct().mapNotNull(load).filter { it.prep == PrepStyle.FRESH }
+            val freshIds = fresh.map { it.id }.toSet()
+            val inRange = plan.filter { it.date in from..to && (it.source as? MealSource.FromRecipe)?.recipeId in recipeIds }
+            val freshNote = fresh.filter { r -> inRange.any { (it.source as MealSource.FromRecipe).recipeId == r.id } }
+                .takeIf { it.isNotEmpty() }?.let { listOf("Made fresh on the day: ${it.joinToString { r -> r.title }}.") }.orEmpty()
+            val planned = inRange.filter { (it.source as MealSource.FromRecipe).recipeId !in freshIds }
             // Meals already cooked (e.g. in an earlier session) aren't cooked again.
             val entries = planned.filter { it.cookedOn == null }
             val alreadyCooked = planned.size - entries.size
             val demands = calc.demands(entries, problems)
 
-            val recipes = recipeIds.distinct().mapNotNull { id ->
+            val recipes = recipeIds.distinct().filter { it !in freshIds }.mapNotNull { id ->
                 val recipe = load(id) ?: return@mapNotNull null
                 val mine = entries.filter { (it.source as MealSource.FromRecipe).recipeId == id }.sortedBy { it.date }
                 if (mine.isEmpty()) return@mapNotNull null
@@ -110,7 +118,7 @@ data class PrepSession(
 
             val schedule = CookScheduler.schedule(recipes.map { it.recipe })
             val cookedNote = if (alreadyCooked > 0) listOf("$alreadyCooked planned meal${if (alreadyCooked == 1) " was" else "s were"} already cooked, so ${if (alreadyCooked == 1) "it's" else "they're"} left out.") else emptyList()
-            return PrepSession(recipes, gather, prep, schedule, problems.map(::describe).distinct() + cookedNote)
+            return PrepSession(recipes, gather, prep, schedule, problems.map(::describe).distinct() + cookedNote + freshNote)
         }
 
         /** A problem in the words the shopping list uses. */
