@@ -99,7 +99,8 @@ class PlanView(
                     e, recipeId,
                     recipe?.title ?: (e.source as? MealSource.External)?.name ?: "Missing recipe",
                     recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
-                    cookDay = recipeId != null && firstDay[recipeId] == e.date,
+                    // Once cooked, the day it was cooked; until then, the first day it's planned in view.
+                    cookDay = recipeId != null && (e.cookedOn?.let { it == e.date } ?: (firstDay[recipeId] == e.date)),
                     logged = external != null,
                 )
             }

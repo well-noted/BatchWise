@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,8 +39,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.steps.Phase
+import io.github.wellnoted.batchwise.data.Cook
 import io.github.wellnoted.batchwise.data.PlanView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.cooking.SessionRecipe
 
@@ -53,13 +60,22 @@ private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A54
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
-    val data by rememberQuery(recipeIds, from, to) { Triple(PrepSession.build(recipeIds, from, to, store.planEntries(from, to), store::recipe, store.household() ?: Household(), catalog), store.household() ?: Household(), WeightUnits.of(store) to store.avatars()) }
+    val data by rememberQuery(recipeIds, from, to) {
+        val entries = store.planEntries(from, to)
+        // Core leaves cooked meals out of the session; the phone lists those recipes as ticked off.
+        val portioned = entries.filter { it.cookedOn != null }.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }
+            .distinct().filter { it in recipeIds }.mapNotNull(store::recipe).map { it.title }
+        Triple(PrepSession.build(recipeIds, from, to, entries, store::recipe, store.household() ?: Household(), catalog), store.household() ?: Household(), Triple(WeightUnits.of(store), store.avatars(), portioned))
+    }
+    var cookNotes by remember { mutableStateOf(emptyList<String>()) }
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
     val done = remember { mutableStateListOf<String>() }
     var portioning by rememberSaveable { mutableStateOf<String?>(null) }
 
     ScreenScaffold("Prep session", onBack) { pad ->
         val (s, household, extra) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        val (units, avatars) = extra
+        val (units, avatars, portionedTitles) = extra
         val color = s.recipes.mapIndexed { i, r -> r.recipe.id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
         fun tick(key: String) { if (key in done) done.remove(key) else done.add(key) }
         fun amount(q: io.github.wellnoted.batchwise.core.units.Quantity?) = q?.let { Measures.amount(it, units) }
@@ -72,11 +88,18 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                     "${s.recipes.size} recipe${if (s.recipes.size == 1) "" else "s"} · about ${minutes(t)}" + if (seq > t) " (${minutes(seq)} one after another)" else "",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                s.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+                s.notes.filter { !it.contains("already cooked") }.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+                cookNotes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
             }
 
             // Recipes, each with its own portion calculator.
             item { Section("Recipes") }
+            items(portionedTitles, key = { "done/$it" }) { title ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("$title · portioned, containers are in the Kitchen", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             items(s.recipes, key = { "r/" + it.recipe.id }) { r ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -156,7 +179,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             }
             item {
                 HorizontalDivider()
-                Text("Portion each recipe when it's done: weigh the cooked batch and the calculator splits it by person.",
+                Text("Portion each recipe when it's done: weigh the cooked batch and the calculator splits it by person. Portioned marks the meals cooked and puts the containers in the Kitchen.",
                     Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     s.recipes.forEach { r -> AssistChip({ portioning = r.recipe.id }, label = { Text("Portion ${r.recipe.title}", maxLines = 1) }, leadingIcon = { Icon(Icons.Outlined.Scale, null) }) }
@@ -171,6 +194,19 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                 if (r.sharesByTarget) "${r.recipe.title}: split by each person's calorie target, since it has no nutrition to portion by."
                 else "${r.recipe.title}: split by each person's portion calories.",
                 units, onDismiss = { portioning = null },
+                save = PortionSave("Portioned") { grams, eatingNow ->
+                    portioning = null
+                    scope.launch {
+                        val today = Dates.today().toString()
+                        val plan = withContext(Dispatchers.IO) {
+                            Cook.withEatingNow(Cook.plan(c.store, c.catalog, r.entries.map { it.id }, today, grams?.let { mapOf(r.recipe.id to it) }.orEmpty()), eatingNow, r.entries, today)
+                        }
+                        val id = withContext(Dispatchers.IO) { Cook.commit(c.store, plan, "Cooked ${r.recipe.title}") }
+                        val made = Cook.madeText(plan)
+                        cookNotes = plan.notes
+                        UndoBus.offer("${r.recipe.title}: $made", id)
+                    }
+                },
             )
         }
     }

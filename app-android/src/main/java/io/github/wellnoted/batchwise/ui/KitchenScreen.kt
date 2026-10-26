@@ -80,7 +80,7 @@ import java.time.ZoneOffset
 
 /** What's in the fridge, freezer and pantry, and the prepped meals. */
 @Composable
-fun KitchenScreen(onProfile: () -> Unit) {
+fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val view by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) }
@@ -112,7 +112,12 @@ fun KitchenScreen(onProfile: () -> Unit) {
                 items(v.useSoon, key = { "soon:" + it.item.id }) { ItemRow(it, v, actions) }
             }
             if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) {
-                header("Prepped meals")
+                item(key = "h:Prepped meals") {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Prepped meals", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = onPrepped) { Text("See all") }
+                    }
+                }
                 items(v.prepped, key = { "prep:" + it.item.id }) { ItemRow(it, v, actions) }
                 v.others.forEach { g ->
                     val expanded = g.personId in openGroups
@@ -161,6 +166,66 @@ fun KitchenScreen(onProfile: () -> Unit) {
             val today = Dates.today().toString()
             val id = withContext(Dispatchers.IO) { c.store.commit("Add ${p.name}", Kitchen.addChanges(c.store, c.catalog, p, today)) }
             UndoBus.offer("Added ${p.name}", id)
+        }
+    }
+}
+
+/**
+ * The prepped meals: every container this phone shows, in the fridge and the
+ * freezer, who it's for, a use-by colour and one-tap freeze or thaw. Other
+ * people's (with "Show everyone's leftovers" on) are folded per person.
+ */
+@Composable
+fun PreppedMealsScreen(onBack: () -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) to WeightUnits.of(store) }
+    var open by remember { mutableStateOf<Kitchen.Row?>(null) }
+    var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+
+    ScreenScaffold("Prepped meals", onBack) { pad ->
+        val (v, units) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        if (v.prepped.isEmpty() && v.others.isEmpty()) return@ScreenScaffold EmptyState(
+            "No prepped meals",
+            "Portion a recipe in a prep session, or from a recipe's portion calculator, and its containers show here.",
+            Modifier.padding(pad),
+        )
+        val actions = RowActions(
+            onOpen = { open = it },
+            onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
+            onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
+        )
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+            listOf(StorageLocation.FRIDGE, StorageLocation.FREEZER).forEach { loc ->
+                val rows = v.prepped.filter { it.item.location == loc }
+                if (rows.isNotEmpty()) {
+                    val n = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
+                    header("${loc.title} · $n meal${if (n == 1) "" else "s"}")
+                    items(rows, key = { "prep:" + it.item.id }) { ItemRow(it, v, actions, who = true, units = units) }
+                }
+            }
+            val elsewhere = v.prepped.filter { it.item.location != StorageLocation.FRIDGE && it.item.location != StorageLocation.FREEZER }
+            if (elsewhere.isNotEmpty()) {
+                header("Elsewhere")
+                items(elsewhere, key = { "prep:" + it.item.id }) { ItemRow(it, v, actions, who = true, units = units) }
+            }
+            if (v.others.isNotEmpty()) header("Everyone else")
+            v.others.forEach { g ->
+                val expanded = g.personId in openGroups
+                item(key = "group:" + g.personId) {
+                    ListItem(
+                        headlineContent = { Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}") },
+                        supportingContent = { Text(g.rows.firstOrNull()?.let { "Soonest: ${it.useByText()}" } ?: "") },
+                        trailingContent = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show") },
+                        modifier = Modifier.clickable { openGroups = if (expanded) openGroups - g.personId else openGroups + g.personId },
+                    )
+                }
+                if (expanded) items(g.rows, key = { "other:" + it.item.id }) { ItemRow(it, v, actions, who = true, units = units) }
+            }
+        }
+        open?.let { r ->
+            val live = (v.prepped + v.others.flatMap { it.rows }).firstOrNull { it.item.id == r.item.id }
+            if (live == null) open = null else ItemSheet(live, v.today, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
         }
     }
 }
@@ -232,8 +297,12 @@ internal fun useByColor(r: Kitchen.Row): Color {
     }
 }
 
+/**
+ * One row. [who] always names whose container a leftover is (the prepped-meals
+ * screen); otherwise only when everyone's show. [units] adds a container's weight.
+ */
 @Composable
-private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions) {
+private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null) {
     val item = r.item
     val counted = item.count != null
     ListItem(
@@ -241,7 +310,9 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions) {
         headlineContent = { Text(r.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             val parts = listOfNotNull(
-                if (item.isLeftover && v.showEveryone) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
+                // Whose it is, wherever more than this phone's own can show.
+                if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
+                units?.let { u -> item.portionGrams?.let { Measures.weight(it, u) + " each" } },
                 // In the use-soon and prepped lists the place isn't in a header.
                 if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true) item.location.title else null,
                 levelText(item.level),

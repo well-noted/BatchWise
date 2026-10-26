@@ -134,7 +134,15 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                 MealCard(
                     e, v, who?.id,
                     onOpen = { onOpenEntry(e) },
-                    onEaten = { on -> who?.let { p -> scope.launch(Dispatchers.IO) { c.store.setEaten(e.entry, p.id, on) } } },
+                    onEaten = { on ->
+                        who?.let { p ->
+                            scope.launch {
+                                val id = withContext(Dispatchers.IO) { c.store.setEaten(e.entry, p.id, on) }
+                                // Eating a meal cooked ahead takes its container out of the Kitchen.
+                                if (on && e.entry.fromContainer) UndoBus.offer("Ate ${e.title}: one container out", id)
+                            }
+                        }
+                    },
                     onSwap = { onPick(PickTarget(e.entry.date, e.entry.occasionId, e.entry.id)) },
                     onRemove = {
                         scope.launch {

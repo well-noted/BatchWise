@@ -2,10 +2,13 @@ package io.github.wellnoted.batchwise.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -30,10 +33,17 @@ private enum class WeighIn(val label: String) { GRAMS("Grams"), OUNCES("Ounces")
 private const val G_PER_OZ = 28.349523125
 
 /**
+ * Saving a portioned batch to the Kitchen. [onSave] gets the weighed grams
+ * (null when nothing was weighed) and who is eating a portion now.
+ */
+internal class PortionSave(val label: String, val onSave: (grams: Double?, eatingNow: Set<String>) -> Unit)
+
+/**
  * Weigh the cooked batch, and each person's containers get their share:
  * "Thomas eats 1 lb 3.8 oz per portion over 2 days". Works for food already
  * made and for recipes with no nutrition yet.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PortionCalculatorDialog(
     shares: List<CookedSplit.Share>,
@@ -42,7 +52,9 @@ internal fun PortionCalculatorDialog(
     basis: String,
     units: WeightUnits,
     onDismiss: () -> Unit,
+    save: PortionSave? = null,
 ) {
+    var eatingNow by rememberSaveable { mutableStateOf(setOf<String>()) }
     var unit by rememberSaveable { mutableStateOf(if (units == WeightUnits.OUNCES) WeighIn.POUNDS else WeighIn.GRAMS) }
     var first by rememberSaveable { mutableStateOf("") }
     var second by rememberSaveable { mutableStateOf("") }
@@ -63,7 +75,11 @@ internal fun PortionCalculatorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = {
+            if (save == null) TextButton(onClick = onDismiss) { Text("Done") }
+            else TextButton(onClick = { save.onSave(grams.takeIf { it > 0 }, eatingNow) }) { Text(save.label) }
+        },
+        dismissButton = if (save == null) null else ({ TextButton(onClick = onDismiss) { Text("Close") } }),
         title = { Text("Portion calculator") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -95,6 +111,15 @@ internal fun PortionCalculatorDialog(
                     }
                 }
                 if (portions.isNotEmpty()) Text(basis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (save != null) {
+                    Text("Eating one now", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        shares.forEach { sh ->
+                            val on = sh.personId in eatingNow
+                            FilterChip(on, { eatingNow = if (on) eatingNow - sh.personId else eatingNow + sh.personId }, label = { Text(nameOf(sh.personId)) })
+                        }
+                    }
+                }
             }
         },
     )

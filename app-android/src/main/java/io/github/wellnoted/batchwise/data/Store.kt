@@ -9,6 +9,7 @@ import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.matching.Candidate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -518,6 +519,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun planEntries(from: IsoDate, to: IsoDate): List<PlanEntry> =
         q.planEntriesBetween(from, to).executeAsList().map { AppJson.decodeFromString(PlanEntry.serializer(), it) }
 
+    fun planEntry(id: String): PlanEntry? = q.planEntryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlanEntry.serializer(), it) }
+
     // ---- Extra list items ----
 
     /** Things to buy that no recipe needs, for every list they apply to. */
@@ -555,9 +558,25 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun eaten(from: IsoDate, to: IsoDate): Set<Pair<String, String>> =
         q.eatenBetween(from, to).executeAsList().map { it.entry_id to it.person_id }.toSet()
 
-    /** Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone. */
-    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? =
-        commit(if (on) "Ate ${entry.occasionId} on ${entry.date}" else "Hadn't eaten ${entry.occasionId} on ${entry.date}", listOf(Change.SetEaten(entry.id, personId, entry.date, on)))
+    /**
+     * Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone.
+     * A meal cooked ahead takes its container out of the fridge too (core's [Leftovers.eatenChanges]); unmarking puts it back.
+     */
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? {
+        // The stored entry, so a cook since the screen loaded counts.
+        val current = planEntry(entry.id) ?: entry
+        val snapshot = Snapshot(
+            data = HouseholdData(
+                household = household() ?: Household(),
+                plan = listOf(current),
+                inventory = inventory(),
+                eaten = listOfNotNull(q.eatenMark(current.id, personId).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) }),
+            ),
+        )
+        val changes = Leftovers.eatenChanges(current, personId, on, snapshot)
+        val container = if (changes.size > 1) if (on) " from a container" else ", container back" else ""
+        return commit((if (on) "Ate ${current.occasionId} on ${current.date}" else "Hadn't eaten ${current.occasionId} on ${current.date}") + container, changes)
+    }
 
     /**
      * Marks made before they synced lived only on this phone. Logs them once as changes so

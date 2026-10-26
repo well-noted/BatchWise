@@ -90,6 +90,7 @@ import io.github.wellnoted.batchwise.data.Categories
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.Planning
+import io.github.wellnoted.batchwise.data.Cook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -490,6 +491,22 @@ fun RecipeDetailScreen(
                 if (byPortion) "Split by each person's portion calories." else "Split by each person's calorie target for this meal" +
                     if (!m.portionable) ", since this recipe has no nutrition yet." else ".",
                 m.units, onDismiss = { weighing = false },
+                // Cooked outside a prep session: the week's planned meals from today, or the whole recipe as shared containers.
+                save = PortionSave("Add to the kitchen") { grams, eatingNow ->
+                    weighing = false
+                    scope.launch {
+                        val today = Dates.today().toString()
+                        val (id, made) = withContext(Dispatchers.IO) {
+                            val entries = c.store.planEntries(today, m.monday.plusDays(6).toString())
+                                .filter { (it.source as? MealSource.FromRecipe)?.recipeId == m.recipe.id && it.cookedOn == null }
+                            val plan = if (entries.isNotEmpty()) {
+                                Cook.withEatingNow(Cook.plan(c.store, c.catalog, entries.map { it.id }, today, grams?.let { mapOf(m.recipe.id to it) }.orEmpty()), eatingNow, entries, today)
+                            } else Cook.planUnplanned(c.store, c.catalog, m.recipe, today, eatingNow.size)
+                            Cook.commit(c.store, plan, "Cooked ${m.recipe.title}") to Cook.madeText(plan)
+                        }
+                        UndoBus.offer("${m.recipe.title}: $made", id)
+                    }
+                },
             )
         }
         if (adding) {

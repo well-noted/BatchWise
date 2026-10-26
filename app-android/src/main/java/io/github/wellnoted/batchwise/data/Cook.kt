@@ -1,0 +1,97 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.food.FoodCatalog
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.IsoDate
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.inventory.CookPlan
+import io.github.wellnoted.batchwise.core.inventory.Cooking
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Snapshot
+import kotlin.math.roundToInt
+
+/**
+ * A prep session's "Done": core's [Cooking.cookEntries] works out what came
+ * out of the inventory and which containers go in, and the phone commits it
+ * as one batch so one undo puts it all back.
+ */
+object Cook {
+    /**
+     * What cooking [entryIds] on [on] does. [cookedGrams] (recipe id → weight
+     * of the finished batch, from the portion calculator) sizes each container.
+     * Loads only what core reads: those entries, their recipes, the household,
+     * the inventory and the match memory.
+     */
+    fun plan(store: Store, catalog: FoodCatalog, entryIds: List<String>, on: IsoDate, cookedGrams: Map<String, Double> = emptyMap()): CookPlan {
+        val entries = entryIds.distinct().mapNotNull(store::planEntry)
+        val recipes = entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
+        val snapshot = Snapshot(
+            library = BatchWiseDocument(recipes = recipes),
+            data = HouseholdData(
+                household = store.household() ?: Household(),
+                plan = entries,
+                inventory = store.inventory(),
+                ingredientMatches = store.confirmedMatches(),
+            ),
+        )
+        return Cooking.cookEntries(entryIds, on, snapshot, catalog, cookedGrams)
+    }
+
+    /**
+     * Cooking [recipe] when it isn't planned: the whole recipe as written, with
+     * a container per serving (anyone's) except the [eatingNow] ones.
+     */
+    fun planUnplanned(store: Store, catalog: FoodCatalog, recipe: Recipe, on: IsoDate, eatingNow: Int = 0): CookPlan {
+        val snapshot = Snapshot(
+            data = HouseholdData(household = store.household() ?: Household(), inventory = store.inventory(), ingredientMatches = store.confirmedMatches()),
+        )
+        val containers = (recipe.servings.roundToInt() - eatingNow).coerceAtLeast(0)
+        return Cooking.cookRecipe(recipe, recipe.servings, on, snapshot, catalog, leftovers = containers)
+    }
+
+    /**
+     * [plan]'s changes with [people] eating a portion now, in the same batch so
+     * one undo covers both. Someone with the meal planned on [on] has it marked
+     * eaten (it was never boxed up); anyone else's comes out of their new
+     * container, fridge first.
+     */
+    fun withEatingNow(plan: CookPlan, people: Set<String>, entries: List<PlanEntry>, on: IsoDate): CookPlan {
+        var changes = plan.changes
+        var leftovers = plan.leftovers
+        for (pid in people) {
+            val today = entries.firstOrNull { it.date == on && it.attendees.any { a -> a.personId == pid } }
+            if (today != null) {
+                changes = changes + Change.SetEaten(today.id, pid, on, true)
+                continue
+            }
+            val box = plan.leftovers.filter { it.personId == pid }.minByOrNull { it.location == StorageLocation.FREEZER } ?: continue
+            changes = changes.mapNotNull { c ->
+                when {
+                    c is Change.UpsertInventoryItem && c.item.id == box.id -> {
+                        val left = (c.item.quantity?.amount ?: 1.0) - 1
+                        if (left <= 1e-9) null else c.copy(item = c.item.copy(quantity = c.item.quantity?.copy(amount = left)))
+                    }
+                    c is Change.AdjustInventory && c.id == box.id -> if (c.by - 1 <= 1e-9) null else c.copy(by = c.by - 1)
+                    else -> c
+                }
+            }
+            leftovers = leftovers.mapNotNull { if (it.id != box.id) it else it.adjusted(-1.0).takeIf { b -> (b.quantity?.amount ?: 0.0) > 1e-9 } }
+        }
+        return plan.copy(changes = changes, leftovers = leftovers)
+    }
+
+    /** Commits [plan]; the log id, for undo. */
+    fun commit(store: Store, plan: CookPlan, summary: String): Long? = if (plan.changes.isEmpty()) null else store.commit(summary, plan.changes)
+
+    /** "2 containers in the fridge, 1 in the freezer". */
+    fun madeText(plan: CookPlan): String {
+        val by = plan.leftovers.groupBy { it.location }.mapValues { (_, items) -> items.sumOf { it.quantity?.amount ?: 1.0 }.roundToInt() }
+        if (by.isEmpty()) return "No containers"
+        return by.entries.joinToString(", ") { (where, n) -> "$n container${if (n == 1) "" else "s"} in the ${where.name.lowercase()}" }
+    }
+}
