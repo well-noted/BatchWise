@@ -59,6 +59,26 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = before.library.recipes.restore { it.id == id }.map { (r, i) -> UpsertRecipe(r, i) }
     }
 
+    /**
+     * Points a recipe at its photo by the SHA-256 of the image bytes (see [ImageHash]), or clears
+     * it when [sha256] is null. A pointer of its own rather than [Recipe.imageRef], which holds
+     * where an import found a picture and would be overwritten by any whole-recipe edit.
+     */
+    @Serializable @SerialName("set_recipe_image")
+    data class SetRecipeImage(val recipeId: String, val sha256: String?) : Change {
+        init {
+            require(sha256 == null || ImageHash.isValid(sha256)) { "sha256 must be 64 lowercase hex characters" }
+        }
+        override val domain get() = Domain.RECIPES
+        override fun describe() = if (sha256 == null) "Remove the photo of recipe $recipeId" else "Set the photo of recipe $recipeId"
+        override fun apply(s: Snapshot): Snapshot {
+            val images = if (sha256 == null) s.data.recipeImages - recipeId else s.data.recipeImages + (recipeId to sha256)
+            return s.copy(data = s.data.copy(recipeImages = images))
+        }
+        override fun keys(before: Snapshot) = setOf("recipe-image:$recipeId")
+        override fun inverse(before: Snapshot) = listOf(SetRecipeImage(recipeId, before.data.recipeImages[recipeId]))
+    }
+
     @Serializable @SerialName("upsert_food")
     data class UpsertFood(val food: Food, val position: Int? = null) : Change {
         override val domain get() = Domain.RECIPES
