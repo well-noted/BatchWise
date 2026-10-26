@@ -42,7 +42,7 @@ class AppContainer(context: Context) {
     val imagesDir = File(app.filesDir, "images")
 
     /** The in-app assistant's conversation, kept while the app runs. */
-    val agent by lazy { io.github.wellnoted.batchwise.agent.AgentSession(store, catalog, matching) }
+    val agent by lazy { io.github.wellnoted.batchwise.agent.AgentSession(store, catalog, matching, imagesDir = imagesDir) }
 
     init {
         // Every logged edit goes to the server shortly after, when sync is set up.

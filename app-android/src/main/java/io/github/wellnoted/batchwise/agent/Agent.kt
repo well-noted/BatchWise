@@ -193,11 +193,16 @@ class AgentSession(
     private val store: Store,
     catalog: io.github.wellnoted.batchwise.data.AppCatalog,
     matching: io.github.wellnoted.batchwise.data.Matching,
+    /** Where recipe pictures live; a photo sent with a turn becomes the picture of a recipe saved in it. */
+    private val imagesDir: java.io.File? = null,
     /** Which provider to use; tests pass a scripted one. */
     private val providerFor: (AgentSettings, ProviderKind) -> Result<ChatProvider> = { s, k -> s.provider(k) },
 ) {
     val settings = AgentSettings(store)
     private val tools = AgentTools(store, catalog, matching)
+
+    /** Recipes the assistant saved in the turn now running. */
+    private val savedThisTurn = mutableListOf<String>()
     private val history = mutableListOf<Turn>()
     private var bridgeSession: String? = null
 
@@ -306,9 +311,16 @@ class AgentSession(
         _busy.value = true
         val prior = transcript()
         emit(ChatItem.User(text, thumbnails))
+        savedThisTurn.clear()
         try {
             val c = _choice.value
             if (c.mode == AgentMode.SERVER) sendViaServer(c, text, images, prior) else sendViaApi(c, text, images)
+            // The photo sent with the message becomes the picture of a recipe saved in this turn.
+            val photo = thumbnails.firstOrNull()?.let { java.io.File(it) }
+            if (photo != null && imagesDir != null && savedThisTurn.isNotEmpty()) {
+                io.github.wellnoted.batchwise.data.ChatPhotos.attach(store, imagesDir, savedThisTurn, photo)
+                    .forEach { emit(ChatItem.Action("Used your photo for $it", null, false)) }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -336,6 +348,9 @@ class AgentSession(
                     val results = calls.map { call ->
                         val out = tools.execute(call.name, call.input)
                         emit(ChatItem.Action(out.summary, out.undoId, out.isError))
+                        if (call.name == "save_recipe" && !out.isError) {
+                            ((out.result as? kotlinx.serialization.json.JsonObject)?.get("saved") as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { savedThisTurn += it }
+                        }
                         out.prices?.let { emit(ChatItem.Prices(System.nanoTime(), it)) }
                         Part.ToolResult(call.id, call.name, out.result.toString(), out.isError)
                     }
@@ -423,6 +438,8 @@ class AgentSession(
     private fun deliver(res: BridgeTurnResponse, c: Choice) {
         bridgeSession = res.sessionId
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
+        res.actions.filter { !it.isError && (it.tool?.endsWith("save_recipe") == true || it.tool?.endsWith("fork_recipe") == true || it.summary.startsWith("Save recipe")) }
+            .mapNotNullTo(savedThisTurn) { io.github.wellnoted.batchwise.data.ChatPhotos.savedIdFromSummary(it.summary) }
         // The server saves prices as a proposal, never directly.
         if (res.actions.any { it.tool?.endsWith("record_prices") == true && !it.isError }) emit(ChatItem.Notice("The prices are waiting for approval in Proposals."))
         val agent = res.agent ?: c.provider
@@ -482,6 +499,7 @@ class AgentSession(
 
             Recipes:
             - Steps say what to do, never how much ("toast the bread", "crack the eggs"): quantities live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make steps fit. Keep steps short, one action each.
+            - A photo sent with the message becomes the picture of a recipe you save in that turn, so there's no need to ask for one.
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
 

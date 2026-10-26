@@ -109,4 +109,29 @@ class AgentTest {
         assertTrue("unknown foodId" in result.content, result.content)
         assertEquals(null, store.recipe("x"))
     }
+
+    @Test
+    fun thePhotoSentBecomesTheSavedRecipesPicture() {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, testFoods())
+        val dir = java.nio.file.Files.createTempDirectory("bw-chat").toFile()
+        val thumb = java.io.File(dir, "thumb.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val images = java.io.File(dir, "images")
+        val provider = ScriptedProvider(
+            listOf(
+                listOf(Part.ToolCall("t1", "save_recipe", obj("""{"recipe":{"id":"egg-toast","title":"Egg toast","servings":1,"ingredients":[],"steps":[{"text":"Toast the bread."}]}}"""))),
+                listOf(Part.Text("Saved.")),
+            ),
+        )
+        val session = AgentSession(store, catalog, Matching(store, catalog), imagesDir = images) { _, _ -> Result.success(provider) }
+        session.send("Save this as a breakfast recipe", listOf(Part.Image("aGVsbG8=")), listOf(thumb.path))
+
+        val path = store.imagePath("egg-toast")!!
+        assertTrue(java.io.File(path).readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+        assertTrue(session.items.value.any { it is ChatItem.Action && it.summary == "Used your photo for Egg toast" })
+
+        // A recipe that already has a picture keeps it; the server's summaries name the saved id.
+        assertTrue(io.github.wellnoted.batchwise.data.ChatPhotos.attach(store, images, listOf("egg-toast"), thumb).isEmpty())
+        assertEquals("fried-egg-toast", ChatPhotos.savedIdFromSummary("Save recipe 'Fried Egg Toast' (fried-egg-toast)"))
+    }
 }
