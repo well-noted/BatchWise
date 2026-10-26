@@ -36,6 +36,8 @@ import io.github.wellnoted.batchwise.server.pendingDecisions
 import io.github.wellnoted.batchwise.server.saveInventoryItems
 import io.github.wellnoted.batchwise.server.setInventoryLevels
 import io.github.wellnoted.batchwise.server.setUseBy
+import io.github.wellnoted.batchwise.server.thawPlan
+import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.server.web.parseLevel
 import io.github.wellnoted.batchwise.server.web.parseLocation
 import io.github.wellnoted.batchwise.core.importing.web.SchemaOrgRecipeParser
@@ -128,6 +130,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - "I just bought…", a receipt or a scanned barcode: add_purchase, one call for the whole trip. lookup_barcode says what a barcode is.
 - When the user cooks, call record_cooking: it takes what the recipes used out of the inventory, marks the planned meals cooked, and boxes portions for later days as leftovers (frozen when they'd outlast the fridge). When they eat a meal cooked ahead or a leftover, call mark_eaten so its container comes out.
 - "What can I make tonight?": what_can_i_cook (ready, or one or two things missing). Before planning, look at expiring_soon and favour recipes that use those items; create_plan does too, and fills meals from leftovers nobody has planned. Suggest freezing what won't be used in time.
+- Thawing: thaw_plan lists what to move from the freezer to the fridge and by when (the evening before, earlier for a whole bird or a roast). Pass the user's local time as now. In the evening, or when asked "what do I need to take out?", tell them what's due; once they've moved it, apply each step with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice instead.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
@@ -895,6 +898,19 @@ object BatchWiseMcp {
                 schema = { stringArray("ids", "Item ids") },
                 required = listOf("ids"),
             ) { a -> encodeResult(service.markChecked(p, a.strings("ids"))) },
+            ToolDef(
+                "thaw_plan",
+                "What to take out of the freezer, and when, for the meals planned from `from` to `to`: raw ingredients recipes need (after what's already in the fridge) and frozen leftover containers planned as meals. " +
+                    "Each step has the item id, the meals it's for, how much to move (count, or null for all of it), moveBy (yyyy-MM-ddTHH:mm: the evening before, earlier for slow things like a whole bird), " +
+                    "latest, thawHours and status (planned, due, too_late, with a quickThaw suggestion). fromFrozen lists frozen food that goes in without thawing. " +
+                    "When the user has moved something, apply it with move_inventory (id, to, count).",
+                Domain.INVENTORY, Access.READ, readOnly = true,
+                schema = {
+                    prop("from", "string", "First day, yyyy-MM-dd (default today)")
+                    prop("to", "string", "Last day, yyyy-MM-dd (default two days after from; at most 31 days)")
+                    prop("now", "string", "The user's local time, yyyy-MM-ddTHH:mm, so due and too-late are right (default the server's clock)")
+                },
+            ) { a -> ApiJson.encodeToJsonElement(ThawSchedule.serializer(), service.thawPlan(p, a.strOrNull("from"), a.strOrNull("to"), a.strOrNull("now"))) },
             ToolDef(
                 "inventory_check",
                 "A short inventory check: the few questions worth asking now (past its use-by, open a while, not seen in a while), most pressing first, each with its item id and a question to put to the user. Ask them together, then apply the answers.",

@@ -341,6 +341,7 @@ The server lists only the tools a token's scopes allow.
 | `adjust_inventory`, `set_inventory_level`, `move_inventory`, `set_use_by`, `mark_inventory_checked` | Targeted edits: units used or added ("used 2 eggs"), opened / low / out / back in stock, freezing or thawing (all or some units), a printed or corrected use-by (or an agent's estimate), and "still have it". Each only touches what it says, so a proposal approved later never undoes someone else's edit. |
 | `add_purchase`, `lookup_barcode` | Put a shopping trip away in one change: each purchase joins an item that keeps or becomes a new one dated today, in the usual place for its kind. Barcodes find or create their food from Open Food Facts. |
 | `inventory_check`, `expiring_soon` | The few questions worth asking now (past its use-by, open a while, not seen in a while), and what to use within a few days with recipes that use it and what to freeze |
+| `thaw_plan` | What to move from the freezer to the fridge, and by when, for the meals planned from `from` to `to`: raw ingredients and frozen leftovers, each with its meals, how much (all or some units), `moveBy` (the evening before, earlier for slow things) and too-late advice. Acting on it is `move_inventory`. See [Inventory](#inventory) (Thawing). |
 | `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
 | `record_cooking`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
@@ -373,7 +374,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Products | `GET /products/search?q=&store=` · `GET /foods/unmapped?from=&to=` |
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` · `POST /plan/generate` (see [Create plan](#create-plan)) |
-| Inventory | `GET /inventory` (the items as stored) · `GET /inventory/view?location=&within=&includeOut=` (with use-by estimates, soonest first) · `PUT /inventory/{id}` · `DELETE /inventory/{id}` · `POST /inventory/{id}/adjust {"by": -1}` · `POST /inventory/{id}/level {"level": "opened"}` · `POST /inventory/{id}/move {"to": "freezer", "count": 2}` · `POST /inventory/{id}/expiry {"expires": "2026-11-02", "estimated": false}` · `POST /inventory/checked {"ids": […]}` · `POST /inventory/purchases {"items": […]}` · `POST /inventory/link?apply=` · `GET /inventory/check?limit=` · `GET /inventory/expiring?days=` |
+| Inventory | `GET /inventory` (the items as stored) · `GET /inventory/view?location=&within=&includeOut=` (with use-by estimates, soonest first) · `PUT /inventory/{id}` · `DELETE /inventory/{id}` · `POST /inventory/{id}/adjust {"by": -1}` · `POST /inventory/{id}/level {"level": "opened"}` · `POST /inventory/{id}/move {"to": "freezer", "count": 2}` · `POST /inventory/{id}/expiry {"expires": "2026-11-02", "estimated": false}` · `POST /inventory/checked {"ids": […]}` · `POST /inventory/purchases {"items": […]}` · `POST /inventory/link?apply=` · `GET /inventory/check?limit=` · `GET /inventory/expiring?days=` · `GET /thaw-plan?from=&to=&now=` |
 | Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
 | Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
@@ -532,6 +533,35 @@ out as nothing (with a note). Food only counts toward meals it keeps until,
 earliest meal first. Items added by hand are never offset. Regulars
 (`restock`) that are low or out come back on the list. Each line's `atHome`
 says what's there that didn't cover it.
+
+**Thawing.** `thaw_plan` (or `GET /api/thaw-plan?from=&to=&now=`) reads
+the plan and says what to take out of the freezer. `from` defaults to today
+and `to` to two days later (at most 31 days); `now` is the household's local
+time (`2026-10-26T18:30`), since the server's clock may be UTC. It covers:
+
+- raw ingredients for meals still to be cooked, matched to freezer items the
+  way the shopping list matches stock (the food, or the name for unlinked
+  items), after whatever is already in the fridge. Meals of the same recipe
+  on following days are one batch, cooked on the first.
+- frozen leftover containers planned as meals (a leftover entry, or a meal
+  cooked ahead whose container is frozen), fridge containers first.
+
+Earlier meals from today on take their share first, so a pack two meals
+could use is counted once. Each item gets one step (two when its meals are
+too far apart to keep thawed): `itemId`, `meals`, `to` (the fridge, or the
+pantry for bread), `count` (null moves all of it) with `amount` in words,
+`moveBy`, `latest`, `neededBy` (the meal, less the recipe's prep time),
+`thawHours` with `thawBasis`, and `status`: `planned`, `due` (move it now)
+or `too_late`, with `quickThaw` (cold water when there's time, otherwise the
+microwave; leftovers reheat from frozen). `moveBy` is the evening before
+(20:00), or an earlier evening when thawing takes longer. Thaw times are the
+food's own `thawHours` (0: use from frozen), or by kind: whole poultry and
+roasts a day per 2 kg (at least a day; a whole turkey of unknown weight
+three), raw cuts and mince 16 hours, fish, sausages, eggs, tofu and cooked
+portions 12, dairy and stock 24, bread 3 on the counter. Vegetables, fruit
+and frozen meals go in from frozen and are listed in `fromFrozen`. Moving
+something is `move_inventory` (or `POST /api/inventory/{id}/move`) with the
+step's id, `to` and `count`; there's no separate thaw change.
 
 **Purchases and barcodes.** `add_purchase` (or `POST
 /api/inventory/purchases`) puts a whole trip away in one change. A purchase

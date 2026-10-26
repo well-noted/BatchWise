@@ -258,8 +258,9 @@ recipe so the work is done once.
 ### 3.12 Notifications (local, no server needed)
 
 - Prep-day reminder (day before and morning of, with the shopping list status).
-- Thaw reminder: a freezer portion planned for tomorrow means "move X to the
-  fridge tonight", timed by the food's thaw time.
+- Thaw reminder: a freezer portion or frozen ingredient planned for tomorrow
+  means "move X to the fridge tonight", timed by the food's thaw time
+  (`ThawPlan.forRange` in core: each step's `moveBy` is when to remind).
 - Expiring items, with use-it-up suggestions.
 - Optional: shopping-list-not-done-before-prep-day.
 

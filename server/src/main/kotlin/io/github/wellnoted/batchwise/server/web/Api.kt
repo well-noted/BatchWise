@@ -17,6 +17,7 @@ import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
 import io.github.wellnoted.batchwise.server.inventoryView
+import io.github.wellnoted.batchwise.server.thawPlan
 import io.github.wellnoted.batchwise.server.linkInventory
 import io.github.wellnoted.batchwise.server.lookupBarcode
 import io.github.wellnoted.batchwise.server.markChecked
@@ -624,6 +625,11 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.INVENTORY)
                 service.requireRead(call.principal, Domain.RECIPES)
                 call.respondJson(HttpStatusCode.OK, service.expiringSoon(call.request.queryParameters["days"]?.toIntOrNull() ?: 5))
+            }
+            // What to move out of the freezer, and when, for the planned meals in a range.
+            get("/thaw-plan") {
+                val q = call.request.queryParameters
+                call.respondJson(HttpStatusCode.OK, service.thawPlan(call.principal, q["from"], q["to"], q["now"]))
             }
             get("/cookable") {
                 service.requireRead(call.principal, Domain.INVENTORY)

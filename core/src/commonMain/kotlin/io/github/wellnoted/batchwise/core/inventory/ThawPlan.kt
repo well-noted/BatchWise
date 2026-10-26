@@ -416,7 +416,7 @@ object ThawPlan {
 
     /** `2026-10-26T20:00`, or with seconds; a bare date means midnight. */
     fun parse(t: IsoDateTime): Long {
-        val date = requireIsoDate(t.take(10))
+        val date = runCatching { requireIsoDate(t.take(10)) }.getOrElse { throw IllegalArgumentException("expected yyyy-MM-ddTHH:mm, got '$t'") }
         if (t.length == 10) return at(date, 0)
         val m = Regex("""^T(\d{2}):(\d{2})(:\d{2}(\.\d+)?)?$""").matchEntire(t.substring(10))
             ?: throw IllegalArgumentException("expected yyyy-MM-ddTHH:mm, got '$t'")

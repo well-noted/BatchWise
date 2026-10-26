@@ -278,6 +278,9 @@ class BatchWiseService(
     /** Today on the server's clock, for stamping inventory dates. */
     fun today(): IsoDate = java.time.LocalDate.now(clock).toString()
 
+    /** The time now on the server's clock, to the minute (`2026-10-26T20:00`), for thaw times. */
+    fun nowMinute(): String = java.time.LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MINUTES).toString().take(16)
+
     // ---- Writes ----
 
     /**

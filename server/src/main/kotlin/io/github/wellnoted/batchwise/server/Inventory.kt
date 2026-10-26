@@ -22,6 +22,8 @@ import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.inventory.Purchases
 import io.github.wellnoted.batchwise.core.inventory.ShelfLife
+import io.github.wellnoted.batchwise.core.inventory.ThawPlan
+import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.core.inventory.UsedLine
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.matching.MatchSource
@@ -421,6 +423,28 @@ suspend fun BatchWiseService.markEaten(p: Principal, entryId: String, people: Li
     val changes = who.flatMap { pid -> Leftovers.eatenChanges(entry, pid, eaten, state).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } } }
     val summary = (if (eaten) "Ate " else "Didn't eat ") + "${entry.occasionId} on ${entry.date}"
     return submit(p, summary, changes)
+}
+
+/** Thaw plans cover at most this many days. */
+const val MAX_THAW_DAYS = 31
+
+/**
+ * What to move out of the freezer, and when, for the meals planned from
+ * [from] (default today) to [to] (default two days after [from]), as of
+ * [now] (the household's local time, `yyyy-MM-ddTHH:mm`; default the
+ * server's clock). See core [ThawPlan]. Acting on a step is [moveInventory].
+ */
+fun BatchWiseService.thawPlan(p: Principal, from: IsoDate? = null, to: IsoDate? = null, now: String? = null): ThawSchedule {
+    requireRead(p, Domain.INVENTORY)
+    requireRead(p, Domain.PLAN)
+    val at = now?.trim()?.takeIf { it.isNotEmpty() } ?: nowMinute()
+    ThawPlan.parse(at)
+    val start = from?.let(::requireIsoDate) ?: at.take(10)
+    val end = to?.let(::requireIsoDate) ?: IsoDates.plusDays(start, 2)
+    require(start <= end) { "from must not be after to" }
+    require(IsoDates.daysBetween(start, end) < MAX_THAW_DAYS) { "a thaw plan covers at most $MAX_THAW_DAYS days" }
+    val s = snapshot
+    return ThawPlan.forRange(start, end, s, catalog(s), at)
 }
 
 @Serializable
