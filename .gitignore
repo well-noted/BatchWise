@@ -41,3 +41,6 @@ handoffs/
 
 # Private keys (e.g. Walmart.io)
 *.pem
+
+# Kotlin daemon logs
+.kotlin/
