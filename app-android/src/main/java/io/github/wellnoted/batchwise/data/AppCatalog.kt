@@ -12,13 +12,7 @@ import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
  * set_food_details) wins everywhere, search results included.
  */
 class AppCatalog(private val store: Store, private val usda: UsdaDatabase?) : FoodCatalog, FoodSearch {
-    @Volatile private var userFoods: Pair<Long, Map<String, Food>>? = null
-
-    private fun user(): Map<String, Food> {
-        val version = store.changes.value
-        userFoods?.let { (v, m) -> if (v == version) return m }
-        return store.userFoods().associateBy { it.id }.also { userFoods = version to it }
-    }
+    private fun user(): Map<String, Food> = store.userFoodsById()
 
     override fun food(id: String): Food? = user()[id] ?: usda?.food(id)
 

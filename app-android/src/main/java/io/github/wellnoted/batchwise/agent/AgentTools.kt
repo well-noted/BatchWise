@@ -252,7 +252,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val words = a.str("query").lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val limit = (a.int("limit") ?: 10).coerceIn(1, 30)
         val only = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputError("category is breakfast, main or snack") }
-        val groups = RecipeGroups.of(store.summaries())
+        val groups = store.recipeIndex().groups
         val hits = groups.mapNotNull { g ->
             if (only != null && g.category != only) return@mapNotNull null
             g.members.firstOrNull { r -> words.all { it in r.searchText } }?.let { g to it }
@@ -274,7 +274,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     private fun listUncategorized(a: JsonObject): ToolOutcome {
         val limit = (a.int("limit") ?: 50).coerceIn(1, 200)
         val offset = (a.int("offset") ?: 0).coerceAtLeast(0)
-        val open = RecipeGroups.of(store.summaries()).filter { it.categorySet == null }.map { it.canonical }
+        val open = store.recipeIndex().groups.filter { it.categorySet == null }.map { it.canonical }
         val page = open.drop(offset).take(limit)
         return ToolOutcome(buildJsonObject {
             put("total", open.size)

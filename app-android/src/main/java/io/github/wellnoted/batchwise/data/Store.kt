@@ -74,7 +74,10 @@ class UndoRefused(message: String) : Exception(message)
  * Device bookkeeping (list checkoffs, cart pushes, photo paths, the matching
  * review queue) is written directly and isn't logged.
  *
- * [changes] ticks after every write so screens can reload.
+ * [changes] ticks after every write so screens can reload. What screens and
+ * sync read over and over (the recipe list and its dishes, user foods, the
+ * household, confirmed matches) is kept between writes and dropped only when
+ * its own table changes.
  */
 class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) {
     val db = AppDatabase(driver)
@@ -87,14 +90,36 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Recipe>?) = size > 256
     }
 
+    private val index = Cached { RecipeIndex(loadSummaries()) }
+    private val userFoodMap = Cached { userFoods().associateBy { it.id } }
+    private val householdRow = Cached { q.householdJson().executeAsOneOrNull()?.let { AppJson.decodeFromString(Household.serializer(), it) } }
+    private val matches = Cached { q.allMatches().executeAsList().associate { it.name to it.food_id } }
+
+    /** Caches this thread's open write has dropped, to drop again once it ends. */
+    private val dropped = ThreadLocal.withInitial { mutableSetOf<Cached<*>>() }
+    private val writeDepth = ThreadLocal.withInitial { 0 }
+
     private fun changed() {
         _changes.value++
+    }
+
+    /** Called on each write that changes what [cache] was worked out from. */
+    private fun drop(cache: Cached<*>) {
+        cache.invalidate()
+        dropped.get() += cache
     }
 
     private fun <T> write(body: () -> T): T = writeThen(null, body)
 
     private fun <T> writeThen(after: (() -> Unit)?, body: () -> T): T {
-        val result = db.transactionWithResult { body() }
+        writeDepth.set(writeDepth.get() + 1)
+        val result = try {
+            db.transactionWithResult { body() }
+        } finally {
+            writeDepth.set(writeDepth.get() - 1)
+            // Again now the transaction has ended: another thread may have cached the rows from before the commit.
+            if (writeDepth.get() == 0) dropped.get().apply { forEach { it.invalidate() }; clear() }
+        }
         changed()
         after?.invoke()
         return result
@@ -202,22 +227,30 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         diff(before.library.recipes, after.library.recipes, { it.id }, ::putRecipe) { id ->
             q.deleteRecipe(id)
             synchronized(recipeCache) { recipeCache.remove(id) }
+            drop(index)
         }
-        diff(before.library.foods, after.library.foods, { it.id }, { q.upsertFood(it.id, AppJson.encodeToString(Food.serializer(), it)) }, q::deleteFood)
+        diff(before.library.foods, after.library.foods, { it.id }, { q.upsertFood(it.id, AppJson.encodeToString(Food.serializer(), it)); drop(userFoodMap) }) { id ->
+            q.deleteFood(id)
+            drop(userFoodMap)
+        }
         diff(before.data.plan, after.data.plan, { it.id }, { q.upsertPlanEntry(it.id, it.date, it.occasionId, AppJson.encodeToString(PlanEntry.serializer(), it)) }, q::deletePlanEntry)
         diff(before.data.inventory, after.data.inventory, { it.id }, { q.upsertInventory(it.id, AppJson.encodeToString(InventoryItem.serializer(), it)) }, q::deleteInventory)
         diff(before.data.extras, after.data.extras, { it.id }, { q.upsertExtra(it.id, AppJson.encodeToString(ExtraItem.serializer(), it)) }, q::deleteExtra)
         diff(before.data.eaten, after.data.eaten, { it.key }, { q.markEaten(it.entryId, it.personId, it.date) }) { key ->
             before.data.eaten.firstOrNull { it.key == key }?.let { q.unmarkEaten(it.entryId, it.personId) }
         }
-        if (after.data.household != before.data.household) q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
+        if (after.data.household != before.data.household) {
+            q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
+            drop(householdRow)
+        }
         val m0 = before.data.ingredientMatches
         val m1 = after.data.ingredientMatches
-        (m0.keys - m1.keys).forEach(q::forgetMatch)
+        (m0.keys - m1.keys).forEach { q.forgetMatch(it); drop(matches) }
         m1.forEach { (name, foodId) ->
             if (m0[name] != foodId) {
                 q.confirmMatch(name, foodId)
                 q.deleteReview(name)
+                drop(matches)
             }
         }
     }
@@ -303,6 +336,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun replaceWith(snapshot: Snapshot) = write {
         q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten()
         synchronized(recipeCache) { recipeCache.clear() }
+        listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
     }
 
@@ -337,6 +371,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             ),
         )
         synchronized(recipeCache) { recipeCache[recipe.id] = recipe }
+        drop(index)
     }
 
     /** Recipes from one source kind (e.g. "app-export"), by id. */
@@ -357,7 +392,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun recipeCount(): Long = q.recipeCount().executeAsOne()
 
-    fun summaries(): List<RecipeSummary> = q.recipeSummaries().executeAsList().map {
+    /** Every recipe as the browse list needs it, sorted by title. Kept until a recipe changes. */
+    fun summaries(): List<RecipeSummary> = index.get().summaries
+
+    /** [summaries] and the dishes they make. Kept until a recipe changes. */
+    fun recipeIndex(): RecipeIndex = index.get()
+
+    private fun loadSummaries(): List<RecipeSummary> = q.recipeSummaries().executeAsList().map {
         RecipeSummary(
             id = it.id, title = it.title, searchText = it.search_text,
             tags = it.tags.split('|').filter(String::isNotEmpty).toSet(),
@@ -368,12 +409,16 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun imagePath(id: String): String? = q.imagePath(id).executeAsOneOrNull()?.image_path
 
-    fun setImagePath(id: String, path: String?) = write { q.setImagePath(path, id) }
+    fun setImagePath(id: String, path: String?) = write {
+        q.setImagePath(path, id)
+        drop(index)
+    }
 
     /** Replaces all size-variant links: variant id → canonical id. */
     fun setVariants(links: Map<String, String>) = write {
         q.clearVariants()
         links.forEach { (variant, canonical) -> q.setVariantOf(canonical, variant) }
+        drop(index)
     }
 
     // ---- Foods (user-defined and overrides) ----
@@ -382,10 +427,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun userFoods(): List<Food> = q.allFoodJson().executeAsList().map { AppJson.decodeFromString(Food.serializer(), it) }
 
+    /** [userFoods] by id. Kept until a food changes. */
+    fun userFoodsById(): Map<String, Food> = userFoodMap.get()
+
     // ---- Matching ----
 
     /** Confirmed matches, keyed by [IngredientMatcher.normalizeName]. */
-    fun confirmedMatches(): Map<String, String> = q.allMatches().executeAsList().associate { it.name to it.food_id }
+    fun confirmedMatches(): Map<String, String> = matches.get()
 
     fun reviewQueue(): List<ReviewItem> = q.reviewQueue().executeAsList().map {
         ReviewItem(
@@ -422,7 +470,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     // ---- Household ----
 
-    fun household(): Household? = q.householdJson().executeAsOneOrNull()?.let { AppJson.decodeFromString(Household.serializer(), it) }
+    /** Kept until the household changes: nearly every screen reads it. */
+    fun household(): Household? = householdRow.get()
 
     // ---- Plan ----
 

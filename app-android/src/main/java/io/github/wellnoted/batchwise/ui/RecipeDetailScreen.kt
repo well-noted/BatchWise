@@ -178,7 +178,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         portions?.portions.orEmpty().map { PersonWeek(it.attendee.personId, emptyList(), 1, it) }
     }
     val foods = resolved.lines.mapNotNull { it.food }
-    val group = RecipeGroups.groupOf(recipe.id, store.summaries())
+    val group = store.recipeIndex().groupOf(recipe.id)
     return DetailModel(
         recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },

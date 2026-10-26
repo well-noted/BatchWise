@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
-import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.data.RecipeSummary
 import java.io.File
 
@@ -62,7 +61,7 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
             .mapNotNull { e -> (e.source as? MealSource.FromRecipe)?.recipeId?.let { it to e.occasionId } }
             .groupBy({ it.second }, { it.first }).mapValues { (_, ids) -> ids.groupingBy { it }.eachCount() }
         // Each dish once: other versions are on its recipe screen.
-        val groups = RecipeGroups.of(store.summaries())
+        val groups = store.recipeIndex().groups
         val canonicalOf = groups.flatMap { g -> g.members.map { it.id to g.canonical.id } }.toMap()
         HomeModel(
             groups.map { it.canonical }, groups.associate { it.canonical.id to it.category }, groups.associate { it.canonical.id to it.size },
