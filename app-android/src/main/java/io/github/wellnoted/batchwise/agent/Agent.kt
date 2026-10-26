@@ -484,6 +484,12 @@ class AgentSession(
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
 
+            Kitchen:
+            - get_inventory shows what's in the fridge, freezer and pantry with use-by estimates; prefer recipes that use what goes off soon.
+            - When the user says they cooked, use record_cooking: it takes the ingredients out, marks the meals cooked and boxes leftovers per person. When they ate a planned meal, use mark_eaten, which takes their container out.
+            - thaw_plan says what to move from the freezer to the fridge and by when. In the evening, or when asked what to take out, say what's due tonight; once they've moved it, apply it with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice.
+            - Bought, used or opened something: add_purchase, adjust_inventory, set_inventory_level. Never ask for use-by dates.
+
             Keep replies short and plain. After logging or saving, state what you did and the estimate (kcal and P/C/F).
         """.trimIndent()
     }

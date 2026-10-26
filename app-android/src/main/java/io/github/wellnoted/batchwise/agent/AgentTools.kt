@@ -4,6 +4,20 @@ import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.Matching
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.inventory.Purchase
+import io.github.wellnoted.batchwise.core.inventory.Purchases
+import io.github.wellnoted.batchwise.core.inventory.ShelfLife
+import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
+import io.github.wellnoted.batchwise.core.inventory.UseBy
+import io.github.wellnoted.batchwise.core.inventory.UsedLine
+import io.github.wellnoted.batchwise.data.Cook
+import io.github.wellnoted.batchwise.data.Kitchen
+import io.github.wellnoted.batchwise.data.Thaw
+import kotlinx.serialization.json.jsonObject
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
@@ -182,6 +196,54 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             num("density_g_per_ml", "Grams per ml, so cups and spoons convert")
             strArray("match_names", "Ingredient names (as in recipes) that mean this food"); str("store_id", "Store it's always bought at (from list_stores), or 'home'")
         },
+        // ---- Kitchen: inventory, cooking, eating, thawing ----
+        spec(
+            "get_inventory",
+            "What's in the fridge, freezer and pantry, leftovers included, soonest to use first. Each item has its count, level (IN_STOCK, OPENED, LOW, OUT), location, " +
+                "useBy with daysLeft, freshness (past, soon, ok, unknown) and basis; leftover containers have recipeId and personName (whose they are; none means shared).",
+        ) {
+            str("location", "fridge, freezer, pantry or other"); int("expiring_within_days", "Only items to use within this many days (past their use-by included)")
+            bool("include_out", "Include items that are out (default true)")
+        },
+        spec("add_purchase", "Put things just bought (or given) into the inventory, as one change. Each joins the same item when it keeps (more cans) or becomes a new item dated today in the usual place for its kind. Counts default to one item.") {
+            arr("items", "[{name, food_id?, count? (default 1), unit? (ITEM, CAN, … default ITEM), location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]", required = true)
+        },
+        spec("adjust_inventory", "Change counts by how many units were used or added, as one change: {id, by} with by -1 for 'used a can', +6 for 'bought six'. A count stops at zero, where the item is out. Only when the user says something was used, bought or thrown out.") {
+            arr("items", "[{id, by}]: the item id (get_inventory) and units to add (positive) or take (negative)", required = true)
+        },
+        spec("set_inventory_level", "Say items are opened, running low, out, or back in stock (in_stock), as one change. Opening something shortens how long it keeps; out empties its count.") {
+            arr("items", "[{id, level}]: level is in_stock, opened, low or out", required = true)
+        },
+        spec("move_inventory", "Move an item to the fridge, freezer, pantry or other, e.g. freezing leftovers or thawing something for tomorrow. Its keeping time starts again there. With count, only that many units move.") {
+            str("id", "Item id", required = true); str("to", "fridge, freezer, pantry or other", required = true); num("count", "Units to move (default all)")
+        },
+        spec("set_use_by", "Set an item's use-by date: one printed on the pack or a correction from the user, or with estimated=true your own estimate. Leave date out to go back to the automatic estimate. Never ask the user for dates.") {
+            str("id", "Item id", required = true); str("date", "yyyy-MM-dd, or leave out to clear"); bool("estimated", "It's an estimate, not a printed or given date (default false)")
+        },
+        spec(
+            "thaw_plan",
+            "What to take out of the freezer, and when, for the meals planned from `from` to `to`: raw ingredients recipes need (after what's already in the fridge) and frozen leftover containers planned as meals. " +
+                "Each step has the item id, the meals it's for, how much to move (count, or null for all of it), moveBy (yyyy-MM-ddTHH:mm: the evening before, earlier for slow things like a whole bird), " +
+                "thawHours and status (planned, due, too_late, with a quickThaw suggestion). In the evening, or when asked what to take out, say what's due. " +
+                "When the user has moved something, apply it with move_inventory (id, to, count).",
+        ) {
+            str("from", "First day, yyyy-MM-dd (default today)"); str("to", "Last day, yyyy-MM-dd (default two days after from; at most 31 days)")
+        },
+        spec(
+            "record_cooking",
+            "Record that the user cooked, as one undoable change: what the recipes used comes out of the inventory, planned meals are marked cooked, and portions for later days are boxed as leftovers per person " +
+                "(frozen when they'd outlast the fridge and the recipe freezes). Give entry_ids (planned meals), or recipe_ids with from/to for a prep session, or recipe_id with servings for something unplanned. apply=false previews. Meals already cooked are skipped.",
+        ) {
+            strArray("entry_ids", "Planned meals cooked (get_plan ids)"); strArray("recipe_ids", "Or: recipes cooked for every uncooked planned meal between from and to")
+            str("from", "yyyy-MM-dd (with recipe_ids; default the cook date)"); str("to", "yyyy-MM-dd (default from + 6 days)")
+            str("recipe_id", "Or: a recipe cooked without a plan"); num("servings", "With recipe_id: servings cooked (default the recipe's)")
+            int("leftovers", "With recipe_id: portions boxed for later (default none)"); str("leftover_location", "With recipe_id: fridge (default) or freezer")
+            str("date", "yyyy-MM-dd it was cooked (default today)"); obj("cooked_grams", "Recipe id → weight of the finished batch in grams, to size each container")
+            bool("apply", "Save it (default true); false previews")
+        },
+        spec("mark_eaten", "Record that people ate a planned meal (or didn't, with eaten=false). For a meal cooked ahead or a leftover, each person's container comes out of the fridge; the last one removes the batch.") {
+            str("entry_id", "Plan entry id from get_plan", required = true); strArray("people", "Who ate it (default everyone at the meal)"); bool("eaten", "Default true")
+        },
     )
 
     fun execute(name: String, input: JsonObject): ToolOutcome = try {
@@ -220,6 +282,15 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                 ToolOutcome(buildJsonObject { put("removed", ids.size) }, if (ids.size == 1) "Removed an item from the list" else "Removed ${ids.size} items from the list", undo)
             }
             "add_food" -> addFood(input)
+            "get_inventory" -> getInventory(input)
+            "add_purchase" -> addPurchase(input)
+            "adjust_inventory" -> adjustInventory(input)
+            "set_inventory_level" -> setLevels(input)
+            "move_inventory" -> moveInventory(input)
+            "set_use_by" -> setUseBy(input)
+            "thaw_plan" -> thawPlan(input)
+            "record_cooking" -> recordCooking(input)
+            "mark_eaten" -> markEaten(input)
             else -> throw ToolInputError("unknown tool $name")
         }
     } catch (e: Exception) {
@@ -633,6 +704,157 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val id = Stores.route(store, food.id, food.name, target, h.routing.defaultStoreId)
         return ToolOutcome(buildJsonObject { put("food_id", food.id); put("store_id", target ?: h.routing.defaultStoreId) },
             if (target == null) "${food.name}: back to the default store" else "Buy ${food.name} at $target", id)
+    }
+
+    // ---- Kitchen ----
+
+    private fun today() = java.time.LocalDate.now().toString()
+
+    private fun location(s: String) = runCatching { StorageLocation.valueOf(s.trim().uppercase()) }.getOrElse { throw ToolInputError("location is fridge, freezer, pantry or other, not '$s'") }
+
+    private fun level(s: String) = runCatching { StockLevel.valueOf(s.trim().uppercase()) }.getOrElse { throw ToolInputError("level is in_stock, opened, low or out, not '$s'") }
+
+    private fun item(id: String) = store.inventory().firstOrNull { it.id == id } ?: throw ToolInputError("no inventory item $id; get_inventory lists the ids")
+
+    private fun objects(a: JsonObject, k: String) = (a[k] as? JsonArray)?.map { it as? JsonObject ?: throw ToolInputError("each of $k is an object") }.orEmpty().ifEmpty { throw ToolInputError("$k is empty") }
+
+    private fun commit(summary: String, changes: List<Change>, result: JsonElement = buildJsonObject { put("status", "applied") }) =
+        ToolOutcome(result, summary, store.commit(summary, changes))
+
+    private fun getInventory(a: JsonObject): ToolOutcome {
+        val today = today()
+        val loc = a.strOrNull("location")?.let(::location)
+        val within = a.int("expiring_within_days")
+        val includeOut = (a["include_out"] as? JsonPrimitive)?.booleanOrNull != false
+        val h = store.household()
+        val rows = store.inventory()
+            .filter { loc == null || it.location == loc }
+            .filter { includeOut && within == null || it.level != StockLevel.OUT }
+            .map { it to ShelfLife.useBy(it, it.foodId?.let(catalog::food), it.recipeId?.let(store::recipe)) }
+            .map { (item, useBy) -> Triple(item, useBy, if (item.inProgress) null else useBy.daysLeft(today)) }
+            .filter { (_, _, d) -> within == null || d != null && d <= within }
+            .sortedWith(compareBy<Triple<InventoryItem, UseBy, Int?>, Int?>(nullsLast()) { it.third }.thenBy { it.first.name.lowercase() })
+        return ToolOutcome(buildJsonArray {
+            rows.forEach { (item, useBy, days) ->
+                add(JsonObject(AppJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject + buildJsonObject {
+                    useBy.date?.let { put("useBy", it) }; days?.let { put("daysLeft", it) }; put("basis", useBy.basis)
+                    put("freshness", when { days == null -> "unknown"; days < 0 -> "past"; days <= Kitchen.SOON_DAYS -> "soon"; else -> "ok" })
+                    item.personId?.let { pid -> put("personName", h?.person(pid)?.name ?: pid) }
+                }))
+            }
+        }, "Checked the inventory (${rows.size})")
+    }
+
+    private fun addPurchase(a: JsonObject): ToolOutcome {
+        val purchases = objects(a, "items").map { o ->
+            val unit = o.strOrNull("unit")?.let { MeasureUnit.parse(it) ?: throw ToolInputError("unknown unit '$it'") } ?: MeasureUnit.ITEM
+            Purchase(
+                name = o.strOrNull("name") ?: throw ToolInputError("each item needs a name"), foodId = o.strOrNull("food_id"),
+                quantity = Quantity(o.num("count")?.takeIf { it > 0 } ?: 1.0, unit),
+                location = o.strOrNull("location")?.let(::location), expires = o.strOrNull("expires")?.let(::requireIsoDate), note = o.strOrNull("note"),
+            )
+        }
+        val changes = Purchases.changes(purchases, store.inventory(), catalog, today(), Kitchen::newId, store.confirmedMatches())
+        return commit(if (purchases.size == 1) "Add ${purchases[0].name}" else "Add ${purchases.size} things to the kitchen", changes, buildJsonObject { put("status", "applied"); put("added", purchases.size) })
+    }
+
+    private fun adjustInventory(a: JsonObject): ToolOutcome {
+        val changes = objects(a, "items").map { o ->
+            val item = item(o.str("id"))
+            val by = o.num("by")?.takeIf { it != 0.0 } ?: throw ToolInputError("'by' is required and not 0")
+            if (item.quantity == null && by < 0) throw ToolInputError("${item.name} isn't counted: set its level (opened, low, out) instead")
+            Change.AdjustInventory(item.id, by, item.name)
+        }
+        return commit(if (changes.size == 1) changes[0].describe() else "Adjust ${changes.size} inventory items", changes)
+    }
+
+    private fun setLevels(a: JsonObject): ToolOutcome {
+        val on = today()
+        val changes = objects(a, "items").map { o -> item(o.str("id")).let { Change.SetInventoryLevel(it.id, level(o.str("level")), on, it.name) } }
+        return commit(if (changes.size == 1) changes[0].describe() else "Update ${changes.size} inventory levels", changes)
+    }
+
+    private fun moveInventory(a: JsonObject): ToolOutcome {
+        val item = item(a.str("id"))
+        val to = location(a.str("to"))
+        val count = a.num("count")
+        val amount = item.quantity?.amount
+        if (count != null) {
+            if (count <= 0) throw ToolInputError("count must be positive")
+            if (amount == null) throw ToolInputError("${item.name} isn't counted, so it moves as a whole: leave count out")
+            if (count > amount + 1e-9) throw ToolInputError("there are only ${InventoryStock.fmt(amount)} of ${item.name}")
+        }
+        val partial = count != null && amount != null && count < amount - 1e-9
+        if (!partial && item.location == to) throw ToolInputError("${item.name} is already in the ${to.name.lowercase()}")
+        val change = Change.MoveInventory(item.id, to, today(), count = count.takeIf { partial }, newId = if (partial) Kitchen.newId() else null, name = item.name)
+        return commit(change.describe(), listOf(change))
+    }
+
+    private fun setUseBy(a: JsonObject): ToolOutcome {
+        val item = item(a.str("id"))
+        val date = a.strOrNull("date")?.takeIf { it != "null" }?.let(::requireIsoDate)
+        val estimated = (a["estimated"] as? JsonPrimitive)?.booleanOrNull == true
+        return commit(
+            if (date == null) "Estimate when ${item.name} goes off" else "${item.name}: use by $date",
+            listOf(Change.SetInventoryExpiry(item.id, date, estimated, item.name)),
+        )
+    }
+
+    private fun thawPlan(a: JsonObject): ToolOutcome {
+        val from = a.strOrNull("from")?.let(::requireIsoDate) ?: today()
+        val to = a.strOrNull("to")?.let(::requireIsoDate) ?: java.time.LocalDate.parse(from).plusDays(2).toString()
+        if (to < from) throw ToolInputError("to is before from")
+        if (java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(from), java.time.LocalDate.parse(to)) > 31) throw ToolInputError("at most 31 days")
+        val schedule = Thaw.load(store, catalog, from, to)
+        return ToolOutcome(AppJson.encodeToJsonElement(ThawSchedule.serializer(), schedule), "Checked what to thaw (${schedule.steps.size})")
+    }
+
+    private fun recordCooking(a: JsonObject): ToolOutcome {
+        val on = a.strOrNull("date")?.let(::requireIsoDate) ?: today()
+        val grams = (a["cooked_grams"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { k to it } }?.toMap().orEmpty()
+        val recipeIds = a.strings("recipe_ids")
+        val plan = when {
+            a.strings("entry_ids").isNotEmpty() -> Cook.plan(store, catalog, a.strings("entry_ids"), on, grams)
+            recipeIds.isNotEmpty() -> {
+                val from = a.strOrNull("from")?.let(::requireIsoDate) ?: on
+                val to = a.strOrNull("to")?.let(::requireIsoDate) ?: java.time.LocalDate.parse(from).plusDays(6).toString()
+                val ids = store.planEntries(from, to).filter { e -> e.cookedOn == null && (e.source as? MealSource.FromRecipe)?.recipeId in recipeIds }.map { it.id }
+                if (ids.isEmpty()) throw ToolInputError("no uncooked planned meals of those recipes between $from and $to")
+                Cook.plan(store, catalog, ids, on, grams)
+            }
+            a.strOrNull("recipe_id") != null -> {
+                val r = store.recipe(a.str("recipe_id")) ?: throw ToolInputError("no recipe ${a.str("recipe_id")}")
+                Cook.planUnplanned(
+                    store, catalog, r, on, servings = a.num("servings")?.takeIf { it > 0 } ?: r.servings, leftovers = a.int("leftovers") ?: 0,
+                    location = a.strOrNull("leftover_location")?.let(::location) ?: StorageLocation.FRIDGE,
+                )
+            }
+            else -> throw ToolInputError("give entry_ids, recipe_ids or recipe_id")
+        }
+        val apply = (a["apply"] as? JsonPrimitive)?.booleanOrNull != false
+        val status = when { plan.changes.isEmpty() -> "nothing to do"; apply -> "applied"; else -> "preview" }
+        val result = buildJsonObject {
+            put("status", status)
+            put("used", AppJson.encodeToJsonElement(ListSerializer(UsedLine.serializer()), plan.used))
+            put("notTracked", buildJsonArray { plan.notTracked.forEach { add(it) } })
+            put("leftovers", AppJson.encodeToJsonElement(ListSerializer(InventoryItem.serializer()), plan.leftovers))
+            put("notes", buildJsonArray { plan.notes.forEach { add(it) } })
+        }
+        val summary = "Cooked: " + Cook.madeText(plan).replaceFirstChar { it.lowercase() }
+        return if (status == "applied") ToolOutcome(result, summary, Cook.commit(store, plan, summary)) else ToolOutcome(result, if (apply) "Nothing to cook" else "Previewed cooking")
+    }
+
+    private fun markEaten(a: JsonObject): ToolOutcome {
+        val entry = store.planEntry(a.str("entry_id")) ?: throw ToolInputError("no planned meal ${a.str("entry_id")}; get_plan lists the ids")
+        val eaten = (a["eaten"] as? JsonPrimitive)?.booleanOrNull != false
+        val people = a.strings("people").ifEmpty { entry.attendees.map { it.personId } }
+        people.forEach { pid -> if (entry.attendees.none { it.personId == pid }) throw ToolInputError("$pid isn't at that meal") }
+        // One logged change per person, as when each taps Eaten; the last one is offered for undo.
+        val undo = people.map { pid -> store.setEaten(entry, pid, eaten) }.lastOrNull()
+        return ToolOutcome(
+            buildJsonObject { put("status", "applied"); put("people", buildJsonArray { people.forEach { add(it) } }); put("eaten", eaten) },
+            (if (eaten) "Ate " else "Hadn't eaten ") + "${entry.occasionId} on ${entry.date}", undo,
+        )
     }
 
     // ---- Helpers ----

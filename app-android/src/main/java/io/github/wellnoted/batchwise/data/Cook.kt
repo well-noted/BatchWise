@@ -46,15 +46,24 @@ object Cook {
     }
 
     /**
-     * Cooking [recipe] when it isn't planned: the whole recipe as written, with
-     * a container per serving (anyone's) except the [eatingNow] ones.
+     * Cooking [recipe] when it isn't planned: [servings] of it (the recipe as
+     * written by default), with [leftovers] containers (anyone's) at [location];
+     * by default one per serving except the [eatingNow] ones.
      */
-    fun planUnplanned(store: Store, catalog: FoodCatalog, recipe: Recipe, on: IsoDate, eatingNow: Int = 0): CookPlan {
+    fun planUnplanned(
+        store: Store,
+        catalog: FoodCatalog,
+        recipe: Recipe,
+        on: IsoDate,
+        eatingNow: Int = 0,
+        servings: Double = recipe.servings,
+        leftovers: Int = (servings.roundToInt() - eatingNow).coerceAtLeast(0),
+        location: StorageLocation = StorageLocation.FRIDGE,
+    ): CookPlan {
         val snapshot = Snapshot(
             data = HouseholdData(household = store.household() ?: Household(), inventory = store.inventory(), ingredientMatches = store.confirmedMatches()),
         )
-        val containers = (recipe.servings.roundToInt() - eatingNow).coerceAtLeast(0)
-        return Cooking.cookRecipe(recipe, recipe.servings, on, snapshot, catalog, leftovers = containers)
+        return Cooking.cookRecipe(recipe, servings, on, snapshot, catalog, leftovers = leftovers, location = location)
     }
 
     /**
