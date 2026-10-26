@@ -131,6 +131,14 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("get_plan", "Planned and logged meals between two dates (inclusive), past days allowed.") {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
         },
+        spec(
+            "set_portion",
+            "Say how much of a planned meal one person actually had, as a multiple of their portion (1 is the portion sized to their targets, 1.5 half as much again). " +
+                "Calories eaten follow it; the others at the meal keep theirs. Use it when someone ate more or less than planned. get_recipe with people shows what one portion holds.",
+        ) {
+            str("entry_id", "Entry id from get_plan", required = true); str("person", "Person id", required = true)
+            num("scale", "Multiple of their portion, e.g. 1.33 for 4 eggs where the portion has 3", required = true)
+        },
         spec("remove_meal", "Remove a planned or logged meal by its entry id (from get_plan).") { str("entry_id", "Entry id", required = true) },
         spec("build_shopping_list", "The shopping list for meals planned between two dates, grouped by store and aisle, with mapped products and prices.") {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
@@ -292,6 +300,15 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "set_meal" -> setMeal(input)
             "get_plan" -> getPlan(input)
             "remove_meal" -> removeMeal(input)
+            "set_portion" -> {
+                val entry = store.planEntry(input.str("entry_id")) ?: throw ToolInputError("no planned meal ${input.str("entry_id")}; get_plan lists the ids")
+                val person = input.str("person")
+                if (entry.attendees.none { it.personId == person }) throw ToolInputError("$person isn't at that meal")
+                val scale = input.num("scale")?.takeIf { it > 0 && it <= 10 } ?: throw ToolInputError("scale is a number above 0 (1 is the planned portion)")
+                val title = (entry.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title ?: entry.occasionId
+                val undo = io.github.wellnoted.batchwise.data.Planning.setPortion(store, entry, person, scale, title)
+                ToolOutcome(buildJsonObject { put("status", "applied"); put("scale", scale) }, "$title: ${io.github.wellnoted.batchwise.data.Planning.portionText(scale)}", undo)
+            }
             "build_shopping_list" -> shoppingList(input)
             "list_pending_matches" -> pendingMatches(input)
             "confirm_ingredient_match" -> confirmMatch(input)

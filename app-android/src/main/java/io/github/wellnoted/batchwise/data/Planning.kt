@@ -66,6 +66,35 @@ object Planning {
         return store.commit("Plan $title for $date $occasion for $personId", changes)
     }
 
+    /**
+     * What [personId] actually had of a meal, as a multiple of their portion:
+     * 1.0 is the portion sized to their targets, 1.5 half as much again.
+     * Calories eaten follow it, so a day of eating off plan is still counted
+     * right. The rest of the meal's people keep theirs.
+     */
+    fun setPortion(store: Store, entry: PlanEntry, personId: String, scale: Double, title: String): Long? {
+        require(scale > 0) { "a portion must be more than nothing" }
+        val current = store.planEntry(entry.id) ?: entry
+        if (current.attendees.none { it.personId == personId }) return null
+        val updated = current.copy(attendees = current.attendees.map { if (it.personId == personId) it.copy(servings = scale) else it })
+        if (updated == current) return null
+        return store.commit("$title: ${portionText(scale)} for $personId", listOf(Change.UpsertPlanEntry(updated)))
+    }
+
+    /** "1¼ portions", "half a portion", "1 portion". */
+    fun portionText(scale: Double): String {
+        val quarters = Math.round(scale * 4).toInt()
+        if (Math.abs(quarters / 4.0 - scale) > 0.01) return "${"%.2f".format(scale).trimEnd('0').trimEnd('.')}× portion"
+        val whole = quarters / 4
+        val frac = when (quarters % 4) { 1 -> "¼"; 2 -> "½"; 3 -> "¾"; else -> "" }
+        return when {
+            whole == 0 && frac == "½" -> "half a portion"
+            whole == 0 -> "$frac portion"
+            whole == 1 && frac.isEmpty() -> "1 portion"
+            else -> "$whole$frac portions"
+        }
+    }
+
     fun remove(store: Store, entry: PlanEntry, title: String): Long? =
         store.commit("Remove $title from ${entry.date} ${entry.occasionId}", listOf(Change.DeletePlanEntry(entry.id)))
 }

@@ -145,6 +145,14 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     },
                     onSwap = { onPick(PickTarget(e.entry.date, e.entry.occasionId, e.entry.id)) },
+                    onPortion = { scale ->
+                        who?.let { p ->
+                            scope.launch {
+                                val id = withContext(Dispatchers.IO) { Planning.setPortion(c.store, e.entry, p.id, scale, e.title) }
+                                UndoBus.offer("${e.title}: ${Planning.portionText(scale)}", id)
+                            }
+                        }
+                    },
                     onRemove = {
                         scope.launch {
                             val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
@@ -192,8 +200,11 @@ private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, 
 }
 
 @Composable
-private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () -> Unit, onEaten: (Boolean) -> Unit, onSwap: () -> Unit, onRemove: () -> Unit) {
+private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () -> Unit, onEaten: (Boolean) -> Unit, onSwap: () -> Unit, onRemove: () -> Unit, onPortion: (Double) -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
+    var portioning by remember { mutableStateOf(false) }
+    // This person's portion, as a multiple of the one sized to their targets.
+    val scale = personId?.let { p -> e.entry.attendees.firstOrNull { it.personId == p }?.servings }
     val label = v.household.occasionsOn(e.entry.date).firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
     val eaten = personId != null && v.isEaten(e, personId)
     val attending = personId != null && e.entry.attendees.any { it.personId == personId }
@@ -212,7 +223,10 @@ private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val kcal = personId?.let(e::kcalFor)
                 Text(
-                    listOfNotNull(e.prepMinutes?.let { "$it min" }, kcal?.let { "$it calories" } ?: if (attending) "match ingredients to portion" else null).joinToString(" · "),
+                    listOfNotNull(
+                        e.prepMinutes?.let { "$it min" }, kcal?.let { "$it calories" } ?: if (attending) "match ingredients to portion" else null,
+                        scale?.takeIf { Math.abs(it - 1.0) > 0.01 }?.let { Planning.portionText(it) },
+                    ).joinToString(" · "),
                     // The text gives way, not the avatars.
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -230,10 +244,49 @@ private fun MealCard(e: EntryView, v: PlanView, personId: String?, onOpen: () ->
                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Open recipe") }, onClick = { menu = false; onOpen() })
+                        if (attending) DropdownMenuItem(text = { Text("Had more or less…") }, onClick = { menu = false; portioning = true })
                         DropdownMenuItem(text = { Text("Remove from plan") }, onClick = { menu = false; onRemove() })
                     }
                 }
             }
         }
     }
+    if (portioning && personId != null) PortionDialog(e.title, scale ?: 1.0, personId.let(e::kcalFor), onDismiss = { portioning = false }) { s -> portioning = false; onPortion(s) }
+}
+
+
+/**
+ * How much of a meal someone actually had, as a multiple of their portion.
+ * Calories follow it; nothing else about the plan changes.
+ */
+@Composable
+private fun PortionDialog(title: String, scale: Double, kcal: Int?, onDismiss: () -> Unit, onSave: (Double) -> Unit) {
+    var s by remember { mutableStateOf(scale) }
+    // Calories for one portion, from what's shown now.
+    val perPortion = kcal?.let { it / scale }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("How much did you have?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("$title, compared with the portion sized to your calories. Calories for the day follow it.", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = { s = (s - 0.25).coerceAtLeast(0.25) }, enabled = s > 0.25) { Text("−") }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(Planning.portionText(s), style = MaterialTheme.typography.titleMedium)
+                        perPortion?.let { Text("about ${Math.round(it * s)} calories", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    OutlinedButton(onClick = { s += 0.25 }) { Text("+") }
+                }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.5, 1.0, 1.5, 2.0).forEach { x ->
+                        androidx.compose.material3.FilterChip(Math.abs(s - x) < 0.01, { s = x }, label = { Text(Planning.portionText(x)) })
+                    }
+                }
+                Text("To change just one thing (an extra egg), ask the assistant.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(s) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

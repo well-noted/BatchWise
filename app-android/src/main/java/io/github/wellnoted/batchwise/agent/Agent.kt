@@ -485,6 +485,11 @@ class AgentSession(
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
 
+            Eating more or less than planned:
+            - Portions are sized to each person's calories. When someone says they had more or less ("I had 4 eggs", "only half"), record what they actually ate; don't change the recipe. Find the meal with get_plan and their portion with get_recipe (people, date, occasion).
+            - Scale the whole portion with set_portion (4 eggs where the portion has 3 is 1.33). If only one ingredient changed and the rest stayed, set_portion can't express that yet: scale by that ingredient's share when it's most of the meal, or log the meal with set_meal external_name and your estimate of what they ate, and say which you did.
+            - Food from a photo, eating out or fast food is logged as what's on the plate (set_meal with external_name and its kcal and macros), even when it's well over their target.
+
             Kitchen:
             - get_inventory shows what's in the fridge, freezer and pantry with use-by estimates; prefer recipes that use what goes off soon.
             - When the user says they cooked, use record_cooking: it takes the ingredients out, marks the meals cooked and boxes leftovers per person. When they ate a planned meal, use mark_eaten, which takes their container out.
