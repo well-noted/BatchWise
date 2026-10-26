@@ -26,6 +26,7 @@ numbered event:
   `advance_process`, `finish_process`, `discard_process`) arrive as item
   upserts and deletes. Versions that don't know an item's `process` field
   push items back without it, and the server keeps the process.
+  `set_recipe_pairings` arrives as the recipe's upsert the same way.
 - Undo is a normal event, the inverse changes. Devices don't need to know
   about undo.
 

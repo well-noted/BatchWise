@@ -36,6 +36,8 @@ import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
+import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroup
@@ -98,7 +100,7 @@ data class DishView(
     val servings: Double,
     val tags: List<String>,
     val prepMinutes: Int? = null,
-    /** breakfast, main or snack. */
+    /** breakfast, main, snack or drink. */
     val category: String,
     /** True when no version is tagged, so [category] comes from the title. */
     val categoryGuessed: Boolean,
@@ -525,7 +527,8 @@ class BatchWiseService(
     /**
      * Saves a recipe. With [variantOf] it becomes a version of that dish
      * ([Recipe.parentId] and a `variant:` tag), filed in the original's
-     * category unless [category] says otherwise.
+     * category unless [category] says otherwise. A recipe saved without
+     * pairings keeps the ones it had: those change with [setPairings].
      */
     suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?): SubmitResult {
         val parent = variantOf?.let { recipe(it) }
@@ -536,9 +539,34 @@ class BatchWiseService(
             .filterNot { label != null && it.startsWith(RecipeGroups.VARIANT_TAG) }.toSet()
             .let { if (filed != null) MealCategory.retag(it, filed) else it } +
             listOfNotNull(label?.let { RecipeGroups.VARIANT_TAG + it })
-        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags)
+        val pairings = recipe.pairings.ifEmpty { snapshot.library.recipes.firstOrNull { it.id == recipe.id }?.pairings.orEmpty() }
+        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags, pairings = pairings)
         val summary = if (parent != null) "Save ${label ?: "a variation"} of ${parent.title}" else "Save recipe ${saved.title}"
         return submit(principal, summary, listOf(Change.UpsertRecipe(saved)))
+    }
+
+    /**
+     * Saves the drinks that go with recipe [recipeId]: replaces them, or with
+     * [add], adds to them (see [Change.SetRecipePairings]). A pairing that
+     * points at a drink recipe must name one that exists, and is marked
+     * alcoholic when that recipe has alcohol in it. Null when nothing would change.
+     */
+    suspend fun setPairings(principal: Principal, recipeId: String, pairings: List<DrinkPairing>, add: Boolean): SubmitResult? {
+        val r = recipe(recipeId)
+        val catalog = catalog()
+        val checked = pairings.map { d ->
+            val drink = d.recipeId?.let { id -> snapshot.library.recipes.firstOrNull { it.id == id } ?: throw IllegalArgumentException("there's no recipe $id to pair with") }
+            require(drink?.id != r.id) { "a recipe can't be paired with itself" }
+            if (drink != null && !d.alcoholic && Drinks.isAlcoholic(drink, catalog)) d.copy(alcoholic = true) else d
+        }
+        val change = Change.SetRecipePairings(r.id, checked, add)
+        val before = snapshot
+        if (change.apply(before) == before) return null
+        val summary = when {
+            checked.isEmpty() && !add -> "Remove the drinks paired with ${r.title}"
+            else -> "Pair ${r.title} with ${checked.joinToString { it.name }}"
+        }
+        return submit(principal, summary, listOf(change))
     }
 
     fun searchRecipes(query: String?, tag: String?, limit: Int): List<Recipe> {
