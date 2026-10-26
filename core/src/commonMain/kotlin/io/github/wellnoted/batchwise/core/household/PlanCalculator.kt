@@ -121,6 +121,7 @@ class PlanCalculator(
                         foodId = ing.foodId,
                         quantity = if (q != null && ing.unit != null) Quantity(q * p.attendee.servings, ing.unit) else null,
                         sourceRef = entry.id,
+                        date = entry.date,
                     )
                 }
             }
@@ -132,6 +133,7 @@ class PlanCalculator(
                         foodId = ing.foodId,
                         quantity = if (ing.quantity != null && ing.unit != null) Quantity(ing.quantity * factor, ing.unit) else null,
                         sourceRef = entry.id,
+                        date = entry.date,
                     )
                 }
             }
