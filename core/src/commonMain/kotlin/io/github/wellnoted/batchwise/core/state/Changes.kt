@@ -7,6 +7,7 @@ import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
@@ -238,6 +239,46 @@ sealed interface Change {
         override fun inverse(before: Snapshot): List<Change> {
             val was = before.data.eaten.firstOrNull { it.key == mark.key }
             return listOf(if (was != null) SetEaten(entryId, personId, was.date, true) else SetEaten(entryId, personId, date, false))
+        }
+    }
+
+    /**
+     * Records what [personId] actually had of single ingredients at plan entry
+     * [entryId] (see [io.github.wellnoted.batchwise.core.household.Attendee.amounts]),
+     * replacing what was recorded before. Empty clears them, back to the
+     * solved portion. Its record is that one person's portion, so two phones
+     * changing different people at the same meal don't clash. Check amounts
+     * against the recipe with [io.github.wellnoted.batchwise.core.household.PortionAmounts.check]
+     * before submitting; applying doesn't, so a later recipe edit can't break replay.
+     */
+    @Serializable @SerialName("set_attendee_amounts")
+    data class SetAttendeeAmounts(val entryId: String, val personId: String, val amounts: Map<String, Quantity>) : Change {
+        init {
+            amounts.forEach { (k, q) ->
+                require(PortionAmounts.index(k) != null) { "unknown ingredient '$k': use its position in the recipe, from 0" }
+                require(q.amount >= 0 && q.amount.isFinite()) { "an amount can't be negative" }
+            }
+        }
+
+        override val domain get() = Domain.PLAN
+        override fun describe() = if (amounts.isEmpty()) "$personId had the planned portion of $entryId"
+            else "$personId had different amounts at $entryId: " + amounts.entries.joinToString { (k, q) -> "line $k ${amount(q.amount)} ${q.unit.symbol}" }
+        override fun apply(s: Snapshot): Snapshot {
+            val i = s.data.plan.indexOfFirst { it.id == entryId }
+            if (i < 0) return s
+            val entry = s.data.plan[i]
+            if (entry.attendees.none { it.personId == personId && it.amounts != amounts }) return s
+            val next = entry.copy(attendees = entry.attendees.map { if (it.personId == personId) it.copy(amounts = amounts) else it })
+            return s.copy(data = s.data.copy(plan = s.data.plan.toMutableList().also { it[i] = next }))
+        }
+        override fun keys(before: Snapshot) = setOf("portion:$entryId:$personId")
+        override fun inverse(before: Snapshot): List<Change> {
+            val was = before.data.plan.firstOrNull { it.id == entryId }?.attendees?.firstOrNull { it.personId == personId } ?: return emptyList()
+            return listOf(SetAttendeeAmounts(entryId, personId, was.amounts))
+        }
+        override fun wholeRecords(before: Snapshot): List<Change> {
+            val now = apply(before).data.plan.firstOrNull { it.id == entryId } ?: return emptyList()
+            return if (now == before.data.plan.firstOrNull { it.id == entryId }) emptyList() else listOf(UpsertPlanEntry(now))
         }
     }
 

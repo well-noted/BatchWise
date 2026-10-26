@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.scaling
 
+import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -60,9 +61,16 @@ data class RoundedPortion(
     val precise: Boolean,
 )
 
-fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0): RoundedPortion {
+/**
+ * The portion as measured: rounded amounts times [servings], and nutrients
+ * from those. [amounts] are what the person actually had of single lines
+ * (see [io.github.wellnoted.batchwise.core.household.Attendee.amounts]); each
+ * replaces its line's amount as given, neither rounded nor multiplied by
+ * [servings]. Amounts that don't fit their line are ignored.
+ */
+fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0, amounts: Map<String, Quantity> = emptyMap()): RoundedPortion {
     val quantities = quantities()
-    val lines = resolved.lines.mapIndexed { i, l ->
+    val solved = resolved.lines.mapIndexed { i, l ->
         val ing = l.ingredient
         val unit = ing.unit
         val raw = quantities[i]?.times(servings)
@@ -71,9 +79,21 @@ fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0): R
         val q = Quantity(amount, unit)
         RoundedLine(ing.name, q, ing.prep, l.food?.grams(q))
     }
+    val actual = resolved.lines.indices.map { i -> amountFor(i, amounts) }
+    val lines = solved.mapIndexed { i, line ->
+        val q = actual[i] ?: return@mapIndexed line
+        line.copy(quantity = q, grams = resolved.lines[i].food?.grams(q))
+    }
     val nutrients = if (basis.basis == NutritionBasis.DECLARED) {
-        // Unlinked lines carry no nutrition of their own, so the stated numbers stand.
-        this.nutrients * servings
+        // Unlinked lines carry no nutrition of their own, so the stated numbers stand,
+        // moved by the difference each linked line someone changed makes.
+        resolved.lines.indices.fold(this.nutrients * servings) { acc, i ->
+            val food = resolved.lines[i].food
+            val now = lines[i].grams
+            val was = solved[i].grams
+            if (actual[i] == null || food == null || now == null || was == null) acc
+            else acc + food.nutrientsFor(now) + food.nutrientsFor(was) * -1.0
+        }
     } else {
         Nutrients.sum(
             resolved.lines.mapIndexed { i, l ->
@@ -83,6 +103,14 @@ fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0): R
         )
     }
     return RoundedPortion(this, lines, nutrients, precise)
+}
+
+/** Line [i]'s amount from [amounts], when there is one and it fits the line. */
+internal fun PortionSolution.amountFor(i: Int, amounts: Map<String, Quantity>): Quantity? {
+    if (amounts.isEmpty()) return null
+    val q = amounts[PortionAmounts.key(i)] ?: return null
+    val line = resolved.lines[i]
+    return q.takeIf { PortionAmounts.fits(line.ingredient, line.food, it) }
 }
 
 object AmountFormat {

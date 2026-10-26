@@ -6,11 +6,31 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.scaling.PortionSolution
 import io.github.wellnoted.batchwise.core.scaling.PortionSolver
+import io.github.wellnoted.batchwise.core.scaling.RoundedPortion
+import io.github.wellnoted.batchwise.core.scaling.amountFor
+import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.scaling.SolverOptions
 import io.github.wellnoted.batchwise.core.shopping.Demand
 import io.github.wellnoted.batchwise.core.units.Quantity
 
-data class AttendeePortion(val attendee: Attendee, val target: MacroTarget, val solution: PortionSolution)
+data class AttendeePortion(val attendee: Attendee, val target: MacroTarget, val solution: PortionSolution) {
+    /**
+     * What this person has: the solved portion times their servings, with any
+     * ingredient amounts they recorded in place of those lines, and the
+     * nutrients of that. This is the portion to show and to count in a day's totals.
+     */
+    fun rounded(precise: Boolean = false): RoundedPortion =
+        solution.rounded(precise, attendee.servings, attendee.amounts)
+
+    /** Each line's unrounded amount for this person, or null for unmeasured lines. Recorded amounts win. */
+    fun quantities(): List<Quantity?> {
+        val solved = solution.quantities()
+        return solution.resolved.lines.mapIndexed { i, l ->
+            solution.amountFor(i, attendee.amounts)
+                ?: solved[i]?.let { q -> l.ingredient.unit?.let { Quantity(q * attendee.servings, it) } }
+        }
+    }
+}
 
 data class EntryPortions(
     val entry: PlanEntry,
@@ -24,6 +44,18 @@ data class EntryPortions(
 ) {
     /** The multiplier on the recipe's listed quantities for an attendee in [byServings]. */
     fun servingsFactor(a: Attendee) = a.servings / recipe.servings
+
+    /**
+     * Each line's amount for an attendee in [byServings]: the recipe as
+     * written times [servingsFactor], with their recorded amounts in place.
+     */
+    fun asWritten(a: Attendee): List<Quantity?> {
+        val factor = servingsFactor(a)
+        return recipe.ingredients.mapIndexed { i, ing ->
+            a.amounts[PortionAmounts.key(i)]?.takeIf { it.amount >= 0 }
+                ?: if (ing.quantity != null && ing.unit != null) Quantity(ing.quantity * factor, ing.unit) else null
+        }
+    }
 }
 
 sealed interface PlanProblem {
@@ -113,28 +145,15 @@ class PlanCalculator(
         entries.flatMap { entry ->
             val ep = portions(entry, problems) ?: return@flatMap emptyList()
             val portioned = ep.portions.flatMap { p ->
-                val quantities = p.solution.quantities()
+                val quantities = p.quantities()
                 ep.recipe.ingredients.mapIndexed { i, ing ->
-                    val q = quantities[i]
-                    Demand(
-                        name = ing.name,
-                        foodId = ing.foodId,
-                        quantity = if (q != null && ing.unit != null) Quantity(q * p.attendee.servings, ing.unit) else null,
-                        sourceRef = entry.id,
-                        date = entry.date,
-                    )
+                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = entry.date)
                 }
             }
             val asWritten = ep.byServings.flatMap { a ->
-                val factor = ep.servingsFactor(a)
-                ep.recipe.ingredients.map { ing ->
-                    Demand(
-                        name = ing.name,
-                        foodId = ing.foodId,
-                        quantity = if (ing.quantity != null && ing.unit != null) Quantity(ing.quantity * factor, ing.unit) else null,
-                        sourceRef = entry.id,
-                        date = entry.date,
-                    )
+                val quantities = ep.asWritten(a)
+                ep.recipe.ingredients.mapIndexed { i, ing ->
+                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = entry.date)
                 }
             }
             portioned + asWritten

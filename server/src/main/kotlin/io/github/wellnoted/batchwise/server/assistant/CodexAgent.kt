@@ -28,6 +28,14 @@ import kotlinx.serialization.json.putJsonObject
  * Codex exactly the tools Claude Code gets, and it survives `thread/resume`.
  * The thread runs read-only with approvals off. Any approval request is
  * declined, so Codex can't run commands or edit files.
+ *
+ * Codex still reads the user's own `~/.codex/config.toml`, so everything else
+ * it would bring along is switched off ([LOCKDOWN]): plugins, the shell, web
+ * search, the notify hook, and every other MCP server, found by name with
+ * `config/read` and disabled on the thread. BatchWise is `required`, so a
+ * thread only starts once its tools are connected; models that reach tools
+ * through JavaScript (`exec` and `tools.mcp__batchwise__…`) would otherwise
+ * start before they exist. A turn without them fails with [NO_TOOLS].
  */
 class CodexAgent(
     /** The program and any leading arguments, from [Launcher.resolve]. */
@@ -85,7 +93,17 @@ class CodexAgent(
         add("-c"); add("mcp_servers.batchwise.url=${input.mcpUrl}")
         add("-c"); add("mcp_servers.batchwise.bearer_token_env_var=$TOKEN_ENV")
         add("-c"); add("mcp_servers.batchwise.default_tools_approval_mode=approve")
+        add("-c"); add("mcp_servers.batchwise.enabled=true")
+        add("-c"); add("mcp_servers.batchwise.required=true")
+        add("-c"); add("mcp_servers.batchwise.startup_timeout_sec=$MCP_STARTUP_SECONDS")
+        add("-c"); add("mcp_servers.batchwise.tool_timeout_sec=$MCP_TOOL_SECONDS")
+        LOCKDOWN.forEach { add("-c"); add(it) }
         addAll(extraArgs)
+    }
+
+    /** Thread config that turns off every MCP server except BatchWise's, by name. */
+    fun threadConfig(otherServers: Collection<String>) = buildJsonObject {
+        otherServers.filter { it != SERVER }.sorted().forEach { put("mcp_servers.$it.enabled", false) }
     }
 
     override suspend fun turn(input: TurnInput): TurnOutput {
@@ -115,18 +133,34 @@ class CodexAgent(
                     awaitResponse(p, init)
                     p.send("""{"jsonrpc":"2.0","method":"initialized"}""")
 
+                    // The user's MCP servers, so each can be turned off by name. An older Codex without config/read keeps them.
+                    val configured = runCatching {
+                        val read = awaitResponse(p, request("config/read", buildJsonObject { put("cwd", dir.toString()) }))
+                        ((read["config"] as? JsonObject)?.get("mcp_servers") as? JsonObject)?.keys.orEmpty()
+                    }.getOrDefault(emptySet())
+
                     val threadParams = buildJsonObject {
                         put("cwd", dir.toString())
                         put("sandbox", "read-only")
                         put("approvalPolicy", "never")
                         put("developerInstructions", input.systemPrompt)
+                        put("config", threadConfig(configured))
                         input.model?.let { put("model", it) }
                         threadId?.let { put("threadId", it) }
                     }
                     val t = request(if (threadId == null) "thread/start" else "thread/resume", threadParams)
-                    val started = awaitResponse(p, t)
+                    val started = try {
+                        awaitResponse(p, t)
+                    } catch (e: AssistantException) {
+                        // BatchWise is required, so Codex refuses the thread when it can't connect.
+                        if (e.message.orEmpty().contains("required MCP server")) throw AssistantException(NO_TOOLS, status = 503)
+                        throw e
+                    }
                     threadId = ((started["thread"] as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull ?: threadId
                         ?: throw AssistantException("Codex didn't return a thread id")
+                    checkTools(p, request("mcpServerStatus/list", buildJsonObject {
+                        put("threadId", threadId); put("detail", "toolsAndAuthOnly")
+                    }))
 
                     request("turn/start", buildJsonObject {
                         put("threadId", threadId)
@@ -185,6 +219,28 @@ class CodexAgent(
         }
     }
 
+    /**
+     * Reads the thread's MCP servers before the turn starts: BatchWise must be
+     * connected with its tools, and no other server may be running. A Codex
+     * too old to answer is left to `required` alone.
+     */
+    private suspend fun checkTools(p: CliProcess, id: Int) {
+        val servers = try {
+            (awaitResponse(p, id)["data"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        } catch (_: AssistantException) {
+            return
+        }
+        val batchwise = servers.firstOrNull { it.str("name") == SERVER }
+        val tools = (batchwise?.get("tools") as? JsonObject).orEmpty()
+        if (batchwise == null || batchwise.str("runtimeStatus").let { it != null && it != "connected" } || tools.isEmpty()) {
+            throw AssistantException(NO_TOOLS, status = 503)
+        }
+        val others = servers.filter { it.str("name") != SERVER && it.str("runtimeStatus") in setOf("connected", "starting") }.mapNotNull { it.str("name") }
+        if (others.isNotEmpty()) {
+            throw AssistantException("Codex would also have other tools here (${others.joinToString()}), so the assistant stopped. Turn them off in Codex's settings or use Claude Code.")
+        }
+    }
+
     /** Waits for the response to request [id], answering nothing else along the way. */
     private suspend fun awaitResponse(p: CliProcess, id: Int): JsonObject {
         while (true) {
@@ -216,5 +272,30 @@ class CodexAgent(
 
     companion object {
         const val TOKEN_ENV = "BATCHWISE_ASSISTANT_TOKEN"
+        private const val SERVER = "batchwise"
+        const val NO_TOOLS = "Couldn't reach BatchWise's tools; try again."
+        /** How long Codex waits for the BatchWise MCP endpoint before refusing the thread. */
+        const val MCP_STARTUP_SECONDS = 20
+        /** Room for slow tools such as recipe imports, inside the turn's own timeout. */
+        const val MCP_TOOL_SECONDS = 120
+
+        /**
+         * Overrides for the user's own Codex config, checked against Codex
+         * 0.164. Features go in as `features.<name>=false`, which Codex ignores
+         * with a warning when a name is unknown, rather than `--disable`, which
+         * refuses to start. `code_mode_host` stays on: models that reach tools
+         * through JavaScript have no other way to call them, and the script
+         * runs without files or network.
+         */
+        val LOCKDOWN: List<String> = listOf(
+            "notify=[]",
+            "web_search=disabled",
+            "skills.include_instructions=false",
+        ) + listOf(
+            "plugins", "apps", "remote_plugin", "tool_suggest", "skill_mcp_dependency_install",
+            "shell_tool", "unified_exec", "js_repl", "view_image", "sleep_tool", "request_permissions_tool",
+            "computer_use", "browser_use", "browser_use_external", "in_app_browser", "image_generation",
+            "multi_agent", "multi_agent_v2", "goals", "hooks", "memories",
+        ).map { "features.$it=false" }
     }
 }

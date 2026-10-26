@@ -31,6 +31,7 @@ import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
@@ -40,7 +41,6 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroup
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
-import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.shopping.ShoppingList
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.server.auth.Access
@@ -125,7 +125,28 @@ data class PortionView(
     /** `ingredients` (linked foods, can balance macros) or `declared` (the recipe's stated per-serving nutrition). Null for `servings`. */
     val basis: String? = null,
     val basisReason: String? = null,
+    /** Each ingredient line of this person's portion, in recipe order. */
+    val lines: List<PortionLine> = emptyList(),
 )
+
+/** One ingredient of a person's portion. */
+@Serializable
+data class PortionLine(
+    /** The line's position in the recipe, which set_portion's amounts can name it by. */
+    val index: Int,
+    val name: String,
+    /** Null for unmeasured lines ("salt to taste"). */
+    val amount: Double?,
+    val unit: String?,
+    /** As shown to people: "3 eggs". */
+    val text: String,
+    /** True when this is what the person said they had, not the portion's amount. */
+    val recorded: Boolean = false,
+)
+
+/** What set_portion did, and what that person's portion now holds. */
+@Serializable
+data class PortionResult(val entryId: String, val personId: String, val result: SubmitResult, val portion: PortionView? = null)
 
 @Serializable
 data class UnmappedFood(val foodId: String, val name: String, val storeId: String, val recipes: Int)
@@ -295,6 +316,7 @@ class BatchWiseService(
         changes.forEach { c ->
             if (!principal.can(c.domain, Access.PROPOSE)) throw ForbiddenException("${principal.name} may not change ${c.domain.name.lowercase()}")
         }
+        checkAmounts(changes)
         val described = changes.map { it.describe() }
         return if (!alwaysPropose && changes.all { principal.can(it.domain, Access.DIRECT) }) {
             val e = store.commit(principal.id, principal.name, summary, changes, now())
@@ -303,6 +325,22 @@ class BatchWiseService(
             val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now())
             store.updateProposals { it + p }
             SubmitResult("proposed", proposalId = p.id, changes = described)
+        }
+    }
+
+    /** Refuses recorded ingredient amounts that don't fit their recipe: an unknown line, or a unit it can't be measured in. */
+    private fun checkAmounts(changes: List<Change>) {
+        if (changes.none { it is Change.SetAttendeeAmounts }) return
+        var s = snapshot
+        for (c in changes) {
+            if (c is Change.SetAttendeeAmounts && c.amounts.isNotEmpty()) {
+                val entry = s.data.plan.firstOrNull { it.id == c.entryId } ?: throw NotFoundException("planned meal ${c.entryId}")
+                val recipeId = (entry.source as? MealSource.FromRecipe)?.recipeId
+                    ?: throw IllegalArgumentException("only a meal cooked from a recipe has ingredients")
+                val recipe = s.library.recipes.firstOrNull { it.id == recipeId } ?: throw NotFoundException("recipe $recipeId")
+                PortionAmounts.check(recipe, catalog(s), c.amounts)
+            }
+            s = c.apply(s)
         }
     }
 
@@ -756,33 +794,86 @@ class BatchWiseService(
     }
 
     fun portionViews(ep: EntryPortions): List<PortionView> = ep.portions.map { p ->
-        val rounded = p.solution.rounded(servings = p.attendee.servings)
+        val rounded = p.rounded()
+        val lines = rounded.lines.mapIndexed { i, l ->
+            PortionLine(
+                i, l.name, l.quantity?.amount, l.quantity?.unit?.name,
+                (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name + (l.prep?.let { ", $it" } ?: ""),
+                recorded = PortionAmounts.key(i) in p.attendee.amounts,
+            )
+        }
         PortionView(
             personId = p.attendee.personId, servings = p.attendee.servings,
             targetKcal = p.target.kcal * p.attendee.servings,
             kcal = rounded.nutrients.kcal, proteinG = rounded.nutrients.proteinG,
             carbsG = rounded.nutrients.carbsTotalG, fatG = rounded.nutrients.fatG,
             mode = p.solution.mode.name.lowercase(),
-            ingredients = rounded.lines.map { l ->
-                (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") +
-                    l.name + (l.prep?.let { ", $it" } ?: "")
-            },
+            ingredients = lines.map { it.text },
             basis = p.solution.basis.basis.name.lowercase(),
             basisReason = p.solution.basis.reason,
+            lines = lines,
         )
     } + ep.byServings.map { a ->
-        val factor = ep.servingsFactor(a)
+        val quantities = ep.asWritten(a)
+        val lines = ep.recipe.ingredients.mapIndexed { i, ing ->
+            val q = quantities[i]
+            PortionLine(
+                i, ing.name, q?.amount, q?.unit?.name,
+                (q?.let { AmountFormat.format(it) + " " } ?: "") + ing.name + (ing.prep?.let { ", $it" } ?: ""),
+                recorded = PortionAmounts.key(i) in a.amounts,
+            )
+        }
         PortionView(
             personId = a.personId, servings = a.servings,
             targetKcal = null, kcal = null, proteinG = null, carbsG = null, fatG = null,
             mode = "servings",
-            ingredients = ep.recipe.ingredients.map { ing ->
-                val amount = ing.quantity
-                val unit = ing.unit
-                val q = if (amount != null && unit != null) Quantity(amount * factor, unit) else null
-                (q?.let { AmountFormat.format(it) + " " } ?: "") + ing.name + (ing.prep?.let { ", $it" } ?: "")
-            },
+            ingredients = lines.map { it.text },
+            lines = lines,
         )
+    }
+
+    /**
+     * Records how much of a planned meal one person actually had: [scale]
+     * sets their servings (a multiple of their portion), and [amounts] what
+     * they had of single ingredients, each named by its position or name.
+     * Ingredients not named keep what was recorded for them; an empty list
+     * clears every recorded amount. Returns their portion as it now stands.
+     */
+    suspend fun setPortion(principal: Principal, entryId: String, personId: String, scale: Double?, amounts: List<Pair<String, Quantity>>?): PortionResult {
+        val entry = snapshot.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("planned meal $entryId; get_plan lists the ids")
+        val attendee = entry.attendees.firstOrNull { it.personId == personId }
+            ?: throw IllegalArgumentException("$personId isn't at that meal (${entry.attendees.joinToString { it.personId }} are)")
+        require(scale != null || amounts != null) { "give scale, amounts or both" }
+        scale?.let { require(it > 0 && it <= 10) { "scale is a number above 0 (1 is the planned portion)" } }
+        val recipe = (entry.source as? MealSource.FromRecipe)?.let { recipe(it.recipeId) }
+        val changes = mutableListOf<Change>()
+        var updated = entry
+        if (scale != null && scale != attendee.servings) {
+            updated = updated.copy(attendees = updated.attendees.map { if (it.personId == personId) it.copy(servings = scale) else it })
+            changes += Change.UpsertPlanEntry(updated)
+        }
+        if (amounts != null) {
+            require(recipe != null) { "only a meal cooked from a recipe has ingredients; log anything else with set_meal" }
+            val named = amounts.associate { (name, q) ->
+                val key = PortionAmounts.keyFor(recipe, name) ?: throw IllegalArgumentException(
+                    "'${recipe.title}' has no single ingredient '$name'. Its ingredients are: " +
+                        recipe.ingredients.mapIndexed { i, ing -> "$i ${ing.name}" }.joinToString(),
+                )
+                key to q
+            }
+            val merged = if (amounts.isEmpty()) emptyMap() else attendee.amounts + named
+            PortionAmounts.check(recipe, catalog(), merged)
+            if (merged != attendee.amounts) {
+                updated = updated.copy(attendees = updated.attendees.map { if (it.personId == personId) it.copy(amounts = merged) else it })
+                changes += Change.SetAttendeeAmounts(entry.id, personId, merged)
+            }
+        }
+        val title = recipe?.title ?: entry.occasionId
+        val result = if (changes.isEmpty()) SubmitResult("unchanged", changes = emptyList())
+        else submit(principal, "What $personId had of $title on ${entry.date}", changes)
+        val portion = calculator().portions(updated.copy(attendees = updated.attendees.filter { it.personId == personId }))
+            ?.let(::portionViews)?.firstOrNull()
+        return PortionResult(entry.id, personId, result, portion)
     }
 
     // ---- Create plan (see core PlanGenerator) ----

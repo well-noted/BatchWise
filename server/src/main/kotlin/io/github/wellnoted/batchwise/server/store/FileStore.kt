@@ -15,7 +15,6 @@ import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 /**
@@ -26,18 +25,14 @@ import java.util.UUID
  * - `proposals.json`: agent changes awaiting approval
  * - `tokens.json`: hashed access tokens
  * - `pairing.json`: hashed one-time pairing codes
- * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed
+ * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed,
+ *   with older events moved to `audit-archive/` ([AuditLog])
  *
  * Writes are serialised by a mutex and land atomically (temp file + rename),
  * so a crash never leaves a half-written file. That's enough for one household.
  */
 class FileStore(private val dir: Path) {
-    private companion object {
-        val SEQ = Regex(""""seq":(\d+)""")
-    }
-
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true; explicitNulls = false; classDiscriminator = "kind" }
-    private val line = Json { encodeDefaults = true; explicitNulls = false; classDiscriminator = "kind" }
     private val mutex = Mutex()
 
     private val libraryFile = dir.resolve("library.json")
@@ -45,8 +40,7 @@ class FileStore(private val dir: Path) {
     private val tokensFile = dir.resolve("tokens.json")
     private val proposalsFile = dir.resolve("proposals.json")
     private val pairingFile = dir.resolve("pairing.json")
-    private val auditFile = dir.resolve("audit.jsonl")
-    private val index = mutableListOf<AuditIndex>()
+    private val audit = AuditLog(dir)
 
     @Volatile
     var snapshot: Snapshot
@@ -87,12 +81,6 @@ class FileStore(private val dir: Path) {
             data = read(dataFile, HouseholdData.serializer()) ?: HouseholdData(),
         )
         proposals = read(proposalsFile, ListSerializer(Proposal.serializer())) ?: emptyList()
-        // Rebuild the audit index. Events written before numbering existed get sequential numbers here.
-        var n = 0L
-        auditEvents { _, _ -> true }.forEach { e ->
-            n = maxOf(n + 1, e.seq)
-            index += AuditIndex(n, e.id.ifEmpty { "legacy-$n" }, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId)
-        }
     }
 
     /** A light index of the audit log. Full events (which can be large, e.g. a whole import) stay on disk. */
@@ -101,10 +89,18 @@ class FileStore(private val dir: Path) {
         val keys: Set<String>, val undoOf: String?, val deviceId: String?,
     )
 
-    val lastSeq: Long get() = index.lastOrNull()?.seq ?: 0
+    val lastSeq: Long get() = audit.lastSeq
 
     /** A read-only view of the audit index, oldest first. */
-    val auditIndex: List<AuditIndex> get() = synchronized(index) { index.toList() }
+    val auditIndex: List<AuditIndex> get() = audit.entries
+
+    /**
+     * Moves old audit events to a gzip archive once `audit.jsonl` passes
+     * [over] bytes, keeping the newest [keep] bytes live. Archived events can
+     * still be read, undone and synced. Only the server runs this, at start,
+     * before anything else writes.
+     */
+    fun rotateAudit(over: Long = 64L shl 20, keep: Long = 16L shl 20) = audit.rotate(over, keep)
 
     /**
      * Applies changes atomically: computes each change's inverse, keys and
@@ -219,41 +215,15 @@ class FileStore(private val dir: Path) {
 
     private fun stamp(file: Path): Long = if (Files.exists(file)) Files.getLastModifiedTime(file).toMillis() xor Files.size(file) else 0
 
-    fun readAudit(limit: Int): List<AuditEvent> {
-        val from = index.size - limit
-        return auditEvents { _, i -> i >= from }
-    }
+    /** The newest [limit] events. */
+    fun readAudit(limit: Int): List<AuditEvent> = audit.read { all -> (maxOf(0, all.size - limit) until all.size).toList() }
 
-    fun auditAfter(seq: Long, limit: Int): List<AuditEvent> {
-        val wanted = index.filter { it.seq > seq }.take(limit).map { it.seq }.toSet()
-        return auditEvents { e, _ -> e in wanted }
-    }
+    fun auditAfter(seq: Long, limit: Int): List<AuditEvent> =
+        audit.read { all -> all.indices.filter { all[it].seq > seq }.take(limit) }
 
-    fun auditEvent(id: String): AuditEvent? {
-        val seq = index.firstOrNull { it.id == id }?.seq ?: return null
-        return auditEvents { e, _ -> e == seq }.firstOrNull()
-    }
+    fun auditEvent(id: String): AuditEvent? = audit.read { all -> listOfNotNull(all.indexOfFirst { it.id == id }.takeIf { it >= 0 }) }.firstOrNull()
 
-    /** Streams the audit file, decoding only lines whose seq (and line number) pass [keep]. */
-    private fun auditEvents(keep: (seq: Long, lineNo: Int) -> Boolean): List<AuditEvent> {
-        if (!Files.exists(auditFile)) return emptyList()
-        val out = mutableListOf<AuditEvent>()
-        Files.newBufferedReader(auditFile).useLines { lines ->
-            lines.forEachIndexed { i, l ->
-                val seq = SEQ.find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0
-                if (keep(seq, i)) runCatching { line.decodeFromString(AuditEvent.serializer(), l) }.getOrNull()?.let(out::add)
-            }
-        }
-        return out
-    }
-
-    private fun appendAudit(e: AuditEvent) {
-        Files.writeString(
-            auditFile, line.encodeToString(AuditEvent.serializer(), e) + "\n",
-            StandardOpenOption.CREATE, StandardOpenOption.APPEND,
-        )
-        synchronized(index) { index += AuditIndex(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId) }
-    }
+    private fun appendAudit(e: AuditEvent) = audit.append(e)
 
     private fun <T> read(file: Path, serializer: KSerializer<T>): T? =
         if (Files.exists(file)) json.decodeFromString(serializer, Files.readString(file)) else null

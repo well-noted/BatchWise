@@ -97,6 +97,10 @@ assert args[0] == "app-server", args
 conf = dict(a.split("=", 1) for a in args[1:] if "=" in a)
 url = conf.get("mcp_servers.batchwise.url")
 token = os.environ.get(conf.get("mcp_servers.batchwise.bearer_token_env_var", ""), "")
+# fake_mode: "no-batchwise" (connects without its tools), "unreachable" (the required server fails), "leak" (another server stays on).
+mode = conf.get("fake_mode", "")
+# The user's own config.toml, as config/read reports it: BatchWise's server from the command line plus two of theirs.
+user_servers = {"batchwise": {"url": url}, "node_repl": {"command": "node"}, "batchwise-local": {"command": "npx"}}
 def send(o): print(json.dumps(o), flush=True)
 def recv():
     line = sys.stdin.readline()
@@ -120,12 +124,27 @@ while True:
             send({"id": m["id"], "result": {"data": [
                 {"id": "m3", "model": "gpt-fake-mini", "displayName": "GPT Fake Mini", "description": "Quick", "hidden": False, "isDefault": False, "inputModalities": ["text"]},
             ], "nextCursor": None}})
+    elif method == "config/read": send({"id": m["id"], "result": {"config": {"model": "gpt-user", "mcp_servers": user_servers}}})
     elif method in ("thread/start", "thread/resume"):
         p = m["params"]
         assert p["sandbox"] == "read-only" and p["approvalPolicy"] == "never", p
+        assert conf.get("mcp_servers.batchwise.required") == "true" and conf.get("features.plugins") == "false", args
+        assert conf.get("notify") == "[]" and conf.get("web_search") == "disabled" and conf.get("features.shell_tool") == "false", args
+        assert "features.code_mode_host" not in conf, "models that call tools from JavaScript need it"
+        assert not any('"' in a or "\n" in a for a in args), "arguments must survive Windows quoting: %r" % args
+        assert p["config"] == {"mcp_servers.batchwise-local.enabled": False, "mcp_servers.node_repl.enabled": False}, p
+        if mode == "unreachable":
+            send({"id": m["id"], "error": {"code": -32603, "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: batchwise: timed out handshaking with MCP server after 20s"}})
+            continue
         thread = p.get("threadId") or "thr-" + uuid.uuid4().hex[:8]
         model = p.get("model")
         send({"id": m["id"], "result": {"thread": {"id": thread}}})
+    elif method == "mcpServerStatus/list":
+        assert m["params"]["threadId"] == thread, m
+        bw = {"name": "batchwise", "runtimeStatus": "connected", "tools": {"set_meal": {"name": "set_meal"}}}
+        if mode == "no-batchwise": bw = {"name": "batchwise", "runtimeStatus": "failed", "tools": {}}
+        other = "connected" if mode == "leak" else "disabled"
+        send({"id": m["id"], "result": {"data": [bw, {"name": "node_repl", "runtimeStatus": other, "tools": {}}, {"name": "batchwise-local", "runtimeStatus": "disabled", "tools": {}}], "nextCursor": None}})
     elif method == "turn/start":
         send({"id": m["id"], "result": {"turn": {"id": "turn-1"}}})
         imgs = [i for i in m["params"]["input"] if i["type"] == "localImage"]
@@ -309,7 +328,43 @@ class AssistantTest {
     }
 
     @Test
-    fun backgroundTurnsAnswerAtOnceAndAreCollectedLater() = withBridge(agents = { d, _ -> both(d) }) { s ->
+    fun codexLeavesTheUsersOwnToolsOut() {
+        val input = io.github.wellnoted.batchwise.server.assistant.TurnInput(null, null, "hi", emptyList(), "prompt", "http://127.0.0.1:1/mcp", "secret")
+        val cmd = CodexAgent(listOf("codex"), 60).command(input)
+        val overrides = cmd.zipWithNext().filter { it.first == "-c" }.map { it.second }.toSet()
+        for (o in listOf(
+            "mcp_servers.batchwise.required=true", "notify=[]", "web_search=disabled", "skills.include_instructions=false",
+            "features.plugins=false", "features.apps=false", "features.shell_tool=false", "features.computer_use=false", "features.browser_use=false",
+        )) assertTrue(o in overrides, "missing $o in $cmd")
+        assertTrue(overrides.any { it.startsWith("mcp_servers.batchwise.tool_timeout_sec=") } && overrides.any { it.startsWith("mcp_servers.batchwise.startup_timeout_sec=") }, cmd.toString())
+        assertFalse(overrides.any { it.startsWith("features.code_mode_host") }, "models that call tools from JavaScript need the code-mode host")
+        assertFalse(cmd.any { "--disable" == it }, "an unknown --disable name stops Codex from starting")
+        assertFalse(cmd.any { "secret" in it }, "the token goes in the environment, not the command line")
+
+        val thread = CodexAgent(listOf("codex"), 60).threadConfig(listOf("batchwise", "node_repl", "tiddlywiki-substrate"))
+        assertEquals("""{"mcp_servers.node_repl.enabled":false,"mcp_servers.tiddlywiki-substrate.enabled":false}""", thread.toString())
+    }
+
+    @Test
+    fun codexTurnWithoutBatchWiseToolsFailsPlainly() {
+        for (mode in listOf("no-batchwise", "unreachable")) {
+            withBridge(agents = { d, _ -> mapOf("codex" to CodexAgent(script(d, "codex", FAKE_CODEX), 60, extraArgs = listOf("-c", "fake_mode=$mode"))) }) { s ->
+                val r = s.turn("""{"agent":"codex","text":"add half a loaf of sourdough to the inventory"}""")
+                val body = r.bodyAsText()
+                assertEquals(503, r.status.value, "$mode: $body")
+                assertTrue(body.contains(CodexAgent.NO_TOOLS), "$mode: $body")
+                assertTrue(s.store.snapshot.data.plan.isEmpty(), "no turn ran")
+            }
+        }
+        withBridge(agents = { d, _ -> mapOf("codex" to CodexAgent(script(d, "codex", FAKE_CODEX), 60, extraArgs = listOf("-c", "fake_mode=leak"))) }) { s ->
+            val body = s.turn("""{"agent":"codex","text":"hi"}""").bodyAsText()
+            assertTrue(body.contains("other tools here (node_repl)"), body)
+            assertTrue(s.store.snapshot.data.plan.isEmpty(), "no turn ran")
+        }
+    }
+
+    @Test
+    fun backgroundTurnsAnswerAtOnceAndAreCollectedLater()= withBridge(agents = { d, _ -> both(d) }) { s ->
         val started = s.client.post("${s.base}/api/assistant/turns") {
             bearerAuth("bw_phone"); setBody("""{"agent":"claude-code","text":"Log this as my lunch","today":"2026-10-20"}""")
         }
