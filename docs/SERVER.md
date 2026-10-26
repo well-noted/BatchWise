@@ -325,6 +325,7 @@ The server lists only the tools a token's scopes allow.
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
 | `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
 | `swap_plan_chunk` | Put another recipe on all the days of one applied chunk, as one change |
+| `prep_session` | Cook several planned recipes together: a merged gather list, prep grouped by food across recipes, one timeline that starts slow hands-free steps first, steps left for serving time, and each person's containers per batch |
 | `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
 | `build_shopping_list` | Any date range, past days included, minus inventory, plus items added by hand, grouped by store and aisle |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
@@ -382,7 +383,6 @@ BatchWise records what each date range has sent, and the next request for the
 same range links only what's new. Pass `reset=true` after you've emptied the
 cart, or `onlyNew=false` to send everything again. Walmart quietly skips
 unavailable items, so check the cart against the list.
-
 
 ### Create plan
 

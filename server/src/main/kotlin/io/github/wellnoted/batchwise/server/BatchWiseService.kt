@@ -6,6 +6,7 @@ import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.cart.CartPushes
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkConfig
+import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
 import io.github.wellnoted.batchwise.core.matching.Candidate
@@ -794,6 +795,16 @@ class BatchWiseService(
             else listOf(Change.UpsertPlanEntry(e.copy(id = PlanEntry.idFor(e.date, e.occasionId, rest.map { it.personId }), attendees = rest)))
         } + entries.map { Change.UpsertPlanEntry(it) }
         return submit(principal, "Plan ${recipe.title} for $occasionId on ${entries.size} day${if (entries.size == 1) "" else "s"}", changes)
+    }
+
+    /** A cooking session for [recipeIds] planned between [from] and [to] (see core PrepSession). */
+    fun prepSession(recipeIds: List<String>, from: IsoDate, to: IsoDate): PrepSession {
+        require(recipeIds.isNotEmpty()) { "recipe_ids is empty" }
+        requireIsoDate(from); requireIsoDate(to)
+        val s = snapshot
+        val byId = s.library.recipes.associateBy { it.id }
+        recipeIds.forEach { if (it !in byId) throw NotFoundException("recipe $it") }
+        return PrepSession.build(recipeIds, from, to, s.data.plan, byId::get, s.data.household, catalog(s))
     }
 
     fun plan(from: IsoDate, to: IsoDate): List<PlanEntry> {

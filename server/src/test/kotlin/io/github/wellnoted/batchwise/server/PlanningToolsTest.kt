@@ -5,12 +5,15 @@ import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.food.Restriction
 import io.github.wellnoted.batchwise.core.food.Severity
+import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.Role
+import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.auth.Principal
@@ -203,6 +206,54 @@ class PlanningToolsTest {
             assertEquals(3, after.size)
             assertTrue(after.all { (it.source as MealSource.FromRecipe).recipeId == "d5" })
             assertTrue(call("swap_plan_chunk", """{"days":["2026-11-02"],"occasion":"lunch","people":["thomas"],"recipe_id":"nope"}""").isError)
+        }
+    }
+
+    @Test
+    fun prepSessionGivesAgentsOneTimeline() {
+        val s = seeded()
+        val stew = Recipe(
+            "stew", "Bean stew", 4.0,
+            listOf(
+                RecipeIngredient(beans.name, beans.id, 600.0, MeasureUnit.G, role = Role.PROTEIN),
+                RecipeIngredient("Onion", null, 2.0, MeasureUnit.ITEM, prep = "diced"),
+            ),
+            steps = listOf(Step("Dice the onions."), Step("Cook the beans and onions in the slow cooker for 4 hours."), Step("To reheat, microwave for 2 minutes.")),
+        )
+        val bowl = Recipe(
+            "bowl", "Roast chicken bowl", 4.0,
+            listOf(
+                RecipeIngredient(chicken.name, chicken.id, 600.0, MeasureUnit.G, prep = "cubed", role = Role.PROTEIN),
+                RecipeIngredient("Onion", null, 1.0, MeasureUnit.ITEM, prep = "sliced"),
+            ),
+            steps = listOf(Step("Slice the onion."), Step("Roast the chicken and onion at 425°F for 30 minutes.")),
+        )
+        runBlocking {
+            s.submit(admin, "recipes", listOf(Change.UpsertRecipe(stew), Change.UpsertRecipe(bowl)))
+            s.submit(admin, "plan", listOf("2026-11-02", "2026-11-03").flatMap { d ->
+                listOf(
+                    Change.UpsertPlanEntry(PlanEntry.ofRecipe(d, "dinner", "stew", listOf(Attendee("thomas"), Attendee("ande")))),
+                    Change.UpsertPlanEntry(PlanEntry.ofRecipe(d, "lunch", "bowl", listOf(Attendee("thomas")))),
+                )
+            })
+        }
+        withMcp(s) { call, _ ->
+            val reply = call("prep_session", """{"recipe_ids":["stew","bowl"],"from":"2026-11-02"}""")
+            assertTrue(!reply.isError, reply.text)
+            val v = reply.json.jsonObject
+            assertEquals(listOf("stew", "bowl"), v["recipes"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+            val onion = v["prep"]!!.jsonArray.first().jsonObject
+            assertEquals("Onion", onion["food"]!!.jsonPrimitive.content)
+            assertEquals(setOf("diced", "sliced"), onion["uses"]!!.jsonArray.map { it.jsonObject["prep"]!!.jsonPrimitive.content }.toSet())
+            val timeline = v["timeline"]!!.jsonArray.map { it.jsonObject }
+            assertTrue(timeline.any { it["passive"]!!.jsonPrimitive.content == "true" && it["text"]!!.jsonPrimitive.content.startsWith("Roast") })
+            assertEquals("To reheat, microwave for 2 minutes.", v["later"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content)
+            assertTrue(v["totalMinutes"]!!.jsonPrimitive.content.toInt() < v["sequentialMinutes"]!!.jsonPrimitive.content.toInt())
+            assertTrue(v["gather"]!!.jsonArray.any { it.jsonObject["foodId"]?.jsonPrimitive?.content == beans.id })
+            val shares = v["recipes"]!!.jsonArray.first().jsonObject["shares"]!!.jsonArray.map { it.jsonObject["personId"]!!.jsonPrimitive.content }
+            assertEquals(setOf("thomas", "ande"), shares.toSet())
+
+            assertTrue(call("prep_session", """{"recipe_ids":["nope"],"from":"2026-11-02"}""").isError)
         }
     }
 }

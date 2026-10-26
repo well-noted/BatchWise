@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StorageLocation
@@ -50,6 +51,7 @@ import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.web.ApiJson
 import io.github.wellnoted.batchwise.server.web.PageFetcher
+import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import io.github.wellnoted.batchwise.server.web.principal
 import io.github.wellnoted.batchwise.server.web.today
@@ -681,6 +683,23 @@ object BatchWiseMcp {
                     SubmitResult.serializer(),
                     service.swapPlanChunk(p, a.strings("days"), a.str("occasion"), a.strings("people"), a.str("recipe_id")),
                 )
+            },
+            ToolDef(
+                "prep_session",
+                "A cooking session for several planned recipes at once, cooked for all their entries between from and to: what to gather (merged across recipes), prep grouped by food (chop all the onions at once), " +
+                    "one timeline that starts slow hands-free steps first (start/end minutes, recipe, text, passive), steps left for later (serving time, overnight), and each person's containers for splitting each batch. Use it to talk someone through a cook.",
+                Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
+                schema = {
+                    stringArray("recipe_ids", "Recipes to cook together")
+                    prop("from", "string", "yyyy-MM-dd first day of the meals being cooked for")
+                    prop("to", "string", "yyyy-MM-dd last day (default from + 6 days)")
+                },
+                required = listOf("recipe_ids", "from"),
+            ) { a ->
+                service.requireRead(p, Domain.RECIPES)
+                val from = a.str("from")
+                val session = service.prepSession(a.strings("recipe_ids"), from, a.strOrNull("to") ?: IsoDates.plusDays(from, 6))
+                ApiJson.encodeToJsonElement(PrepSessionView.serializer(), PrepSessionView.of(session))
             },
             ToolDef(
                 "remove_meal", "Remove a plan entry by id.", Domain.PLAN, Access.PROPOSE, readOnly = false,
