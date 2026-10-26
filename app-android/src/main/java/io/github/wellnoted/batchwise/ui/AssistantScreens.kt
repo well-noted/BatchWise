@@ -295,6 +295,7 @@ private fun ChatRow(item: ChatItem) {
         is ChatItem.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 320.dp).copyOnLongPress(item.text)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item.about?.let { Text("🎙 Spoken on $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)) }
                     item.images.forEach { AsyncImage(File(it), null, contentScale = ContentScale.Crop, modifier = Modifier.size(160.dp)) }
                     Text(item.text)
                 }
@@ -512,6 +513,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
             status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             Button(onClick = { save() }, modifier = Modifier.fillMaxWidth()) { Text("Save") }
             HorizontalDivider()
+            VoiceSettings()
+            HorizontalDivider()
             Text("Or use the app you already have", style = MaterialTheme.typography.titleMedium)
             Text("Hands a message to the Claude, ChatGPT or Gemini app. They can't change BatchWise from there yet; that needs the server reachable from the internet.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -520,5 +523,32 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                 context.startActivity(Intent.createChooser(send, "Open in"))
             }) { Text("Open in another AI app") }
         }
+    }
+}
+
+/** The mic on recipes and prep sessions: send on a pause, and read replies aloud. Saved as soon as they're switched. */
+@Composable
+private fun VoiceSettings() {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val s = c.agent.settings
+    var autoSend by remember { mutableStateOf<Boolean?>(null) }
+    var readAloud by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { autoSend = s.voiceAutoSend; readAloud = s.voiceReadAloud } }
+    Text("Speaking to the assistant", style = MaterialTheme.typography.titleMedium)
+    Text("The mic on a recipe or prep session. It knows what's on the screen, so \"use peppers instead of broccoli\" works.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    SwitchRow("Send when I stop talking", "Otherwise, check the words and tap Send.", autoSend) { v -> autoSend = v; scope.launch(Dispatchers.IO) { s.voiceAutoSend = v } }
+    SwitchRow("Read replies aloud", "For when your hands are busy.", readAloud) { v -> readAloud = v; scope.launch(Dispatchers.IO) { s.voiceReadAloud = v } }
+}
+
+@Composable
+private fun SwitchRow(title: String, note: String, value: Boolean?, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = value != null) { onChange(value != true) }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(value == true, onChange, enabled = value != null)
     }
 }
