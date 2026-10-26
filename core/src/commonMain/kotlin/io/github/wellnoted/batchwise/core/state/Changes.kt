@@ -3,9 +3,13 @@ package io.github.wellnoted.batchwise.core.state
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.Schedule
+import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -39,6 +43,21 @@ sealed interface Change {
 
     /** Changes that restore [before] once this change has been applied to it. */
     fun inverse(before: Snapshot): List<Change>
+
+    /**
+     * True when this change edits part of a record in a way that merges, like
+     * taking one can from a count. Two devices' mergeable changes to the same
+     * record both apply, so sync doesn't treat them as conflicting.
+     */
+    val mergeable: Boolean get() = false
+
+    /**
+     * The same edit as whole-record upserts and deletes, from the state
+     * [before] it. Every app version understands those, and applying one twice
+     * does no harm, so the server's sync feed carries this form. Changes that
+     * already write whole records return themselves.
+     */
+    fun wholeRecords(before: Snapshot): List<Change> = listOf(this)
 
     @Serializable @SerialName("upsert_recipe")
     data class UpsertRecipe(val recipe: Recipe, val position: Int? = null) : Change {
@@ -195,6 +214,35 @@ sealed interface Change {
         }
     }
 
+    /**
+     * Marks planned meals as cooked on [on], or not cooked after all (null).
+     * A cooked meal's ingredients are used, so shopping lists and prep
+     * sessions leave it out, and on a later day it's eaten from a container.
+     */
+    @Serializable @SerialName("set_cooked")
+    data class SetCooked(val entryIds: List<String>, val on: IsoDate?) : Change {
+        init {
+            on?.let(::requireIsoDate)
+        }
+
+        override val domain get() = Domain.PLAN
+        override val mergeable get() = true
+        override fun describe() = (if (on == null) "Not cooked: " else "Cooked on $on: ") + (if (entryIds.size == 1) entryIds[0] else "${entryIds.size} meals")
+        override fun apply(s: Snapshot): Snapshot {
+            val ids = entryIds.toSet()
+            if (s.data.plan.none { it.id in ids && it.cookedOn != on }) return s
+            return s.copy(data = s.data.copy(plan = s.data.plan.map { if (it.id in ids) it.copy(cookedOn = on) else it }))
+        }
+        override fun keys(before: Snapshot) = entryIds.map { "plan:$it" }.toSet()
+        override fun inverse(before: Snapshot) = entryIds.distinct().mapNotNull { id -> before.data.plan.firstOrNull { it.id == id }?.let(::UpsertPlanEntry) }
+        override fun wholeRecords(before: Snapshot): List<Change> {
+            val after = apply(before)
+            return entryIds.distinct().mapNotNull { id ->
+                after.data.plan.firstOrNull { it.id == id }?.takeIf { it != before.data.plan.firstOrNull { b -> b.id == id } }?.let(::UpsertPlanEntry)
+            }
+        }
+    }
+
     @Serializable @SerialName("upsert_inventory_item")
     data class UpsertInventoryItem(val item: InventoryItem, val position: Int? = null) : Change {
         override val domain get() = Domain.INVENTORY
@@ -212,6 +260,143 @@ sealed interface Change {
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(inventory = s.data.inventory.filterNot { it.id == id }))
         override fun keys(before: Snapshot) = setOf("inventory:$id")
         override fun inverse(before: Snapshot) = before.data.inventory.restore { it.id == id }.map { (x, i) -> UpsertInventoryItem(x, i) }
+    }
+
+    /**
+     * Takes units out of an item (negative [by]: "used a can") or puts them
+     * in, in the item's own unit. It stops at zero, where the item is OUT, and
+     * going up from zero brings it back in stock. Two phones' adjustments to
+     * the same item both count, instead of one overwriting the other. [name]
+     * is only for [describe].
+     */
+    @Serializable @SerialName("adjust_inventory")
+    data class AdjustInventory(val id: String, val by: Double, val name: String? = null) : Change {
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = (if (by < 0) "Use ${amount(-by)} of " else "Add ${amount(by)} to ") + (name ?: id)
+        override fun apply(s: Snapshot) = s.editItem(id) { it.adjusted(by) }
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = before.restoreEdited(id)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
+    }
+
+    /** Says an item is opened, running low, out, or back in stock, as of [on]. Opening it shortens how long it keeps. */
+    @Serializable @SerialName("set_inventory_level")
+    data class SetInventoryLevel(val id: String, val level: StockLevel, val on: IsoDate, val name: String? = null) : Change {
+        init {
+            requireIsoDate(on)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = when (level) {
+            StockLevel.IN_STOCK -> "Back in stock: "
+            StockLevel.OPENED -> "Opened: "
+            StockLevel.LOW -> "Running low: "
+            StockLevel.OUT -> "Out of: "
+        } + (name ?: id)
+        override fun apply(s: Snapshot) = s.editItem(id) { it.withLevel(level, on) }
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = before.restoreEdited(id)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
+    }
+
+    /**
+     * Moves an item to [to], e.g. leftovers into the freezer, as of [on]: the
+     * moved units' keeping time starts again there. With a [count] smaller
+     * than the item holds, only that many units move, into item [newId] (a
+     * copy, or added to when it exists and is counted in the same unit).
+     */
+    @Serializable @SerialName("move_inventory")
+    data class MoveInventory(
+        val id: String,
+        val to: StorageLocation,
+        val on: IsoDate,
+        val count: Double? = null,
+        val newId: String? = null,
+        val name: String? = null,
+    ) : Change {
+        init {
+            requireIsoDate(on)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+
+        /** Where the moved units go when only some move. */
+        val splitId: String get() = newId ?: "$id-${to.name.lowercase()}"
+
+        /** Whether only part of the item moves, in [s]. */
+        private fun splits(s: Snapshot): Boolean {
+            val q = s.item(id)?.quantity ?: return false
+            return count != null && count > 0 && count < q.amount - 1e-9
+        }
+
+        override fun describe() = "Move " + (count?.let { "${amount(it)} of " } ?: "") + (name ?: id) + " to the " + to.name.lowercase()
+
+        override fun apply(s: Snapshot): Snapshot {
+            val src = s.item(id) ?: return s
+            if (!splits(s)) return if (src.location == to) s else s.editItem(id) { it.copy(location = to, storedOn = on) }
+            val q = src.quantity!!
+            val n = count!!
+            val dest = s.item(splitId)
+            // Units only join an item counted the same way.
+            if (dest != null && dest.quantity?.unit != q.unit) return s
+            val left = s.editItem(id) { it.copy(quantity = q.copy(amount = InventoryItem.roundAmount(q.amount - n))) }
+            if (dest != null) {
+                return left.editItem(splitId) {
+                    it.copy(location = to, storedOn = on, quantity = q.copy(amount = InventoryItem.roundAmount(it.quantity!!.amount + n)),
+                        level = if (it.level == StockLevel.OUT) StockLevel.IN_STOCK else it.level)
+                }
+            }
+            val moved = src.copy(id = splitId, location = to, storedOn = on, quantity = q.copy(amount = n), level = StockLevel.IN_STOCK, opened = null)
+            return left.copy(data = left.data.copy(inventory = left.data.inventory + moved))
+        }
+
+        override fun keys(before: Snapshot) = setOf("inventory:$id") + if (splits(before)) setOf("inventory:$splitId") else emptySet()
+        override fun inverse(before: Snapshot) =
+            before.restoreEdited(id) + if (splits(before)) listOf(before.item(splitId)?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(splitId)) else emptyList()
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id, splitId)
+    }
+
+    /**
+     * Sets an item's use-by date: printed on the pack, a person's correction,
+     * or, with [estimated], someone's estimate. Null clears it, so the
+     * estimate from its kind of food and its dates applies again.
+     */
+    @Serializable @SerialName("set_inventory_expiry")
+    data class SetInventoryExpiry(val id: String, val expires: IsoDate?, val estimated: Boolean = false, val name: String? = null) : Change {
+        init {
+            expires?.let(::requireIsoDate)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = when {
+            expires == null -> "Estimate when ${name ?: id} goes off"
+            estimated -> "${name ?: id} probably keeps until $expires"
+            else -> "${name ?: id}: use by $expires"
+        }
+        override fun apply(s: Snapshot) = s.editItem(id) { it.copy(expires = expires, expiresEstimated = expires != null && estimated) }
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = before.restoreEdited(id)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
+    }
+
+    /** A person checked on [on] that these items are still there, e.g. answering an inventory check. [names] are only for [describe]. */
+    @Serializable @SerialName("mark_inventory_checked")
+    data class MarkInventoryChecked(val ids: List<String>, val on: IsoDate, val names: List<String> = emptyList()) : Change {
+        init {
+            requireIsoDate(on)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = "Still have " + (names.takeIf { it.size == ids.size }?.joinToString() ?: if (ids.size == 1) ids[0] else "${ids.size} items")
+        override fun apply(s: Snapshot) = ids.distinct().fold(s) { acc, id -> acc.editItem(id) { it.copy(checked = on) } }
+        override fun keys(before: Snapshot) = ids.map { "inventory:$it" }.toSet()
+        override fun inverse(before: Snapshot) = ids.distinct().flatMap { before.restoreEdited(it) }
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), *ids.toTypedArray())
     }
 
     @Serializable @SerialName("upsert_person")
@@ -379,3 +564,31 @@ private fun <T> List<T>.upsert(item: T, position: Int? = null, key: (T) -> Strin
 /** The first matching item with its index, for restoring a deleted record where it was. */
 private fun <T> List<T>.restore(match: (T) -> Boolean): List<Pair<T, Int>> =
     indexOfFirst(match).takeIf { it >= 0 }?.let { listOf(this[it] to it) } ?: emptyList()
+
+private fun Snapshot.item(id: String) = data.inventory.firstOrNull { it.id == id }
+
+/** [edit] applied to inventory item [id] in place. Unchanged when there's no such item. */
+private fun Snapshot.editItem(id: String, edit: (InventoryItem) -> InventoryItem): Snapshot {
+    val i = data.inventory.indexOfFirst { it.id == id }
+    if (i < 0) return this
+    val next = edit(data.inventory[i])
+    if (next == data.inventory[i]) return this
+    return copy(data = data.copy(inventory = data.inventory.toMutableList().also { it[i] = next }))
+}
+
+/** Restores inventory item [id] as it is in this (earlier) state, after an edit in place. */
+private fun Snapshot.restoreEdited(id: String): List<Change> = item(id)?.let { listOf(Change.UpsertInventoryItem(it)) } ?: emptyList()
+
+/** Whole-record changes taking inventory items [ids] from this state to [after]. */
+private fun Snapshot.itemRecords(after: Snapshot, vararg ids: String): List<Change> = ids.distinct().mapNotNull { id ->
+    val was = item(id)
+    val now = after.item(id)
+    when {
+        now != null -> if (now == was) null else Change.UpsertInventoryItem(now)
+        was != null -> Change.DeleteInventoryItem(id)
+        else -> null
+    }
+}
+
+/** 2, 0.5: amounts the way people write them. */
+private fun amount(x: Double): String = if (x % 1.0 == 0.0) x.toLong().toString() else InventoryItem.roundAmount(x).toString()
