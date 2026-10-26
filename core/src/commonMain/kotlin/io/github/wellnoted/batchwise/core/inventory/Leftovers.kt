@@ -23,7 +23,8 @@ object Leftovers {
         else -> null
     }
 
-    private fun candidates(recipeId: String, personId: String, inventory: List<InventoryItem>) =
+    /** [personId]'s containers of [recipeId] in the order they're eaten from: their own first, the fridge before the freezer, oldest first. */
+    internal fun candidates(recipeId: String, personId: String, inventory: List<InventoryItem>) =
         inventory.filter { it.recipeId == recipeId && (it.personId == personId || it.personId == null) && (it.quantity?.amount ?: 0.0) > 0 }
             .sortedWith(compareBy<InventoryItem>({ it.personId == null }, { it.location == StorageLocation.FREEZER }, { it.added ?: "" }, { it.id }))
 
