@@ -1,6 +1,8 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
@@ -12,7 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Recipes invented for the test. */
+/** The phone builds a session from its own store with core's builder. Recipes invented for the test. */
 class PrepSessionTest {
     @Test
     fun aSessionMergesPrepAndStartsTheOvenFirst() {
@@ -39,7 +41,7 @@ class PrepSessionTest {
         Planning.saveAll(store, listOf("2026-10-26", "2026-10-27").map { Planning.entry(it, "dinner", "bake", listOf(Attendee("a"), Attendee("b"))) }, "Traybake")
         Planning.saveAll(store, listOf(Planning.entry("2026-10-26", "lunch", "rice", listOf(Attendee("a")))), "Pilaf")
 
-        val s = PrepSession.build(store, catalog, listOf("bake", "rice"), "2026-10-26", "2026-11-01")
+        val s = PrepSession.build(listOf("bake", "rice"), "2026-10-26", "2026-11-01", store.planEntries("2026-10-26", "2026-11-01"), store::recipe, store.household() ?: Household(), catalog)
         assertEquals(listOf("bake", "rice"), s.recipes.map { it.recipe.id })
 
         // The onion is prepped once, for both recipes.

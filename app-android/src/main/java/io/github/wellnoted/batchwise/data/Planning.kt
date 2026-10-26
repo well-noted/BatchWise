@@ -8,10 +8,9 @@ import io.github.wellnoted.batchwise.core.state.Change
 
 object Planning {
     /** The id scheme agents use too, so re-adding the same people to the same slot replaces the entry. */
-    fun entryId(date: IsoDate, occasionId: String, people: List<String>) = "$date:$occasionId:${people.sorted().joinToString("+")}"
+    fun entryId(date: IsoDate, occasionId: String, people: List<String>) = PlanEntry.idFor(date, occasionId, people)
 
-    fun entry(date: IsoDate, occasionId: String, recipeId: String, attendees: List<Attendee>) =
-        PlanEntry(entryId(date, occasionId, attendees.map { it.personId }), date, occasionId, MealSource.FromRecipe(recipeId), attendees)
+    fun entry(date: IsoDate, occasionId: String, recipeId: String, attendees: List<Attendee>) = PlanEntry.ofRecipe(date, occasionId, recipeId, attendees)
 
     /** Saves [entry], replacing [replacing] when it was a different slot. One logged batch. */
     fun save(store: Store, entry: PlanEntry, title: String, replacing: String? = null): Long? = store.commit(

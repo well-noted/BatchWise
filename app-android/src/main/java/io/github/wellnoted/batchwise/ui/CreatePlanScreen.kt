@@ -54,9 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
-import io.github.wellnoted.batchwise.data.GeneratedPlan
+import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
 import io.github.wellnoted.batchwise.data.PlanGenerator
-import io.github.wellnoted.batchwise.data.PlanRequest
+import io.github.wellnoted.batchwise.core.planning.PlanRequest
 import io.github.wellnoted.batchwise.data.PlanView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -327,12 +327,12 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                             ?: ch.alternatives.firstOrNull { it !in sameDays } ?: ch.alternatives.first()
                                         scope.launch {
                                             val title = withContext(Dispatchers.IO) { c.store.recipe(nextId)?.title ?: nextId }
-                                            val chunks = p.chunks.toMutableList()
-                                            chunks[i] = ch.copy(recipeId = nextId, title = title, alternatives = ch.alternatives.filter { it != nextId } + ch.recipeId)
-                                            plan = GeneratedPlan(chunks, p.notes)
+                                            plan = p.copy(chunks = p.chunks.mapIndexed { j, o ->
+                                                if (j == i) ch.copy(recipeId = nextId, title = title, alternatives = ch.alternatives.filter { it != nextId } + ch.recipeId) else o
+                                            })
                                         }
                                     }) { Text("Swap") }
-                                    TextButton(onClick = { plan = GeneratedPlan(p.chunks.filterIndexed { j, _ -> j != i }, p.notes) }) { Text("Remove") }
+                                    TextButton(onClick = { plan = p.copy(chunks = p.chunks.filterIndexed { j, _ -> j != i }) }) { Text("Remove") }
                                 }
                             }
                         }

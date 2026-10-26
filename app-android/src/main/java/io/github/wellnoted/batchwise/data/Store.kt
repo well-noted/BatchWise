@@ -32,15 +32,15 @@ import io.github.wellnoted.batchwise.db.Recipe as RecipeRow
 data class RecipeSummary(
     override val id: String,
     override val title: String,
-    val searchText: String,
+    override val searchText: String,
     override val tags: Set<String>,
-    val unmatchedCount: Int,
+    override val unmatchedCount: Int,
     val imagePath: String?,
-    val prepMinutes: Int?,
+    override val prepMinutes: Int?,
     override val variantOf: String?,
     /** Set when this recipe is a fork or variation of another ([io.github.wellnoted.batchwise.core.recipe.Recipe.parentId]). */
     override val parentId: String? = null,
-) : io.github.wellnoted.batchwise.core.recipe.RecipeRef
+) : io.github.wellnoted.batchwise.core.planning.PlanCandidate
 
 @Serializable
 data class StoredCandidate(val foodId: String, val name: String, val score: Double)
@@ -178,7 +178,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
-            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore -> Unit
+            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes -> Unit
         }
         recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
         return Snapshot(

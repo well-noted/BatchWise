@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.data
 
 import io.github.wellnoted.batchwise.agent.AgentTools
+import io.github.wellnoted.batchwise.core.cooking.CookedSplit
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe

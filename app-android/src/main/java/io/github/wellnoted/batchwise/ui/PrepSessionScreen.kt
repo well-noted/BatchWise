@@ -39,8 +39,8 @@ import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.steps.Phase
 import io.github.wellnoted.batchwise.data.PlanView
-import io.github.wellnoted.batchwise.data.PrepSession
-import io.github.wellnoted.batchwise.data.SessionRecipe
+import io.github.wellnoted.batchwise.core.cooking.PrepSession
+import io.github.wellnoted.batchwise.core.cooking.SessionRecipe
 
 /** A palette so each recipe's steps are easy to pick out in the timeline. */
 private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A541, 0xFFB388EB, 0xFF4DB6AC).map { androidx.compose.ui.graphics.Color(it) }
@@ -53,7 +53,7 @@ private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A54
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
-    val data by rememberQuery(recipeIds, from, to) { Triple(PrepSession.build(store, catalog, recipeIds, from, to), store.household() ?: Household(), WeightUnits.of(store) to store.avatars()) }
+    val data by rememberQuery(recipeIds, from, to) { Triple(PrepSession.build(recipeIds, from, to, store.planEntries(from, to), store::recipe, store.household() ?: Household(), catalog), store.household() ?: Household(), WeightUnits.of(store) to store.avatars()) }
     val done = remember { mutableStateListOf<String>() }
     var portioning by rememberSaveable { mutableStateOf<String?>(null) }
 

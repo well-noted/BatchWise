@@ -41,7 +41,11 @@ class AppContainer(context: Context) {
     /** Called once per process start. */
     fun onStart() {
         // Store names typed on this phone in earlier builds become synced stores.
-        Thread { runCatching { io.github.wellnoted.batchwise.data.Stores.migrateLocalNames(store) } }.start()
+        Thread {
+            runCatching { io.github.wellnoted.batchwise.data.Stores.migrateLocalNames(store) }
+            // Dislikes kept on this phone in earlier builds become household data.
+            runCatching { io.github.wellnoted.batchwise.data.PlanGenerator.migrateLocalDislikes(store) }
+        }.start()
         if (syncConfigured()) {
             SyncWorker.schedulePeriodic(app)
             SyncWorker.soon(app, 0)

@@ -84,7 +84,7 @@ import io.github.wellnoted.batchwise.core.scaling.ScalingMode
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
-import io.github.wellnoted.batchwise.data.CookedSplit
+import io.github.wellnoted.batchwise.core.cooking.CookedSplit
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.data.Categories
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups

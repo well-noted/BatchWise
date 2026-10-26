@@ -23,7 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import io.github.wellnoted.batchwise.data.CookedSplit
+import io.github.wellnoted.batchwise.core.cooking.CookedSplit
 
 private enum class WeighIn(val label: String) { GRAMS("Grams"), OUNCES("Ounces"), POUNDS("Lb & oz") }
 
