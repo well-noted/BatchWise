@@ -44,9 +44,13 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             WorkManager.getInstance(context).enqueueUniqueWork(SOON, ExistingWorkPolicy.KEEP, request)
         }
 
+        /**
+         * Syncs straight away. Replaces a waiting delayed or backed-off sync rather than
+         * keeping it, which made the button do nothing. The button is disabled while one runs.
+         */
         fun now(context: Context) {
             val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(NETWORK).build()
-            WorkManager.getInstance(context).enqueueUniqueWork(SOON, ExistingWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(SOON, ExistingWorkPolicy.REPLACE, request)
         }
 
         fun schedulePeriodic(context: Context) {
