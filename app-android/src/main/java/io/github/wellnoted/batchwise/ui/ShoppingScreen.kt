@@ -27,10 +27,11 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.DropdownMenu
@@ -92,30 +93,47 @@ private data class CartResult(
     val notes: List<String>,
 )
 
+/** Which recipes the list is narrowed to, per date range, while the app runs. Empty means every recipe. */
+private object ShoppingSelection {
+    private val byRange = mutableMapOf<String, Set<String>>()
+    fun get(key: String): Set<String> = byRange[key].orEmpty()
+    fun set(key: String, ids: Set<String>) { if (ids.isEmpty()) byRange.remove(key) else byRange[key] = ids }
+}
+
+/** The whole range's list, the one shown (narrowed to the selected recipes), and what's ticked. */
+private class Built(val full: RangeList, val shown: RangeList, val checked: Set<String>)
+
 /**
- * The list for a date range. [onAddPrices] opens the assistant with the camera to read a
- * store's receipt; [onProposals] shows changes (such as those prices) waiting for approval.
+ * The shopping list for a date range, in two stages: an overview of the planned recipes
+ * (tap to choose which ones to shop for), then the ingredients grouped by aisle.
+ * [onAddPrices] opens the assistant with the camera to read a store's receipt;
+ * [onProposals] shows changes (such as those prices) waiting for approval;
+ * [onReview] opens the ingredient matches, where recipes with weak links are fixed.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: () -> Unit = {}) {
+fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: () -> Unit = {}, onReview: () -> Unit = {}) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val thisMonday = Dates.monday(Dates.today())
     var fromText by rememberSaveable { mutableStateOf(thisMonday.toString()) }
     var toText by rememberSaveable { mutableStateOf(thisMonday.plusDays(6).toString()) }
+    var listOpen by rememberSaveable { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var mapping by remember { mutableStateOf<ListItem?>(null) }
     var routing by remember { mutableStateOf<ListItem?>(null) }
     var aisle by remember { mutableStateOf<ListItem?>(null) }
     val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
     var cart by remember { mutableStateOf<CartResult?>(null) }
-    var shareMenu by remember { mutableStateOf(false) }
-    var recipeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<String?>(null) }
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
     val fmt: (Quantity) -> String = { Measures.amount(it, units) }
+    val rangeKey = RangeList.listKey(fromText, toText)
+    var selected by remember(rangeKey) { mutableStateOf(ShoppingSelection.get(rangeKey)) }
+    fun select(ids: Set<String>) { selected = ids; ShoppingSelection.set(rangeKey, ids) }
 
     fun check(l: RangeList, i: ListItem, on: Boolean) = scope.launch {
         val undo = withContext(Dispatchers.IO) {
@@ -130,16 +148,19 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         UndoBus.offer("Removed ${i.name}", undo)
     }
 
-    val built by rememberQuery(fromText, toText) {
-        val l = RangeList.build(store, catalog, fromText, toText)
+    val built by rememberQuery(fromText, toText, selected) {
+        val full = RangeList.build(store, catalog, fromText, toText)
+        // A recipe taken off the plan drops out of the selection.
+        val ids = selected.filter { id -> full.recipes.any { it.id == id } }.toSet()
+        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids)
         units = WeightUnits.of(store)
-        l to store.checkedItems(l.key)
+        Built(full, shown, store.checkedItems(full.key))
     }
     val from = LocalDate.parse(fromText)
     val to = LocalDate.parse(toText)
 
     fun share(markdown: Boolean) {
-        val l = built?.first ?: return
+        val l = built?.shown ?: return
         val send = Intent(Intent.ACTION_SEND).setType(if (markdown) "text/markdown" else "text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Shopping list ${l.from} to ${l.to}")
             .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, fmt))
@@ -155,7 +176,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     }
 
     fun sendToWalmart() {
-        val l = built?.first ?: return
+        val l = built?.shown ?: return
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 val provider = WalmartLinkCart()
@@ -177,143 +198,202 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         }
     }
 
-    ScreenScaffold(
-        "Shopping list",
-        actions = {
-            IconButton(onClick = { picking = true }) { Icon(Icons.Outlined.DateRange, "Pick dates") }
-            IconButton(onClick = { shareMenu = true }) { Icon(Icons.Outlined.Share, "Share") }
-            DropdownMenu(shareMenu, { shareMenu = false }) {
-                DropdownMenuItem(text = { Text("Share as text") }, onClick = { shareMenu = false; share(false) })
-                DropdownMenuItem(text = { Text("Share as Markdown") }, onClick = { shareMenu = false; share(true) })
-            }
-        },
-    ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { fromText = from.minusWeeks(1).toString(); toText = to.minusWeeks(1).toString() }) {
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week")
+    BackHandler(enabled = listOpen) { listOpen = false }
+
+    if (!listOpen) {
+        ScreenScaffold("Shopping list") { pad ->
+            Column(Modifier.fillMaxSize().padding(pad)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { fromText = from.minusWeeks(1).toString(); toText = to.minusWeeks(1).toString() }) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week")
+                    }
+                    Text(Dates.range(from, to), Modifier.weight(1f).clickable { picking = true }.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
+                    if (from != thisMonday || to != thisMonday.plusDays(6)) {
+                        TextButton(onClick = { fromText = thisMonday.toString(); toText = thisMonday.plusDays(6).toString() }) { Text("This week") }
+                    }
+                    IconButton(onClick = { fromText = from.plusWeeks(1).toString(); toText = to.plusWeeks(1).toString() }) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week")
+                    }
                 }
-                Text(Dates.range(from, to), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (from != thisMonday || to != thisMonday.plusDays(6)) {
-                    TextButton(onClick = { fromText = thisMonday.toString(); toText = thisMonday.plusDays(6).toString() }) { Text("This week") }
-                }
-                IconButton(onClick = { fromText = from.plusWeeks(1).toString(); toText = to.plusWeeks(1).toString() }) {
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week")
-                }
-            }
-            val (full, checked) = built ?: return@Column Loading()
-            if (full.entryCount == 0 && full.list.items.isEmpty()) {
+                val b = built ?: return@Column Loading()
+                val full = b.full
                 AddItemRow { adding = it }
-                return@Column EmptyState("Nothing planned", "Add recipes to the week and their ingredients show up here. Add anything else above.")
-            }
-            val l = full.only(recipeFilter)
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-                item {
-                    Card(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Column {
-                            ByRecipeRow(null, "View all ingredients", "${full.list.items.size}", recipeFilter == null) { recipeFilter = null }
-                            full.recipes.forEach { r ->
-                                androidx.compose.material3.HorizontalDivider()
-                                ByRecipeRow(r.imagePath, r.title, null, recipeFilter == r.id) { recipeFilter = if (recipeFilter == r.id) null else r.id }
+                if (full.entryCount == 0 && full.list.items.isEmpty() && full.fromHome.isEmpty()) {
+                    return@Column EmptyState("Nothing planned", "Add recipes to the week and their ingredients show up here. Add anything else above.")
+                }
+                val narrowed = b.shown.selected
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+                    if ((pending ?: 0) > 0) item {
+                        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onProposals),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${pending} change${if (pending == 1) "" else "s"} waiting for approval, such as prices from receipts.", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = onProposals) { Text("Review") }
                             }
                         }
                     }
+                    item {
+                        Card(
+                            Modifier.fillMaxWidth().padding(12.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Column {
+                                OverviewRow(
+                                    { OverviewIcon(Icons.Outlined.ShoppingCart) }, "View all ingredients", "${full.list.items.size}", narrowed == null,
+                                ) { select(emptySet()); listOpen = true }
+                                full.recipes.forEach { r ->
+                                    HorizontalDivider(Modifier.padding(start = 72.dp))
+                                    OverviewRow({ RecipeThumb(r.imagePath, 48) }, r.title, null, narrowed?.contains(r.id) == true) {
+                                        select(RangeList.toggle(narrowed.orEmpty(), r.id))
+                                    }
+                                }
+                                if (full.extrasCount > 0) {
+                                    HorizontalDivider(Modifier.padding(start = 72.dp))
+                                    OverviewRow({ OverviewIcon(Icons.Outlined.Add) }, "Added items · ${full.extrasCount}", null, false) { listOpen = true }
+                                }
+                            }
+                        }
+                    }
+                    if (narrowed != null) item {
+                        val n = narrowed.size
+                        Card(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp).clickable { listOpen = true },
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        ) {
+                            Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Shop for $n recipe${if (n == 1) "" else "s"}", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "${b.shown.list.items.size} items" + if (full.extrasCount > 0) ", with your added items" else "",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Open the list")
+                            }
+                        }
+                    }
+                    if (full.recipes.size > 1) item {
+                        Text(
+                            if (narrowed == null) "Tap recipes to shop for only some of them." else "Tap recipes to add or remove them. View all ingredients shops for everything.",
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    planNote(full)?.let { note -> item { QuietNote(note, onReview.takeIf { full.needsLinks.isNotEmpty() }) } }
                 }
+            }
+        }
+    } else {
+        val b = built
+        val l = b?.shown
+        val title = when (val ids = l?.selected) {
+            null -> "All ingredients"
+            else -> if (ids.size == 1) b.full.recipes.firstOrNull { it.id in ids }?.title ?: "1 recipe" else "${ids.size} recipes"
+        }
+        ScreenScaffold(
+            title, onBack = { listOpen = false },
+            actions = {
+                IconButton(onClick = ::sendToWalmart) { Icon(Icons.Outlined.ShoppingCart, "Add to Walmart cart") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Share as text") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; share(false) })
+                    DropdownMenuItem(text = { Text("Share as Markdown") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; share(true) })
+                    DropdownMenuItem(text = { Text("Reset what was sent to Walmart…") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; confirmReset = true })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Dates: ${Dates.range(from, to)}") }, leadingIcon = { Icon(Icons.Outlined.DateRange, null) }, onClick = { menu = false; picking = true })
+                }
+            },
+        ) { pad ->
+            if (b == null || l == null) return@ScreenScaffold Loading(Modifier.padding(pad))
+            val checked = b.checked
+            LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
                 item { AddItemRow { adding = it } }
-                if ((pending ?: 0) > 0) item {
-                    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onProposals),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${pending} change${if (pending == 1) "" else "s"} waiting for approval, such as prices from receipts.", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = onProposals) { Text("Review") }
-                        }
-                    }
-                }
-                if (recipeFilter != null) item {
-                    Text("Showing what ${full.recipes.firstOrNull { it.id == recipeFilter }?.title} needs. Amounts are totals for the dates, shared with other recipes that use them.",
-                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (l.problems.isNotEmpty()) item {
-                    Card(Modifier.fillMaxWidth().padding(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            l.problems.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }
-                }
-                item {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = ::sendToWalmart) {
-                            Icon(Icons.Outlined.ShoppingCart, null)
-                            Text("  Add to Walmart cart")
-                        }
-                        OutlinedButton(onClick = {
-                            scope.launch(Dispatchers.IO) { c.store.resetCartPush("walmart", l.key) }
-                            context.toast("Sent items reset. The next send adds everything again.")
-                        }) { Text("Reset sent") }
+                l.selected?.let { ids ->
+                    item {
+                        Text(
+                            "Only what " + b.full.recipes.filter { it.id in ids }.joinToString { it.title } + " need" + if (l.extrasCount > 0) ", plus your added items." else ".",
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 l.grouped().forEach { (store, sections) ->
-                    item {
+                    item(key = "$store/header") {
                         val (cents, priced, count) = l.storeTotal(store)
                         val stale = l.staleCount(store)
-                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(store, style = MaterialTheme.typography.titleMedium)
-                                if (priced > 0) Text(
-                                    "about ${Money.format(cents)}" + (if (priced < count) " ($priced of $count priced)" else "") +
-                                        if (stale > 0) " · $stale over ${io.github.wellnoted.batchwise.data.Prices.STALE_DAYS} days old" else "",
-                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { onAddPrices(store) }) { Text("Add prices") }
+                        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(store.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (priced > 0) "  · about ${Money.format(cents)}" + (if (priced < count) " ($priced of $count priced)" else "") +
+                                    (if (stale > 0) " · $stale over ${io.github.wellnoted.batchwise.data.Prices.STALE_DAYS} days old" else "") else "",
+                                Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Add prices", Modifier.clickable { onAddPrices(store) }.padding(8.dp),
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                            )
                         }
                     }
                     // Each aisle is one rounded card, so a store's list reads as a few blocks rather than one long column.
                     sections.forEach { (section, items) ->
                         item(key = "$store/aisle/$section") {
-                            Card(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                            ) {
-                                Column(Modifier.padding(vertical = 8.dp)) {
-                                    Text(section, Modifier.padding(start = 16.dp, top = 4.dp, bottom = 2.dp), style = MaterialTheme.typography.titleMedium)
-                                    items.forEach { i ->
-                                        ItemRow(
-                                            i, l.amount(i, fmt), i.key in checked, l.storeName(i.storeId),
-                                            onCheck = { on -> check(l, i, on) },
-                                            onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
-                                        )
-                                    }
+                            AisleCard(section) {
+                                items.forEach { i ->
+                                    ItemRow(
+                                        i, i.needed?.let(fmt).orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
+                                        onCheck = { on -> check(l, i, on) },
+                                        onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
+                                    )
                                 }
                             }
                         }
                     }
                 }
-                if (l.fromHome.isNotEmpty()) {
-                    item {
-                        Text("From home", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium)
-                        Text("Grown or always stocked, so not bought.", Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    items(l.fromHome, key = { "home/${it.key}" }) { i ->
-                        ItemRow(
-                            i, i.product?.name?.let { "use $it" } ?: "", i.key in checked, Stores.HOME_NAME,
-                            onCheck = { on -> check(l, i, on) },
-                            onMap = null, onRoute = { routing = i },
-                        )
+                if (l.fromHome.isNotEmpty()) item(key = "home") {
+                    AisleCard("From home", "Grown or always stocked, so not bought.") {
+                        l.fromHome.forEach { i ->
+                            ItemRow(
+                                i, "", i.product?.name?.let { "use $it" }, i.key in checked, Stores.HOME_NAME,
+                                onCheck = { on -> check(l, i, on) },
+                                onMap = null, onRoute = { routing = i },
+                            )
+                        }
                     }
                 }
-                if (l.pantry.isNotEmpty()) {
-                    item { Text("Check you have", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.titleMedium) }
-                    items(l.pantry, key = { "pantry/${it.key}" }) { i ->
-                        ItemRow(i, "", i.key in checked, l.storeName(i.storeId), onCheck = { on -> check(l, i, on) }, onMap = null, onRoute = null)
+                if (l.pantry.isNotEmpty()) item(key = "pantry") {
+                    AisleCard("Check you have") {
+                        l.pantry.forEach { i ->
+                            ItemRow(i, "", null, i.key in checked, l.storeName(i.storeId), onCheck = { on -> check(l, i, on) }, onMap = null, onRoute = null)
+                        }
                     }
                 }
                 if (l.list.coveredByInventory.isNotEmpty()) item {
                     Text("Covered by inventory: " + l.list.coveredByInventory.joinToString(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
                 }
+                planNote(b.full)?.let { note -> item { QuietNote(note, onReview.takeIf { b.full.needsLinks.isNotEmpty() }) } }
             }
         }
+    }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset what was sent to Walmart?") },
+            text = {
+                Text(
+                    "BatchWise remembers what it already put in your Walmart cart for ${Dates.range(from, to)}, so sending again only adds what's new. " +
+                        "Reset if you emptied the cart or changed it in the Walmart app: the next send adds everything on the list again.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    val key = rangeKey
+                    scope.launch(Dispatchers.IO) { c.store.resetCartPush("walmart", key) }
+                    context.toast("Sent items reset. The next send adds everything again.")
+                }) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
+        )
     }
 
     if (picking) {
@@ -334,7 +414,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         ) { DateRangePicker(state, Modifier.weight(1f)) }
     }
 
-    val listNow = built?.first
+    val listNow = built?.shown
     mapping?.let { item ->
         val storeName = listNow?.storeName(item.storeId) ?: item.storeId
         MapProductDialog(item, storeName, onDismiss = { mapping = null }) { product ->
@@ -428,31 +508,78 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     }
 }
 
+/** The one quiet line about the plan: recipes whose ingredient links need checking, and anything else wrong with it. */
+private fun planNote(l: RangeList): String? {
+    val n = l.needsLinks.size
+    val parts = listOfNotNull(
+        if (n > 0) "$n recipe${if (n == 1) " needs" else "s need"} ingredient links" else null,
+        l.planProblems.takeIf { it.isNotEmpty() }?.joinToString(" "),
+    )
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
 @Composable
-private fun ByRecipeRow(image: String?, title: String, count: String?, selected: Boolean, onClick: () -> Unit) {
+private fun QuietNote(text: String, onReview: (() -> Unit)?) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick)
-            .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().then(if (onReview != null) Modifier.clickable(onClick = onReview) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (count != null) {
-            androidx.compose.material3.Surface(Modifier.size(48.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primary) {
-                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ShoppingCart, null, tint = MaterialTheme.colorScheme.onPrimary) }
-            }
-        } else RecipeThumb(image, 48)
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2)
-        count?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (onReview != null) Text(" · Review", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
     }
 }
 
 @Composable
+private fun OverviewIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    androidx.compose.material3.Surface(Modifier.size(48.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+        androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer) }
+    }
+}
+
+/** A row on the overview: a picture, a title, a count and a chevron. [selected] highlights a recipe that's included. */
+@Composable
+private fun OverviewRow(leading: @Composable () -> Unit, title: String, count: String?, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        leading()
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2,
+            fontWeight = if (selected) FontWeight.SemiBold else null)
+        count?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (selected) Icon(androidx.compose.material.icons.Icons.Filled.CheckCircle, "Included", tint = MaterialTheme.colorScheme.primary)
+        else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** One aisle (or From home, Check you have) as a rounded card. */
+@Composable
+private fun AisleCard(title: String, note: String? = null, content: @Composable () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            Text(title, Modifier.padding(start = 16.dp, top = 4.dp, bottom = if (note == null) 2.dp else 0.dp), style = MaterialTheme.typography.titleMedium)
+            note?.let { Text(it, Modifier.padding(start = 16.dp, bottom = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            content()
+        }
+    }
+}
+
+/** A tick circle and "amount name", with the product to buy and any notes underneath. */
+@Composable
 private fun ItemRow(
-    i: ListItem, amount: String, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?,
+    i: ListItem, need: String, detail: String?, checked: Boolean, storeName: String, onCheck: (Boolean) -> Unit, onMap: (() -> Unit)?, onRoute: (() -> Unit)?,
     onRemove: (() -> Unit)? = null, onAisle: (() -> Unit)? = null,
 ) {
     val handAdded = Extras.idsOf(i).isNotEmpty()
     var menu by remember { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth().clickable { onCheck(!checked) }.padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         // A round tick, as in the recipe's ingredient list.
         IconButton(onClick = { onCheck(!checked) }) {
@@ -462,13 +589,24 @@ private fun ItemRow(
                 tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
             )
         }
-        Column(Modifier.weight(1f)) {
-            Text(i.name, textDecoration = if (checked) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
-            if (amount.isNotEmpty()) Text(amount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    if (need.isNotEmpty()) {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold))
+                        append(need); append(" ")
+                        pop()
+                    }
+                    append(i.name)
+                },
+                textDecoration = if (checked) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyLarge,
+                color = if (checked) muted else MaterialTheme.colorScheme.onSurface,
+            )
+            detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             i.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
         if (((onMap != null || onRoute != null) && i.foodId != null) || (onRemove != null && handAdded)) {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More", tint = muted) }
             DropdownMenu(menu, { menu = false }) {
                 if (onMap != null && i.foodId != null) DropdownMenuItem(text = { Text(if (i.product == null) "Map $storeName product" else "Change $storeName product") }, onClick = { menu = false; onMap() })
                 if (onRoute != null && i.foodId != null) DropdownMenuItem(text = { Text("Buy at another store…") }, onClick = { menu = false; onRoute() })
