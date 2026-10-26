@@ -203,6 +203,7 @@ fun BatchWiseApp() {
                     onReview = { nav.navigate(Routes.REVIEW) },
                     onSwap = { nav.navigate(Routes.pick(it)) },
                     onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
+                    onAsk = { nav.navigate(Routes.assistant(it)) },
                     onVersion = { id ->
                         // Another version of the dish replaces this screen, keeping the day and meal it was opened for.
                         nav.popBackStack()

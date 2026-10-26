@@ -25,6 +25,8 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Scale
+import androidx.compose.material.icons.outlined.WineBar
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Delete
@@ -72,6 +74,7 @@ import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.ResolveIssue
 import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
@@ -209,6 +212,7 @@ fun RecipeDetailScreen(
     onSwap: (PickTarget) -> Unit,
     onPlanned: () -> Unit,
     onVersion: (String) -> Unit = {},
+    onAsk: (String) -> Unit = {},
 ) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
@@ -234,7 +238,15 @@ fun RecipeDetailScreen(
         }
     }
 
-    ScreenScaffold(m?.recipe?.title ?: "Recipe", onBack) { pad ->
+    ScreenScaffold(
+        m?.recipe?.title ?: "Recipe", onBack,
+        actions = {
+            m?.let { d ->
+                // Opens the assistant with the question filled in, to send or change.
+                IconButton(onClick = { onAsk(wineQuestion(d.recipe)) }) { Icon(Icons.Outlined.WineBar, "Suggest a wine") }
+            }
+        },
+    ) { pad ->
         if (m == null) return@ScreenScaffold Loading(Modifier.padding(pad))
         val members = m.household.members()
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
@@ -739,4 +751,11 @@ private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+/** "Suggest a wine pairing for Chicken traybake (chicken breast, onion, …)." The main ingredients help the pairing. */
+internal fun wineQuestion(r: Recipe): String {
+    val main = r.ingredients.filter { it.role != Role.FIXED && it.role != Role.FLAVOR }.ifEmpty { r.ingredients }.take(6).joinToString { it.name.lowercase() }
+    return "Suggest a wine pairing for ${r.title}" + (if (main.isNotEmpty()) " ($main)" else "") +
+        ". Give one or two options at different prices, and a non-alcoholic one."
 }
