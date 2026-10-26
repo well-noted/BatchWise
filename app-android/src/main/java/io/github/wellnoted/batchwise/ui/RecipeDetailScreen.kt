@@ -225,6 +225,7 @@ fun RecipeDetailScreen(
     var precise by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(args.pick != null) }
     var weighing by rememberSaveable { mutableStateOf(false) }
+    var speaking by rememberSaveable { mutableStateOf(false) }
     val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
     val struck = remember(args.recipeId) { mutableStateListOf<Int>() }
 
@@ -255,6 +256,7 @@ fun RecipeDetailScreen(
                 }
             }
         },
+        floating = { if (m != null) SpeakButton { speaking = true } },
     ) { pad ->
         if (m == null) return@ScreenScaffold Loading(Modifier.padding(pad))
         val members = m.household.members()
@@ -503,8 +505,19 @@ fun RecipeDetailScreen(
                     }
                     m.problems.forEach { Text(describe(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
+                // Room to scroll the last lines out from under the mic.
+                androidx.compose.foundation.layout.Spacer(Modifier.size(96.dp))
             }
         }
+        if (speaking) VoiceSheet(
+            io.github.wellnoted.batchwise.agent.OnScreen.Recipe(
+                m.recipe.id, m.recipe.title, m.versions[m.recipe.id], m.entry?.date ?: args.date, m.entry?.occasionId ?: args.occasionId, m.entry?.id,
+            ),
+            onDismiss = { speaking = false },
+            onOpenChat = { speaking = false; onAsk("") },
+            // A new version, or another recipe it saved: switch to it. An edit to this one shows here already.
+            savedAction = { id, title -> if (id == m.recipe.id) null else "Show $title" to { speaking = false; onVersion(id) } },
+        )
         if (startingBatch) StartBatchSheet(m.recipe.process, m.recipe.title, m.recipe.id, onDismiss = { startingBatch = false }) { id -> startingBatch = false; onBatch(id) }
         if (weighing) {
             val byPortion = m.week.isNotEmpty() && m.week.all { it.portion != null }

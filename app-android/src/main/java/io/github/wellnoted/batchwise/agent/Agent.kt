@@ -58,6 +58,16 @@ class AgentSettings(private val store: Store) {
     /** API providers usable now: a key is saved, or none is needed. */
     fun readyProviders() = ProviderKind.entries.filter { !it.needsKey || hasKey(it) }
 
+    /** Read replies aloud when speaking to the assistant from a recipe or prep session. */
+    var voiceReadAloud: Boolean
+        get() = store.meta("agent_voice_read_aloud") == "1"
+        set(v) { store.setMeta("agent_voice_read_aloud", if (v) "1" else "") }
+
+    /** Send what was heard as soon as the person stops talking, rather than waiting for a tap. On unless turned off. */
+    var voiceAutoSend: Boolean
+        get() = store.meta("agent_voice_auto_send") != "0"
+        set(v) { store.setMeta("agent_voice_auto_send", if (v) "" else "0") }
+
     fun setKey(kind: ProviderKind, key: String?) = store.setMeta("agent_key_${kind.name}", key?.trim()?.takeIf { it.isNotEmpty() }?.let(Secrets::encrypt) ?: "")
 
     /** A provider for the current settings, or an explanation of what's missing. */
@@ -102,7 +112,8 @@ object Secrets {
 
 /** What the chat screen shows. */
 sealed interface ChatItem {
-    data class User(val text: String, val images: List<String>) : ChatItem
+    /** [about] names what was on screen when it was spoken from a recipe or prep session ("Stir fry"). */
+    data class User(val text: String, val images: List<String>, val about: String? = null) : ChatItem
     /** [by] labels who answered, e.g. "Claude Code · sonnet"; [agent] is the provider or agent id, for handing the chat to another one. */
     data class Assistant(val text: String, val by: String? = null, val agent: String? = null) : ChatItem
     /** A tool the assistant used, with an undo when it changed data. */
@@ -305,16 +316,21 @@ class AgentSession(
         return url to token
     }
 
-    /** Sends a message (and photos) and runs until the assistant has answered. Blocking: call off the main thread. */
-    fun send(text: String, images: List<Part.Image>, thumbnails: List<String>) {
-        if (_busy.value) return
+    /**
+     * Sends a message (and photos) and runs until the assistant has answered. Blocking: call off the main thread.
+     * [onScreen] is what the person was looking at; the model gets it as a note ahead of [text].
+     * Returns the ids of recipes saved in this turn.
+     */
+    fun send(text: String, images: List<Part.Image>, thumbnails: List<String>, onScreen: OnScreen? = null): List<String> {
+        if (_busy.value) return emptyList()
         _busy.value = true
         val prior = transcript()
-        emit(ChatItem.User(text, thumbnails))
+        emit(ChatItem.User(text, thumbnails, onScreen?.label))
         savedThisTurn.clear()
+        val sent = OnScreenNotes.withPreamble(onScreen, text)
         try {
             val c = _choice.value
-            if (c.mode == AgentMode.SERVER) sendViaServer(c, text, images, prior) else sendViaApi(c, text, images)
+            if (c.mode == AgentMode.SERVER) sendViaServer(c, sent, images, prior) else sendViaApi(c, sent, images)
             // The photo sent with the message becomes the picture of a recipe saved in this turn.
             val photo = thumbnails.firstOrNull()?.let { java.io.File(it) }
             if (photo != null && imagesDir != null && savedThisTurn.isNotEmpty()) {
@@ -330,6 +346,7 @@ class AgentSession(
         } finally {
             _busy.value = false
         }
+        return savedThisTurn.toList()
     }
 
     private fun sendViaApi(c: Choice, text: String, images: List<Part.Image>) {
@@ -499,9 +516,12 @@ class AgentSession(
 
             Recipes:
             - Steps say what to do, never how much ("toast the bread", "crack the eggs"): quantities live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make steps fit. Keep steps short, one action each.
+            - A message can start with a note in brackets saying what's on the person's screen (a recipe, a prep session); "this recipe" means the one it names.
             - A photo sent with the message becomes the picture of a recipe you save in that turn, so there's no need to ask for one.
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
+
+            @SWAPS@
 
             Eating more or less than planned:
             - Portions are sized to each person's calories. When someone says they had more or less ("I had 4 eggs", "only half"), record what they actually ate; don't change the recipe. Find the meal with get_plan and their portion with get_recipe (people, date, occasion).
@@ -516,7 +536,7 @@ class AgentSession(
             - Things in progress (kombucha, sauerkraut, a starter, kimchi): once a day, or when asked what needs doing, check process_attention and say what's due in one message. Log what the user did with log_process, move it on with advance_process, and finish_process when it's done. discard_process only when they say it's gone wrong.
 
             Keep replies short and plain. After logging or saving, state what you did and the estimate (kcal and P/C/F).
-        """.trimIndent()
+        """.trimIndent().replace("@SWAPS@", OnScreenNotes.SUBSTITUTIONS + "\n" + OnScreenNotes.PREP_SWAPS)
     }
 
     companion object {

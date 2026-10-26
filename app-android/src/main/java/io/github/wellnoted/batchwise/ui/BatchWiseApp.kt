@@ -178,6 +178,7 @@ fun BatchWiseApp() {
                 PrepSessionScreen(
                     e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from")!!, e.arg("to")!!,
                     onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) },
+                    onOpenChat = { nav.navigate(Routes.assistant()) },
                 )
             }
             composable(Destination.Recipes.route) {

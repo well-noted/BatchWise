@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -61,7 +62,10 @@ private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A54
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
+fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit, onOpenChat: () -> Unit = {}) {
+    // Versions made during the cook ("I'm out of rice") join the session; a recipe whose meals moved to one drops out.
+    var sessionIds by rememberSaveable { mutableStateOf(recipeIds) }
+    val recipeIds = sessionIds
     val data by rememberQuery(recipeIds, from, to) {
         val entries = store.planEntries(from, to)
         // Core leaves cooked meals out of the session; the phone lists those recipes as ticked off.
@@ -80,15 +84,17 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     val scope = rememberCoroutineScope()
     val done = remember { mutableStateListOf<String>() }
     var portioning by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Speaking to the assistant: "" for the whole session, else the recipe card the mic was on. */
+    var speaking by rememberSaveable { mutableStateOf<String?>(null) }
 
-    ScreenScaffold("Prep session", onBack) { pad ->
+    ScreenScaffold("Prep session", onBack, floating = { if (data != null) SpeakButton { speaking = "" } }) { pad ->
         val d = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val (s, household, units, avatars, portionedTitles) = d
         val color = s.recipes.mapIndexed { i, r -> r.recipe.id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
         fun tick(key: String) { if (key in done) done.remove(key) else done.add(key) }
         fun amount(q: io.github.wellnoted.batchwise.core.units.Quantity?) = q?.let { Measures.amount(it, units) }
 
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 112.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 val t = s.schedule.totalMinutes
                 val seq = s.schedule.sequentialMinutes
@@ -117,6 +123,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                                     .background(color.getValue(r.recipe.id), androidx.compose.foundation.shape.CircleShape),
                             )
                             Text(r.recipe.title, Modifier.weight(1f).clickable { onOpenRecipe(r.recipe.id) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            androidx.compose.material3.IconButton(onClick = { speaking = r.recipe.id }) { Icon(Icons.Outlined.Mic, "Speak to the assistant about ${r.recipe.title}") }
                         }
                         Text(
                             r.shares.joinToString(" · ") { sh -> "${household.person(sh.personId)?.name ?: sh.personId} ${sh.containers}×" } +
@@ -200,6 +207,30 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             }
         }
 
+        speaking?.let { focus ->
+            VoiceSheet(
+                io.github.wellnoted.batchwise.agent.OnScreen.PrepSession(
+                    from, to,
+                    s.recipes.map { r ->
+                        io.github.wellnoted.batchwise.agent.OnScreen.SessionRecipe(
+                            r.recipe.id, r.recipe.title,
+                            r.entries.map { e -> io.github.wellnoted.batchwise.agent.OnScreen.SessionMeal(e.id, e.date, e.occasionId, e.attendees.map { it.personId }) },
+                        )
+                    },
+                    focus.ifEmpty { null },
+                ),
+                onDismiss = { speaking = null },
+                onOpenChat = { speaking = null; onOpenChat() },
+                onTurnDone = { saved ->
+                    scope.launch {
+                        val joining = withContext(Dispatchers.IO) { PrepSwaps.joining(saved, sessionIds) { id -> c.store.recipeIndex().groupOf(id)?.members?.map { it.id }.orEmpty() } }
+                        if (joining.isNotEmpty()) sessionIds = sessionIds + joining
+                    }
+                },
+                savedAction = { id, title -> "Open $title" to { speaking = null; onOpenRecipe(id) } },
+            )
+        }
+
         portioning?.let { id ->
             val r: SessionRecipe = s.recipes.firstOrNull { it.recipe.id == id } ?: return@let
             PortionCalculatorDialog(
@@ -239,6 +270,13 @@ private fun CheckRow(checked: Boolean, onToggle: () -> Unit, content: @Composabl
 private fun minutes(m: Int) = if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
 
 private fun clock(m: Int) = "${m / 60}:${(m % 60).toString().padStart(2, '0')}"
+
+/** Which recipes saved during a prep session join it. */
+internal object PrepSwaps {
+    /** Saved recipes that are versions of a dish already in the session ([dishOf] lists a recipe's versions). */
+    fun joining(saved: List<String>, session: List<String>, dishOf: (String) -> List<String>): List<String> =
+        saved.distinct().filter { it !in session && dishOf(it).any { v -> v in session } }
+}
 
 private data class SessionData(
     val session: PrepSession,
