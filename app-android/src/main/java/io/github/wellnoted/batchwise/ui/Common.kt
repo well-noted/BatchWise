@@ -19,7 +19,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -35,8 +34,8 @@ import io.github.wellnoted.batchwise.container
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -50,33 +49,28 @@ fun appContainer(): AppContainer = LocalContext.current.container
 /**
  * Loads [block] off the main thread and reloads whenever the store changes or
  * a key changes. Null while the first load runs.
+ *
+ * A store change waits for the load in progress, and changes that arrive
+ * meanwhile fold into one reload (collecting a StateFlow skips the values it
+ * was too busy to see). A sync applies dozens of batches in a row, and
+ * restarting on each one left the cancelled loads running on, piling up.
  */
 @Composable
 fun <T> rememberQuery(vararg keys: Any?, block: suspend AppContainer.() -> T): State<T?> {
     val c = appContainer()
-    val version by c.store.changes.collectAsState()
-    val label = remember { QueryTiming.label() }
-    val shown = remember { QueryTiming.now() }
-    return produceState<T?>(initialValue = null, version, *keys) {
-        if (label == null) {
-            value = withContext(Dispatchers.IO) { c.block() }
-            return@produceState
-        }
-        val first = value == null
-        val asked = QueryTiming.now()
-        var ran = -1L
-        try {
-            value = withContext(Dispatchers.IO) {
-                val t0 = QueryTiming.now()
-                c.block().also { ran = QueryTiming.now() - t0 }
-            }
-            QueryTiming.log("query $label ${if (first) "first" else "rerun"} v=$version ran=${ran}ms waited=${QueryTiming.now() - asked - ran}ms" + if (first) " sinceShown=${QueryTiming.now() - shown}ms" else "")
-        } catch (e: CancellationException) {
-            QueryTiming.log("query $label cancelled v=$version ran=${ran}ms")
-            throw e
+    val probe = remember { QueryTiming.probe() }
+    return produceState<T?>(initialValue = null, *keys) {
+        reloadOnChange(c.store.changes) { version ->
+            val first = value == null
+            val asked = QueryTiming.now()
+            value = withContext(Dispatchers.IO) { probe.time { c.block() } }
+            probe?.loaded(version, first, asked)
         }
     }
 }
+
+/** Runs [load] now and after each change to [changes], one load at a time. See [rememberQuery]. */
+suspend fun reloadOnChange(changes: StateFlow<Long>, load: suspend (version: Long) -> Unit): Nothing = changes.collect { load(it) }
 
 @Composable
 fun Loading(modifier: Modifier = Modifier) {
