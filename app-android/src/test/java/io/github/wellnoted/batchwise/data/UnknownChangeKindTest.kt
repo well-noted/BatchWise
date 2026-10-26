@@ -34,3 +34,13 @@ class UnknownChangeKindTest {
         assertTrue(report.conflicts.any { "newer version" in it }, report.conflicts.toString())
     }
 }
+
+/** A phone that joins by snapshot already has the household's Eaten marks; it mustn't send them all back. */
+class SnapshotEatenTest {
+    @Test
+    fun aSnapshotLeavesNoEatenMarksToShare() {
+        val store = memoryStore()
+        store.replaceWith(io.github.wellnoted.batchwise.core.state.Snapshot())
+        kotlin.test.assertNull(store.shareLocalEaten())
+    }
+}

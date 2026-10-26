@@ -211,6 +211,19 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.DeletePlanEntry -> planIds += c.id
             is Change.UpsertInventoryItem -> inventoryIds += c.item.id
             is Change.DeleteInventoryItem -> inventoryIds += c.id
+            // Targeted inventory edits and batches in progress: the items they touch.
+            // A partial move may add to (or create) the item at newId.
+            is Change.AdjustInventory -> inventoryIds += c.id
+            is Change.SetInventoryLevel -> inventoryIds += c.id
+            is Change.MoveInventory -> { inventoryIds += c.id; c.newId?.let { inventoryIds += it } }
+            is Change.SetInventoryExpiry -> inventoryIds += c.id
+            is Change.MarkInventoryChecked -> inventoryIds += c.ids
+            is Change.StartProcess -> inventoryIds += c.item.id
+            is Change.LogProcess -> inventoryIds += c.id
+            is Change.AdvanceProcess -> inventoryIds += c.id
+            is Change.FinishProcess -> inventoryIds += c.id
+            is Change.DiscardProcess -> inventoryIds += c.id
+            is Change.SetCooked -> planIds += c.entryIds
             is Change.UpsertExtraItem -> extraIds += c.item.id
             is Change.DeleteExtraItem -> extraIds += c.id
             is Change.SetEaten -> eatenKeys += c.entryId to c.personId
@@ -363,6 +376,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         synchronized(recipeCache) { recipeCache.clear() }
         listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
+        // Every Eaten mark now came from the server, so there's nothing local left to share back.
+        q.setMeta(META_EATEN_SHARED, "1")
     }
 
     // ---- Recipes ----
