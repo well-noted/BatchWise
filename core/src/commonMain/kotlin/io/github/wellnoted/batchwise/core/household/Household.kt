@@ -59,6 +59,14 @@ data class PlanEntry(
     init {
         requireIsoDate(date)
     }
+
+    companion object {
+        /** The id the phone and agents both use, so planning the same people in the same slot replaces the entry. */
+        fun idFor(date: IsoDate, occasionId: String, personIds: List<String>) = "$date:$occasionId:${personIds.sorted().joinToString("+")}"
+
+        fun ofRecipe(date: IsoDate, occasionId: String, recipeId: String, attendees: List<Attendee>) =
+            PlanEntry(idFor(date, occasionId, attendees.map { it.personId }), date, occasionId, MealSource.FromRecipe(recipeId), attendees)
+    }
 }
 
 @Serializable
