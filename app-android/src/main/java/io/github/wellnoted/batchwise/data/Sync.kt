@@ -150,16 +150,18 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
                 if (page.unknown > 0) unknownKinds += page.unknown
                 if (page.events.isEmpty()) break
-                for (e in page.events) {
-                    val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
-                    if (own != null && own.none(touched::contains)) {
-                        skipped++
-                    } else {
-                        touched += store.applyRemote(e.changes)
-                        pulled++
+                store.batched {
+                    for (e in page.events) {
+                        val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
+                        if (own != null && own.none(touched::contains)) {
+                            skipped++
+                        } else {
+                            touched += store.applyRemote(e.changes)
+                            pulled++
+                        }
+                        lastSeq = e.seq
+                        store.setMeta(META_LAST_SEQ, e.seq.toString())
                     }
-                    lastSeq = e.seq
-                    store.setMeta(META_LAST_SEQ, e.seq.toString())
                 }
             }
             if (store.outboxSize() == 0L) return report()

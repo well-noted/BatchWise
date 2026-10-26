@@ -20,6 +20,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -27,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -91,6 +93,11 @@ fun BatchWiseApp() {
     val back by nav.currentBackStackEntryAsState()
     val current = back?.destination
     val snackbar = remember { SnackbarHostState() }
+    if (QueryTiming.on) DisposableEffect(nav) {
+        val l = NavController.OnDestinationChangedListener { _, d, _ -> QueryTiming.log("nav ${d.route}") }
+        nav.addOnDestinationChangedListener(l)
+        onDispose { nav.removeOnDestinationChangedListener(l) }
+    }
 
     LaunchedEffect(Unit) {
         UndoBus.offers.collect { offer ->

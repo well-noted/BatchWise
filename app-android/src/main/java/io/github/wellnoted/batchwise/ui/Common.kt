@@ -19,9 +19,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +35,7 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -48,15 +49,28 @@ fun appContainer(): AppContainer = LocalContext.current.container
 /**
  * Loads [block] off the main thread and reloads whenever the store changes or
  * a key changes. Null while the first load runs.
+ *
+ * A store change waits for the load in progress, and changes that arrive
+ * meanwhile fold into one reload (collecting a StateFlow skips the values it
+ * was too busy to see). A sync applies dozens of batches in a row, and
+ * restarting on each one left the cancelled loads running on, piling up.
  */
 @Composable
 fun <T> rememberQuery(vararg keys: Any?, block: suspend AppContainer.() -> T): State<T?> {
     val c = appContainer()
-    val version by c.store.changes.collectAsState()
-    return produceState<T?>(initialValue = null, version, *keys) {
-        value = withContext(Dispatchers.IO) { c.block() }
+    val probe = remember { QueryTiming.probe() }
+    return produceState<T?>(initialValue = null, *keys) {
+        reloadOnChange(c.store.changes) { version ->
+            val first = value == null
+            val asked = QueryTiming.now()
+            value = withContext(Dispatchers.IO) { probe.time { c.block() } }
+            probe?.loaded(version, first, asked)
+        }
     }
 }
+
+/** Runs [load] now and after each change to [changes], one load at a time. See [rememberQuery]. */
+suspend fun reloadOnChange(changes: StateFlow<Long>, load: suspend (version: Long) -> Unit): Nothing = changes.collect { load(it) }
 
 @Composable
 fun Loading(modifier: Modifier = Modifier) {

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.AppSchema
@@ -18,7 +19,19 @@ import java.io.File
 class AppContainer(context: Context) {
     private val app = context.applicationContext
 
-    val store = Store(AndroidSqliteDriver(AppSchema, app, "batchwise.db"))
+    val store = Store(
+        AndroidSqliteDriver(
+            AppSchema, app, "batchwise.db",
+            callback = object : AndroidSqliteDriver.Callback(AppSchema) {
+                // Screens read while a sync writes. With write-ahead logging they read the last
+                // commit instead of waiting, which matters most for a first sync's long snapshot write.
+                override fun onConfigure(db: SupportSQLiteDatabase) {
+                    super.onConfigure(db)
+                    db.enableWriteAheadLogging()
+                }
+            },
+        ),
+    )
 
     val usda: UsdaDatabase? = runCatching { openFoods(app) }.getOrNull()
 

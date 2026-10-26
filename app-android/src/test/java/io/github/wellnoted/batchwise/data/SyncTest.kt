@@ -90,6 +90,26 @@ class SyncTest {
     }
 
     @Test
+    fun aPulledPageTicksOpenScreensOnce() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl)))
+        syncA.sync()
+        val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
+        syncB.sync()
+
+        // Thirty batches from phone A, more than one page of events.
+        (1..30).forEach { d -> a.commit("Plan day $d", listOf(Change.UpsertPlanEntry(dinner("2026-11-%02d".format(d))))) }
+        syncA.sync()
+        val before = b.changes.value
+        val report = syncB.sync()
+        assertEquals(30, report.pulledEvents)
+        assertEquals(30, b.planEntries("2026-11-01", "2026-11-30").size)
+        // Two pages, plus the sync's own bookkeeping, rather than two ticks per event.
+        assertTrue(b.changes.value - before <= 5, "ticks: ${b.changes.value - before}")
+    }
+
+    @Test
     fun phonesAndAnAgentShareOneHousehold() = runBlocking {
         val (a, syncA) = phone("phone-a")
         a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
