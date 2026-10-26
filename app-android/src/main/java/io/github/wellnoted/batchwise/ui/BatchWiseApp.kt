@@ -252,6 +252,7 @@ fun BatchWiseApp() {
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Prepped -> nav.navigate(Routes.PREPPED)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Batch -> nav.navigate(Routes.batch(target.itemId))
                         is io.github.wellnoted.batchwise.data.Inbox.Target.NameThis -> nav.navigate(Routes.NAME_THIS)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Proposal -> nav.navigate(Routes.PROPOSALS)
                     }
                 }
             }

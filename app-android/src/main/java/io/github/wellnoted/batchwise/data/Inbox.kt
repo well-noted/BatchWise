@@ -29,7 +29,7 @@ import kotlinx.serialization.builtins.serializer
 object Inbox {
     private const val META_READ = "inbox_read"
 
-    enum class Kind { THAW, BATCH, CHECK, NAME }
+    enum class Kind { THAW, BATCH, CHECK, NAME, PROPOSAL }
 
     /** Where tapping a notice goes, and what to highlight there. */
     sealed interface Target {
@@ -38,6 +38,8 @@ object Inbox {
         data class Prepped(val itemId: String) : Target
         data class Batch(val itemId: String) : Target
         data class NameThis(val name: String) : Target
+        /** The Proposals screen, with [id]'s card. */
+        data class Proposal(val id: String) : Target
     }
 
     /** [personId] is whose it is, for a personal notice; null for the household's. */
@@ -75,6 +77,11 @@ object Inbox {
         // The inventory check's questions.
         KitchenCheck.questions(store, catalog, today).forEach { q ->
             out += Notice("check:${q.itemId}:${q.reason}", Kind.CHECK, "Quick check: ${q.name}", q.question, Target.KitchenItem(q.itemId, check = true))
+        }
+
+        // Changes an agent proposed through the server, waiting for a person (as of the last sync).
+        SyncClient.pending(store).forEach { p ->
+            out += Notice("proposal:${p.id}", Kind.PROPOSAL, "Waiting for your approval", "${p.summary} · from ${p.actorName}", Target.Proposal(p.id))
         }
 
         // Things with no food yet, one notice per name.

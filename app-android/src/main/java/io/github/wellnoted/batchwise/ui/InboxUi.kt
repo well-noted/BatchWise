@@ -178,6 +178,7 @@ private fun Inbox.Kind.icon(): ImageVector = when (this) {
     Inbox.Kind.BATCH -> Icons.Outlined.Science
     Inbox.Kind.CHECK -> Icons.Outlined.FactCheck
     Inbox.Kind.NAME -> Icons.Outlined.Label
+    Inbox.Kind.PROPOSAL -> Icons.Outlined.FactCheck
 }
 
 /** Everything the kitchen wants from you. Tapping one marks it read and goes to it. */

@@ -70,4 +70,16 @@ class InboxTest {
         Kitchen.setShowEveryone(store, true)
         assertEquals("A", Inbox.notices(store, catalog, monday, morning).single { it.kind == Inbox.Kind.THAW }.personName)
     }
+
+    @Test
+    fun aProposalWaitingIsANoticeUntilItsDecided() {
+        val (store, catalog) = setUp()
+        SyncClient.setPending(store, listOf(SyncClient.Companion.Pending("p1", "Save recipe 'Egg toast'", "assistant")))
+        val notice = Inbox.notices(store, catalog, monday, morning).single { it.kind == Inbox.Kind.PROPOSAL }
+        assertEquals(Inbox.Target.Proposal("p1"), notice.target)
+        assertEquals(null, notice.personId, "anyone in the household can approve it")
+        SyncClient.dropPending(store, "p1")
+        assertTrue(Inbox.notices(store, catalog, monday, morning).none { it.kind == Inbox.Kind.PROPOSAL })
+        assertEquals(0, SyncClient.pendingCount(store))
+    }
 }

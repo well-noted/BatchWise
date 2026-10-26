@@ -41,6 +41,9 @@ class AppContainer(context: Context) {
 
     val imagesDir = File(app.filesDir, "images")
 
+    /** Work that should finish even if the screen that started it closes (approving, then syncing). */
+    val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
     /** The in-app assistant's conversation, kept while the app runs. */
     val agent by lazy { io.github.wellnoted.batchwise.agent.AgentSession(store, catalog, matching, imagesDir = imagesDir) }
 
