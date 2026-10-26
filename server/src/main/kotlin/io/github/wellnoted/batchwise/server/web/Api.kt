@@ -601,7 +601,7 @@ fun Application.batchWiseModule(
         }
     }
 
-    BatchWiseMcp.install(this, service, fetcher, config)
+    BatchWiseMcp.install(this, service, fetcher, config, images)
 }
 
 private const val IMAGE_CACHE = "private, max-age=31536000, immutable"

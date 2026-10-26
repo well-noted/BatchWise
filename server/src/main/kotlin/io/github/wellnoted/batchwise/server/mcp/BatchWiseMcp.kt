@@ -50,6 +50,7 @@ import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.server.web.ApiJson
+import io.github.wellnoted.batchwise.server.store.ImageStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
@@ -105,6 +106,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - When search_foods has nothing that fits (a specific brand, a regional ingredient), add it with add_food instead of picking a poor match. It can link ingredient names and set the store in the same call.
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
+- A recipe's photo is set with set_recipe_photo from the URL of an image file (not a web page). Only when the user asks, or when you imported the recipe and its page names a photo.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
@@ -149,25 +151,25 @@ private fun JsonObjectBuilder.stringArray(name: String, description: String) =
 
 object BatchWiseMcp {
 
-    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config) {
+    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config, images: ImageStore? = null) {
         app.mcpStatelessStreamableHttp(
             path = "/mcp",
             enableDnsRebindingProtection = config.dnsRebindingProtection,
             allowedHosts = config.allowedHosts,
         ) {
             // The /mcp intercept has already authenticated this call.
-            server(call.principal, service, fetcher)
+            server(call.principal, service, fetcher, images)
         }
     }
 
     /** Builds an MCP server exposing only the tools this principal's scopes allow. */
-    fun server(principal: Principal, service: BatchWiseService, fetcher: PageFetcher): Server {
+    fun server(principal: Principal, service: BatchWiseService, fetcher: PageFetcher, images: ImageStore? = null): Server {
         val server = Server(
             Implementation(name = "batchwise", version = "0.1.0"),
             ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
             instructionsProvider = { INSTRUCTIONS.trim() + (service.foodDatabaseWarning?.let { "\n\nWARNING: $it" } ?: "") },
         )
-        for (t in tools(principal, service, fetcher)) {
+        for (t in tools(principal, service, fetcher, images)) {
             if (t.domain != null && !principal.can(t.domain, t.access)) continue
             server.addTool(
                 name = t.name,
@@ -190,7 +192,7 @@ object BatchWiseMcp {
         return server
     }
 
-    private fun tools(p: Principal, service: BatchWiseService, fetcher: PageFetcher): List<ToolDef> {
+    private fun tools(p: Principal, service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
         suspend fun submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
 
@@ -391,6 +393,23 @@ object BatchWiseMcp {
                         put("result", submit("Import $url", *r.recipes.map { Change.UpsertRecipe(it) }.toTypedArray()))
                     }
                     WebImportResult.NoStructuredData -> throw ToolInputException("that page has no schema.org recipe data; read it yourself and use save_recipe")
+                }
+            },
+            ToolDef(
+                "set_recipe_photo", "Set a recipe's photo from an image URL. The server downloads it (a JPEG, PNG or WebP, public http(s) addresses only) and every phone in the household shows it after its next sync.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = { prop("recipe_id", "string", "The recipe to give the photo to"); prop("url", "string", "http(s) URL of the image itself, not of a page that contains it") },
+                required = listOf("recipe_id", "url"),
+            ) { a ->
+                val store = images ?: throw ToolInputException("this server has no photo storage")
+                val recipe = service.recipe(a.str("recipe_id"))
+                val bytes = fetcher.fetchImage(a.str("url"), store.maxBytes)
+                if (ImageStore.sniff(bytes) == null) throw ToolInputException("that URL did not return a JPEG, PNG or WebP image")
+                val stored = store.put(ImageStore.sha256(bytes), null, bytes)
+                buildJsonObject {
+                    put("recipeId", recipe.id)
+                    put("sha256", stored.sha256)
+                    put("result", submit("Set the photo of ${recipe.title}", Change.SetRecipeImage(recipe.id, stored.sha256)))
                 }
             },
             ToolDef(

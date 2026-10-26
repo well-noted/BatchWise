@@ -28,6 +28,11 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.server.response.respondBytes
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.ktor.server.response.respondRedirect
+import io.ktor.server.response.respondText
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -340,5 +345,99 @@ class ImagesTest {
         }
         assertEquals(413, e.status)
         assertTrue(store.missing(listOf(ImageStore.sha256(big))).isNotEmpty())
+    }
+
+    private suspend fun HttpClient.tool(name: String, args: String): Pair<Boolean, String> {
+        val body = post("/mcp") {
+            bearerAuth(agent)
+            contentType(ContentType.Application.Json)
+            header("Accept", "application/json, text/event-stream")
+            header("Host", "localhost")
+            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"$name","arguments":$args}}""")
+        }.bodyAsText().let { json.parseToJsonElement(it).jsonObject }
+        val res = body["result"]!!.jsonObject
+        return (res["isError"]?.jsonPrimitive?.content == "true") to res["content"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content
+    }
+
+    /** A throwaway web server standing in for the internet: /p.jpg is a picture, /page is HTML, /bounce redirects to /p.jpg. */
+    private fun <T> withWebsite(picture: ByteArray, block: (base: String) -> T): T {
+        val web = io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO, port = 0) {
+            routing {
+                get("/p.jpg") { call.respondBytes(picture, ContentType.Image.JPEG) }
+                get("/page") { call.respondText("<html>not a picture</html>", ContentType.Text.Html) }
+                get("/bounce") { call.respondRedirect("/p.jpg") }
+            }
+        }.start(wait = false)
+        try {
+            val port = runBlocking { web.engine.resolvedConnectors().first().port }
+            return block("http://127.0.0.1:$port")
+        } finally {
+            web.stop(0, 0)
+        }
+    }
+
+    @Test
+    fun anAgentCanSetARecipePhotoFromAUrlAndItIsProposedLikeAnyOtherWrite() {
+        val jpg = picture("jpg", seed = 9)
+        val sha = ImageStore.sha256(jpg)
+        val (dir, service) = setup()
+        runBlocking { service.submit(principal, "Add soup", listOf(Change.UpsertRecipe(soup))) }
+        withWebsite(jpg) { base ->
+            testApplication {
+                application { batchWiseModule(service, config(dir, Config.DEFAULT_MAX_IMAGE_BYTES), PageFetcher(allowPrivate = true), assistant = null) }
+                // This agent token has direct access, so the pointer applies at once, through a redirect.
+                val (error, text) = client.tool("set_recipe_photo", """{"recipe_id":"soup","url":"$base/bounce"}""")
+                assertTrue(!error, text)
+                assertEquals(sha, service.snapshot.data.recipeImages["soup"])
+                assertContentEquals(jpg, Files.readAllBytes(dir.resolve("images").resolve(sha)))
+                // The device can now download what the agent set.
+                assertContentEquals(jpg, client.get("/api/images/$sha") { bearerAuth(device) }.bodyAsBytes())
+
+                assertTrue(client.tool("set_recipe_photo", """{"recipe_id":"soup","url":"$base/page"}""").first, "an HTML page isn't a photo")
+                assertTrue(client.tool("set_recipe_photo", """{"recipe_id":"nope","url":"$base/p.jpg"}""").first, "no such recipe")
+            }
+        }
+    }
+
+    @Test
+    fun theSamePrivateAddressRulesAsUrlImportApplyToPhotos() {
+        val jpg = picture("jpg", seed = 9)
+        val (dir, service) = setup()
+        runBlocking { service.submit(principal, "Add soup", listOf(Change.UpsertRecipe(soup))) }
+        withWebsite(jpg) { base ->
+            testApplication {
+                application { batchWiseModule(service, config(dir, Config.DEFAULT_MAX_IMAGE_BYTES), PageFetcher(), assistant = null) }
+                val (error, text) = client.tool("set_recipe_photo", """{"recipe_id":"soup","url":"$base/p.jpg"}""")
+                assertTrue(error && "private address" in text, text)
+                assertTrue(client.tool("set_recipe_photo", """{"recipe_id":"soup","url":"http://169.254.169.254/latest/meta-data"}""").first)
+                assertTrue(client.tool("set_recipe_photo", """{"recipe_id":"soup","url":"file:///etc/passwd"}""").first)
+                assertTrue(service.snapshot.data.recipeImages.isEmpty())
+                Files.list(dir.resolve("images")).use { assertEquals(0L, it.count()) }
+            }
+        }
+    }
+
+    @Test
+    fun anAgentWithOnlyProposeAccessGetsAProposalButTheBytesAreKept() {
+        val jpg = picture("jpg", seed = 9)
+        val (dir, service) = setup()
+        runBlocking {
+            service.submit(principal, "Add soup", listOf(Change.UpsertRecipe(soup)))
+            service.store.updateTokens { list ->
+                list.map { if (it.id == "agent") it.copy(scopes = Tokens.parseScopes(listOf("all=propose"))) else it }
+            }
+        }
+        withWebsite(jpg) { base ->
+            testApplication {
+                application { batchWiseModule(service, config(dir, Config.DEFAULT_MAX_IMAGE_BYTES), PageFetcher(allowPrivate = true), assistant = null) }
+                val (error, text) = client.tool("set_recipe_photo", """{"recipe_id":"soup","url":"$base/p.jpg"}""")
+                assertTrue(!error && "proposed" in text, text)
+                assertTrue(service.snapshot.data.recipeImages.isEmpty(), "nothing changes until a person approves")
+                val proposal = service.store.proposals.single()
+                assertEquals(listOf(Change.SetRecipeImage("soup", ImageStore.sha256(jpg))), proposal.changes)
+                runBlocking { service.decide(principal, proposal.id, approve = true) }
+                assertEquals(ImageStore.sha256(jpg), service.snapshot.data.recipeImages["soup"])
+            }
+        }
     }
 }

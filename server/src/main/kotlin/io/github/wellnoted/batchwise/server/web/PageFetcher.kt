@@ -36,7 +36,14 @@ class PageFetcher(
         install(HttpTimeout) { requestTimeoutMillis = 20_000; connectTimeoutMillis = 10_000 }
     }
 
-    suspend fun fetch(url: String): String {
+    suspend fun fetch(url: String): String =
+        get(url, "text/html,application/xhtml+xml", maxBytes, "page").decodeToString()
+
+    /** A picture from [url], at most [limit] bytes. Same address checks as a page, redirects included. */
+    suspend fun fetchImage(url: String, limit: Int): ByteArray =
+        get(url, "image/jpeg,image/png,image/webp", limit, "image")
+
+    private suspend fun get(url: String, accept: String, limit: Int, what: String): ByteArray {
         var current = Url(url)
         repeat(maxRedirects + 1) {
             check(current)
@@ -44,16 +51,16 @@ class PageFetcher(
             // The block yields either the page body or the next URL to follow.
             val (body, next) = client.prepareGet(current) {
                 header(HttpHeaders.UserAgent, "BatchWise/0.1 (+recipe import)")
-                header(HttpHeaders.Accept, "text/html,application/xhtml+xml")
-            }.execute<Pair<String?, Url?>> { response ->
+                header(HttpHeaders.Accept, accept)
+            }.execute<Pair<ByteArray?, Url?>> { response ->
                 if (response.status.value in 300..399) {
                     val location = response.headers[HttpHeaders.Location] ?: throw FetchRefusedException("redirect without Location")
                     return@execute null to URLBuilder(current).takeFrom(location).build()
                 }
                 if (!response.status.isSuccess()) throw FetchRefusedException("HTTP ${response.status.value} from ${current.host}")
-                val bytes = response.bodyAsChannel().readRemaining(maxBytes + 1L).readByteArray()
-                if (bytes.size > maxBytes) throw FetchRefusedException("page is larger than ${maxBytes / 1024 / 1024} MB")
-                bytes.decodeToString() to null
+                val bytes = response.bodyAsChannel().readRemaining(limit + 1L).readByteArray()
+                if (bytes.size > limit) throw FetchRefusedException("$what is larger than ${limit / 1024} KB")
+                bytes to null
             }
             if (body != null) return body
             current = next!!
