@@ -185,15 +185,23 @@ Each reply includes `agent` and `model`, so the chat can label who answered.
 
 | Concern | Safeguard |
 | --- | --- |
-| Tool access | Each turn runs the CLI in a fresh private temp directory with only the BatchWise MCP server. Claude Code runs with `--tools ""` (no shell, files or web), `--strict-mcp-config`, `--allowedTools mcp__batchwise` and `--permission-mode dontAsk`. Codex runs in a read-only sandbox with approvals off, and the bridge declines any approval request. |
+| Tool access | Each turn runs the CLI in a fresh private temp directory with only the BatchWise MCP server. Claude Code runs with `--tools ""` (no shell, files or web), `--strict-mcp-config`, `--allowedTools mcp__batchwise` and `--permission-mode dontAsk`. Codex runs in a read-only sandbox with approvals off, and the bridge declines any approval request. Codex still reads your own `~/.codex/config.toml`, so the bridge switches off its plugins, shell, web search, notify hook and skills, and turns off every MCP server in it except BatchWise's, whatever they're called. You don't need to change your Codex config. |
+| Missing tools | BatchWise's MCP server is marked required, so Codex waits up to 20 seconds for it before a turn starts. If it can't connect, the phone shows "Couldn't reach BatchWise's tools; try again." instead of letting the model go looking for other ways in. |
 | Credentials | The agent gets its own token, held in memory and new on every server start. The phone's token is never passed on. For Claude Code the token sits in an owner-only file; for Codex it's an environment variable. Neither puts it on the command line. |
 | What it can change | That token can change recipes, the plan, lists and the inventory **directly**, and every change is audited and undoable. It can only *read* the household. |
 | Abuse limits | At most 4 images of up to 5 MB each, two turns at once, one turn per conversation at a time, and long turns are stopped with a note. |
 
 Tested with Claude Code 2.1 (a real turn that logged a meal, resumed a
-conversation and read an image) and with Codex 0.163's app-server protocol
-(connecting to the MCP tools). A full Codex turn hasn't been run yet, because
-it needs a signed-in account.
+conversation and read an image) and with Codex 0.164 against a stand-in model
+endpoint (a turn and a resumed turn through the bridge, with a config that has
+plugins, other MCP servers and a notify hook).
+
+Codex can't switch off everything. Some models (GPT-6 Luna, for one) only reach
+tools through a JavaScript `exec` tool, which runs without files or network
+and can only call BatchWise's tools; they also keep sub-agents, which get the
+same tools, and `apply_patch`, which the read-only sandbox blocks. A global
+`~/.codex/AGENTS.md` is still read, so keep anything there that would send the
+model to other tools out of it, or use Claude Code.
 
 ## Pair a phone
 
