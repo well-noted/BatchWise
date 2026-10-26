@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material.icons.outlined.WineBar
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -213,7 +214,9 @@ fun RecipeDetailScreen(
     onPlanned: () -> Unit,
     onVersion: (String) -> Unit = {},
     onAsk: (String) -> Unit = {},
+    onBatch: (String) -> Unit = {},
 ) {
+    var startingBatch by rememberSaveable { mutableStateOf(false) }
     val c = appContainer()
     val scope = rememberCoroutineScope()
     var date by rememberSaveable { mutableStateOf(args.date ?: args.pick?.date ?: Dates.today().toString()) }
@@ -393,6 +396,10 @@ fun RecipeDetailScreen(
                 OutlinedButton(onClick = { weighing = true }, Modifier.align(Alignment.CenterHorizontally)) {
                     Icon(Icons.Outlined.Scale, null); Box(Modifier.size(8.dp)); Text("Portion a cooked batch")
                 }
+                // Ferments, cures and starters take days: they're tracked as a batch in progress.
+                if (m.recipe.process != null) androidx.compose.material3.Button(onClick = { startingBatch = true }, Modifier.align(Alignment.CenterHorizontally)) {
+                    Icon(Icons.Outlined.Science, null); Box(Modifier.size(8.dp)); Text("Start batch")
+                }
 
                 // Ingredients for everyone's portions.
                 HorizontalDivider()
@@ -492,6 +499,7 @@ fun RecipeDetailScreen(
                 }
             }
         }
+        if (startingBatch) StartBatchSheet(m.recipe.process, m.recipe.title, m.recipe.id, onDismiss = { startingBatch = false }) { id -> startingBatch = false; onBatch(id) }
         if (weighing) {
             val byPortion = m.week.isNotEmpty() && m.week.all { it.portion != null }
             val shares = m.week.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->

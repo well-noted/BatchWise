@@ -69,7 +69,7 @@ import kotlin.math.roundToInt
  * planned meal with Eaten and Swap.
  */
 @Composable
-fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit) {
+fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     var dateText by rememberSaveable { mutableStateOf(Dates.today().toString()) }
@@ -81,6 +81,8 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         val today = Dates.today()
         if (dateText != today.toString()) emptyList() else Thaw.tonight(Thaw.load(store, catalog, today.toString(), today.plusDays(7).toString()), today.toString())
     }
+    // Today only: ferments and starters with something due.
+    val due by rememberQuery(dateText) { if (dateText != Dates.today().toString()) emptyList() else io.github.wellnoted.batchwise.data.Batches.attention(store, dateText) }
 
     ScreenScaffold(
         dayTitle(date),
@@ -132,6 +134,9 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     Triple("Fat", eaten.fatG, target.fatG),
                     Triple("Carbs", eaten.carbsTotalG, target.carbsG),
                 ))
+            }
+            due?.takeIf { it.isNotEmpty() }?.let { d ->
+                item(key = "attention") { AttentionCard(d, onBatch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             }
             tonight?.takeIf { it.isNotEmpty() }?.let { steps ->
                 item(key = "thaw") { ThawCard(steps, emptyMap(), v.household, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }

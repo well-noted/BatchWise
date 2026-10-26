@@ -74,6 +74,7 @@ import io.github.wellnoted.batchwise.data.Kitchen
 import io.github.wellnoted.batchwise.data.KitchenCheck
 import io.github.wellnoted.batchwise.data.NameThis
 import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,13 +86,16 @@ import java.time.ZoneOffset
 
 /** What's in the fridge, freezer and pantry, and the prepped meals. */
 @Composable
-fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onNameThis: () -> Unit) {
+fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onNameThis: () -> Unit, onInProgress: () -> Unit, onBatch: (String) -> Unit) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val view by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) }
     // The inventory check's questions, and how many items still need a name.
-    val extras by rememberQuery { KitchenCheck.questions(store, catalog, Dates.today().toString()) to NameThis.count(store) }
+    val extras by rememberQuery {
+        val today = Dates.today().toString()
+        Triple(KitchenCheck.questions(store, catalog, today), NameThis.count(store), io.github.wellnoted.batchwise.data.Batches.attention(store, today))
+    }
     var scanned by remember { mutableStateOf<Scanned?>(null) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
@@ -102,13 +106,14 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
         "Kitchen",
         actions = {
             IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
+            IconButton(onClick = onInProgress) { Icon(Icons.Outlined.Science, "In progress: ferments and starters") }
             IconButton(onClick = onProfile) { Icon(Icons.Outlined.AccountCircle, "Profile and settings") }
         },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
     ) { pad ->
         val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         // Drawn together with the list: rows arriving later above it would be scrolled out of sight.
-        val (questions, unnamed) = extras ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val (questions, unnamed, due) = extras ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (v.isEmpty) return@ScreenScaffold EmptyState(
             "Nothing in the kitchen yet",
             "Add what's in your fridge, freezer and pantry. Counts are enough: nobody needs to weigh anything or type dates.",
@@ -121,6 +126,7 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
         )
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)) {
+            if (due.isNotEmpty()) item(key = "attention") { AttentionCard(due, onBatch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             if (questions.isNotEmpty()) item(key = "check") { CheckCard(questions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             if (unnamed > 0) item(key = "name-this") {
                 ListItem(
@@ -163,8 +169,14 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
                 }
             }
             if (v.inProgress.isNotEmpty()) {
-                header("In progress")
-                items(v.inProgress, key = { "proc:" + it.item.id }) { ItemRow(it, v, actions) }
+                item(key = "h:In progress") {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("In progress", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = onInProgress) { Text("See all") }
+                    }
+                }
+                // A batch opens its own page: stages, log, check, move on.
+                items(v.inProgress, key = { "proc:" + it.item.id }) { ItemRow(it, v, RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)) }
             }
             if (v.out.isNotEmpty()) {
                 item(key = "out-header") {

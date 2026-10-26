@@ -113,13 +113,14 @@ object KitchenCheck {
 object NameThis {
     /** Links what the matcher is sure of (one undoable batch) and returns the names a person has to choose. */
     fun linkAndReview(store: Store, matching: Matching): List<io.github.wellnoted.batchwise.core.matching.IngredientMatch> {
-        val result = InventoryMatching.link(store.inventory(), matching.matcher())
+        // Batches still being made get their food when they're finished.
+        val result = InventoryMatching.link(store.inventory().filter { !it.processActive }, matching.matcher())
         if (result.changes.isNotEmpty()) store.commit("Link ${result.linked} kitchen item${if (result.linked == 1) "" else "s"} to foods", result.changes)
         return result.review
     }
 
     /** How many items have no food yet (leftovers aside). */
-    fun count(store: Store): Int = store.inventory().count { it.foodId == null && !it.isLeftover }
+    fun count(store: Store): Int = store.inventory().count { it.foodId == null && !it.isLeftover && !it.processActive }
 
     /**
      * Says what [name] is: remembered for recipes too, and every kitchen item

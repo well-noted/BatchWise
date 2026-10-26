@@ -15,6 +15,12 @@ import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.core.inventory.UseBy
 import io.github.wellnoted.batchwise.core.inventory.UsedLine
 import io.github.wellnoted.batchwise.data.Cook
+import io.github.wellnoted.batchwise.data.Batches
+import io.github.wellnoted.batchwise.core.inventory.ProcessLogKind
+import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
+import io.github.wellnoted.batchwise.core.inventory.ProcessStatus
+import io.github.wellnoted.batchwise.core.inventory.ProcessTemplates
+import io.github.wellnoted.batchwise.core.inventory.Processes
 import io.github.wellnoted.batchwise.data.Kitchen
 import io.github.wellnoted.batchwise.data.Thaw
 import kotlinx.serialization.json.jsonObject
@@ -244,6 +250,34 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("mark_eaten", "Record that people ate a planned meal (or didn't, with eaten=false). For a meal cooked ahead or a leftover, each person's container comes out of the fridge; the last one removes the batch.") {
             str("entry_id", "Plan entry id from get_plan", required = true); strArray("people", "Who ate it (default everyone at the meal)"); bool("eaten", "Default true")
         },
+        // ---- Things in progress: ferments, cures, starters ----
+        spec("process_templates", "The built-in things to make (kombucha, sauerkraut, sourdough-starter): each template's stages with their day ranges, where each sits, how often to check or feed it, and how long the finished batch keeps. Anything else (kimchi, hot sauce, yogurt, a cure) is a kind with its own days.") {},
+        spec("list_processes", "Things being made, the ones needing something soonest first: kind, stage, day in the stage, its day range, where it is, the next action (check, feed, advance or finish) and when, readyToMoveOn, pastLongest and the last log line.") {
+            bool("include_finished", "Also list finished batches still in the inventory (default false)")
+        },
+        spec("process_attention", "What needs doing today to things being made: a ferment due to be tasted, a starter to feed, a batch ready to bottle or move on, anything past its longest time. Most overdue first. Bring these up once a day, in one message.") {
+            int("within_days", "Also what's due within this many days (default 0: today and overdue)")
+        },
+        spec("start_process", "Start something that takes days or weeks, as one undoable change: from a template, from a recipe that has a process, or a kind with its own days. It goes where its first stage sits (the counter is location other).") {
+            str("template", "kombucha, sauerkraut or sourdough-starter (process_templates)"); str("recipe_id", "A recipe that starts a process")
+            str("kind", "For anything without a template: kimchi, hot sauce, yogurt"); int("min_days", "With kind: at least this many days (default 3)")
+            int("max_days", "With kind: at most this many days"); int("check_every_days", "With kind: taste it every this many days"); int("keep_days", "With kind: how long the finished batch keeps")
+            str("name", "The batch's name (default the recipe's title or the kind)"); str("vessel", "What it's in: 3 L jar"); str("notes", "Anything to remember")
+        },
+        spec("log_process", "Log a check, a feeding or a note on something being made, with optional notes, pH and taste. The next check or feed is worked out from its stage, or set with next_in_days (\"taste it again in two days\").") {
+            str("id", "The batch's item id (list_processes)", required = true); str("type", "check (default), feed or note")
+            str("notes", "What was done or seen"); num("ph", "pH, if measured"); str("taste", "How it tastes, in the user's words"); int("next_in_days", "Check or feed it again in this many days")
+        },
+        spec("advance_process", "Move a batch on to its next stage (bottling kombucha for its second ferment), or to a named stage (a starter between the counter and the fridge). It moves where that stage sits.") {
+            str("id", "The batch's item id", required = true); str("stage", "The stage's name (default the next one)")
+        },
+        spec("finish_process", "A batch is done: it becomes ordinary stock (by default in the fridge), dated today, with a use-by from how long it keeps. Give amount for what it made, food_id to link it to a food.") {
+            str("id", "The batch's item id", required = true); str("location", "fridge (default for templates), freezer, pantry or other")
+            num("amount", "What it made, e.g. 6 (bottles)"); str("name", "A new name for the finished batch"); str("food_id", "The food it is, so recipes and lists find it")
+        },
+        spec("discard_process", "Throw a batch out (mould, a failed ferment, a starter that's retired). Undo brings it back. Only when the user says so.") {
+            str("id", "The batch's item id", required = true); str("reason", "Why, briefly")
+        },
     )
 
     fun execute(name: String, input: JsonObject): ToolOutcome = try {
@@ -291,6 +325,46 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "thaw_plan" -> thawPlan(input)
             "record_cooking" -> recordCooking(input)
             "mark_eaten" -> markEaten(input)
+            "process_templates" -> ToolOutcome(AppJson.encodeToJsonElement(ListSerializer(ProcessSpec.serializer()), ProcessTemplates.ALL), "Listed things to make")
+            "list_processes" -> {
+                val l = Batches.list(store, today(), (input["include_finished"] as? JsonPrimitive)?.booleanOrNull == true)
+                ToolOutcome(AppJson.encodeToJsonElement(ListSerializer(ProcessStatus.serializer()), l), "Listed things in progress (${l.size})")
+            }
+            "process_attention" -> {
+                val l = Processes.attention(store.inventory(), today(), input.int("within_days") ?: 0)
+                ToolOutcome(AppJson.encodeToJsonElement(ListSerializer(ProcessStatus.serializer()), l), "Checked what needs attention (${l.size})")
+            }
+            "start_process" -> startProcess(input)
+            "log_process" -> {
+                val item = batch(input.str("id"))
+                val kind = when (input.strOrNull("type")?.lowercase() ?: "check") {
+                    "check" -> ProcessLogKind.CHECK; "feed" -> ProcessLogKind.FEED; "note" -> ProcessLogKind.NOTE
+                    else -> throw ToolInputError("type is check, feed or note")
+                }
+                val change = Batches.logChange(item, kind, today(), input.strOrNull("notes"), input.strOrNull("taste"), input.num("ph"), input.int("next_in_days"))
+                commit(change.describe(), listOf(change))
+            }
+            "advance_process" -> {
+                val item = batch(input.str("id"))
+                val p = item.process!!
+                val stage = input.strOrNull("stage")?.let { n -> p.stages.indexOfFirst { it.name.equals(n.trim(), ignoreCase = true) }.takeIf { it >= 0 } ?: throw ToolInputError("no stage '$n'; its stages are ${p.stages.joinToString { it.name }}") }
+                    ?: (p.stage + 1).takeIf { it <= p.stages.lastIndex } ?: throw ToolInputError("${item.name} is in its last stage: finish it with finish_process")
+                val change = Batches.advanceChange(item, stage, today())
+                commit("${item.name}: ${p.stages[stage].name.lowercase()}", listOf(change))
+            }
+            "finish_process" -> {
+                val item = batch(input.str("id"))
+                val change = Change.FinishProcess(
+                    item.id, today(), input.strOrNull("location")?.let(::location), input.num("amount")?.takeIf { it > 0 }?.let { Quantity(it, MeasureUnit.ITEM) },
+                    input.strOrNull("name"), input.strOrNull("food_id"), name = item.name,
+                )
+                commit(change.describe(), listOf(change))
+            }
+            "discard_process" -> {
+                val item = batch(input.str("id"))
+                val change = Batches.discardChange(item, today(), input.strOrNull("reason"))
+                commit("Discard ${item.name}", listOf(change))
+            }
             else -> throw ToolInputError("unknown tool $name")
         }
     } catch (e: Exception) {
@@ -855,6 +929,21 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             buildJsonObject { put("status", "applied"); put("people", buildJsonArray { people.forEach { add(it) } }); put("eaten", eaten) },
             (if (eaten) "Ate " else "Hadn't eaten ") + "${entry.occasionId} on ${entry.date}", undo,
         )
+    }
+
+    private fun batch(id: String) = Batches.item(store, id) ?: throw ToolInputError("no batch in progress $id; list_processes lists the ids")
+
+    private fun startProcess(a: JsonObject): ToolOutcome {
+        val recipe = a.strOrNull("recipe_id")?.let { store.recipe(it) ?: throw ToolInputError("no recipe $it") }
+        val spec = when {
+            recipe != null -> recipe.process ?: throw ToolInputError("${recipe.title} doesn't start a process; give template or kind")
+            a.strOrNull("template") != null -> ProcessTemplates.byId(a.str("template")) ?: throw ToolInputError("no template '${a.str("template")}'; process_templates lists them")
+            a.strOrNull("kind") != null -> ProcessTemplates.byId(a.str("kind"))
+                ?: Batches.custom(a.str("kind"), a.int("min_days") ?: 3, a.int("max_days"), a.int("check_every_days"), a.int("keep_days"))
+            else -> throw ToolInputError("give template, recipe_id or kind")
+        }
+        val change = Batches.startChange(spec, a.strOrNull("name") ?: recipe?.title ?: "", today(), a.strOrNull("vessel"), a.strOrNull("notes"), recipe?.id)
+        return commit("Start ${change.item.name}", listOf(change), buildJsonObject { put("status", "applied"); put("id", change.item.id); put("name", change.item.name) })
     }
 
     // ---- Helpers ----

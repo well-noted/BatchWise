@@ -489,6 +489,7 @@ class AgentSession(
             - When the user says they cooked, use record_cooking: it takes the ingredients out, marks the meals cooked and boxes leftovers per person. When they ate a planned meal, use mark_eaten, which takes their container out.
             - thaw_plan says what to move from the freezer to the fridge and by when. In the evening, or when asked what to take out, say what's due tonight; once they've moved it, apply it with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice.
             - Bought, used or opened something: add_purchase, adjust_inventory, set_inventory_level. Never ask for use-by dates.
+            - Things in progress (kombucha, sauerkraut, a starter, kimchi): once a day, or when asked what needs doing, check process_attention and say what's due in one message. Log what the user did with log_process, move it on with advance_process, and finish_process when it's done. discard_process only when they say it's gone wrong.
 
             Keep replies short and plain. After logging or saving, state what you did and the estimate (kcal and P/C/F).
         """.trimIndent()

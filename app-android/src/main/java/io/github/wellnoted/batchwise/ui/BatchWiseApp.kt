@@ -56,6 +56,9 @@ private object Routes {
     const val PREPPED = "kitchen/prepped"
     const val WHAT_TO_COOK = "kitchen/cook"
     const val NAME_THIS = "kitchen/name"
+    const val IN_PROGRESS = "kitchen/batches"
+    const val BATCH = "kitchen/batch/{id}"
+    fun batch(id: String) = "kitchen/batch/${q(id)}"
     const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
@@ -150,6 +153,7 @@ fun BatchWiseApp() {
                     onAssistant = { nav.navigate(Routes.assistant()) },
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
+                    onBatch = { nav.navigate(Routes.batch(it)) },
                 )
             }
             composable(Destination.Week.route) {
@@ -206,6 +210,7 @@ fun BatchWiseApp() {
                     onSwap = { nav.navigate(Routes.pick(it)) },
                     onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
                     onAsk = { nav.navigate(Routes.assistant(it)) },
+                    onBatch = { nav.navigate(Routes.batch(it)) },
                     onVersion = { id ->
                         // Another version of the dish replaces this screen, keeping the day and meal it was opened for.
                         nav.popBackStack()
@@ -224,10 +229,13 @@ fun BatchWiseApp() {
                 KitchenScreen(
                     onProfile = { nav.navigate(Routes.PROFILE) }, onPrepped = { nav.navigate(Routes.PREPPED) },
                     onWhatToCook = { nav.navigate(Routes.WHAT_TO_COOK) }, onNameThis = { nav.navigate(Routes.NAME_THIS) },
+                    onInProgress = { nav.navigate(Routes.IN_PROGRESS) }, onBatch = { nav.navigate(Routes.batch(it)) },
                 )
             }
             composable(Routes.WHAT_TO_COOK) { WhatToCookScreen(onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) }) }
             composable(Routes.NAME_THIS) { NameThisScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.IN_PROGRESS) { InProgressScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate(Routes.batch(it)) }) }
+            composable(Routes.BATCH) { e -> BatchDetailScreen(e.arg("id")!!, onBack = { nav.popBackStack() }) }
             composable(Routes.PREPPED) {
                 PreppedMealsScreen(onBack = { nav.popBackStack() })
             }
