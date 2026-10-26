@@ -45,6 +45,7 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_WALMART_KEY_VERSION` | *(none)* | The key version Walmart.io shows for your uploaded public key |
 | `BATCHWISE_WALMART_PRIVATE_KEY` | *(none)* | Path to the matching private key (PEM) |
 | `BATCHWISE_WALMART_PUBLISHER_ID` | *(none)* | Optional Impact publisher id, only needed for referral fees |
+| `BATCHWISE_MAX_IMAGE_BYTES` | `8388608` (8 MiB) | Largest recipe photo the server stores (see [Recipe photos](#recipe-photos)) |
 | `BATCHWISE_ASSISTANT_CLAUDE` | *(none)* | Path to the `claude` (Claude Code) executable, which turns on phone chat with Claude Code |
 | `BATCHWISE_ASSISTANT_CODEX` | *(none)* | Path to the `codex` executable, which turns on phone chat with Codex |
 | `BATCHWISE_ASSISTANT_TIMEOUT_SECONDS` | `240` | Longest a chat turn may run before it's stopped |
@@ -329,6 +330,7 @@ The server lists only the tools a token's scopes allow.
 | `save_recipe`, `fork_recipe` | Create recipes or versioned modifications. `save_recipe` takes `variant_of`, `variant_label` and `category` to add a version of a dish. |
 | `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main or snack |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
+| `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
 | `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
 | `swap_plan_chunk` | Put another recipe on all the days of one applied chunk, as one change |
@@ -369,6 +371,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
 | Lists | `GET /lists/extras` · `POST /lists/extras` (array of items) · `DELETE /lists/extras/{id}` |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
+| Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's export from the machine that has it:
@@ -430,6 +433,128 @@ nothing fitting), `entries`, and `status`: `preview`, or with `apply: true`
 `applied` / `proposed` plus `result`. Applying writes every entry in one
 change set, so it's one proposal or one undoable audit event.
 
+## Recipe photos
+
+Photos used to live only on the phone that imported them. The server now keeps
+them, so every phone in the household shows the same picture. Two parts:
+
+1. **The bytes**: content-addressed image storage, below.
+2. **The pointer** from a recipe to its photo: a synced `set_recipe_image` change.
+
+The snapshot and the sync feed carry only the pointer (a 64-character hash per
+recipe). A phone fetches the bytes it doesn't have, by hash, as it needs them.
+
+### Image storage
+
+Photos are stored by the SHA-256 of their bytes, one file each, in
+`<data dir>/images/<sha256>` (no extension; the type is read from the file). The
+same photo uploaded twice is stored once, a stored photo never changes, and the
+folder is safe to back up with the rest of the data directory.
+
+All image endpoints need a **household device token** (`token create --admin`, or
+a paired phone's token). Agent and read-only tokens get `403`, a missing or bad
+token gets `401`. Agents set photos through the MCP tool instead (below).
+
+| Request | Does |
+| --- | --- |
+| `PUT /api/images/{sha256}` | Upload the raw bytes as the request body. |
+| `GET /api/images/{sha256}` | The bytes. |
+| `HEAD /api/images/{sha256}` | `200` if the server has it, `404` if not. Cheap, so a phone can skip an upload the server already has. |
+| `GET /api/images/missing?have=a,b,c` | Of these hashes, which the server lacks: `{"missing": [...]}`. Up to 200 hashes. |
+| `POST /api/images/missing {"have": [...]}` | The same for a long list (up to 20,000), for back-filling a whole library in a few requests. |
+
+`{sha256}` is exactly 64 **lowercase** hex characters. Anything else is `400`
+(and `404` on a download).
+
+**Upload (`PUT`).** Send `Content-Type: image/jpeg`, `image/png` or `image/webp`.
+The server checks all of these before storing anything:
+
+| Check | Refusal |
+| --- | --- |
+| The address is a lowercase SHA-256 | `400` |
+| The body isn't empty | `400` |
+| `Content-Type` is one of the three types | `415` |
+| The body is no larger than the cap (8 MiB, `BATCHWISE_MAX_IMAGE_BYTES`). A `Content-Length` over the cap is refused before the body is read, and a body without one is cut off at the cap. | `413` |
+| The first bytes really are a JPEG, PNG or WebP, and the same type the header claims | `415` |
+| The SHA-256 of the bytes equals the address | `422`, with the hash the bytes actually have |
+
+Nothing is stored unless all of them pass. A new photo answers `201`, one the
+server already had answers `200`, both with
+`{"sha256": "…", "size": 12345, "created": true|false}`. Uploading is
+idempotent, so a phone can retry freely. The write is atomic (temp file, then
+rename), so a dropped connection never leaves a partial photo.
+
+**Download (`GET`, `HEAD`).** The response has `Content-Type` (from the file's
+first bytes), `Content-Length`, `ETag: "<sha256>"`,
+`Cache-Control: private, max-age=31536000, immutable`, and
+`X-Content-Type-Options: nosniff`. `GET` with `If-None-Match` answers `304`.
+`HEAD` has no body. An unknown hash is `404`. The cache headers are safe
+because a hash always names the same bytes. They say `private` because the
+request carries a token.
+
+**What the server doesn't do.** It doesn't resize or re-encode (the phone sends
+what its importer already downscaled, 1080 px on the long edge), it never deletes
+a photo (replacing or clearing a recipe's photo, or deleting the recipe, leaves
+the old bytes, so undo works and a phone that hasn't synced yet can still fetch
+them), and it has no quota beyond the per-photo cap.
+
+### The pointer: `set_recipe_image`
+
+```json
+{ "kind": "set_recipe_image", "recipeId": "recipe_501", "sha256": "9f86d081…0a08" }
+```
+
+`sha256` is the lowercase hex hash, or `null` to remove the photo. A malformed
+hash is rejected when the change is decoded, so it never reaches the log.
+
+It lives in `HouseholdData.recipeImages`, a map from recipe id to hash, in
+`data` of `GET /api/sync/snapshot` (and `POST /api/pair` with
+`includeSnapshot`). A snapshot from before photos existed has no such key, which
+reads as no photos. The change is in the `RECIPES` domain, so agents need
+`recipes=propose` or better, and everything works through the normal submit,
+proposal, audit, undo and sync paths.
+
+**Why a change of its own, and not `Recipe.imageRef`.** `imageRef` already means
+something else: where an import found the picture (`images/recipe_10.jpg` from
+Another app's export, or a web page's image URL). It is part of the recipe, so
+two things go wrong if it also carried the synced photo:
+
+- *Edits clobber it.* Every recipe edit is a whole-recipe upsert. A phone that
+  edits a title while another phone sets a photo would either lose the photo or
+  conflict.
+- *Conflicts are too coarse.* Keyed per recipe, a photo change and a text edit
+  of one recipe would be a conflict, and the older one would be dropped.
+
+`set_recipe_image` is keyed `recipe-image:<recipeId>`, separate from
+`recipe:<recipeId>`. A photo and an edit to the same recipe don't conflict. Two
+photo changes for one recipe do, and the newer one wins, like any record.
+
+It is exactly undoable: the inverse is `set_recipe_image` with the recipe's
+previous hash (or `null`). Setting a pointer for a recipe the library doesn't
+have is allowed and does nothing visible. Deleting a recipe leaves its pointer,
+so undoing the delete brings the photo back. Phones ignore pointers to recipes
+they don't have.
+
+The server doesn't require the bytes to exist when it accepts a pointer. A
+phone may push the pointer before the upload, and the pointer can arrive over
+sync before the bytes arrive over HTTP. A phone that gets a `404` for a hash it
+was told about should retry later. Agents can't leave that gap, since
+`set_recipe_photo` stores the bytes first.
+
+### Agents: `set_recipe_photo`
+
+`set_recipe_photo {recipe_id, url}` downloads an image file, stores it, and
+submits `set_recipe_image`. It follows the URL import safety rules: only
+`http`/`https`, the address is resolved and refused if private, loopback,
+link-local or CGNAT (Tailscale), on every redirect hop, and the download is cut
+off at the photo cap. The body must be a JPEG, PNG or WebP by its first bytes.
+The server doesn't resize it, so an agent should pick a reasonably sized image.
+
+The pointer follows the token's `recipes` access like any write: `direct`
+applies it, `propose` makes a proposal for a person to approve. The downloaded
+bytes are kept either way, so a rejected proposal leaves an unused photo in
+`images/`. That costs disk space and nothing else.
+
 ## Security notes
 
 - Keep the server on your tailnet or LAN. Don't port-forward it to the
@@ -437,6 +562,9 @@ change set, so it's one proposal or one undoable audit event.
 - URL import refuses private, loopback, link-local and CGNAT (Tailscale)
   addresses on every redirect hop. That stops an agent from probing your
   network through it.
+- Image endpoints are for household devices only. Uploads are checked against the
+  claimed hash, a magic-byte signature and a size cap, and are served with
+  `nosniff`, so a stored file can't be passed off as anything else.
 - Tokens are long random secrets stored as SHA-256 hashes. Revoke any token
   you think has leaked.
 

@@ -52,11 +52,18 @@ upserts.
 Order on each sync: push the outbox, then pull. Do it on app start, after
 local edits (debounced), and on a periodic WorkManager job.
 
+## Recipe photos
+
+The snapshot's `data.recipeImages` maps a recipe id to the SHA-256 of its photo,
+and `set_recipe_image` changes in the feed move it. Only the hash syncs. The
+photo bytes are fetched and uploaded over `/api/images` (see
+[SERVER.md](SERVER.md#recipe-photos)).
+
 ## Conflicts
 
 A batch conflicts when an event **after `baseSeq`, from another device or
 the server**, touched any of the same record keys. Keys look like
-`recipe:<id>`, `plan:<id>`, `inventory:<id>`, `person:<id>` and `match:<name>`.
+`recipe:<id>`, `recipe-image:<id>`, `plan:<id>`, `inventory:<id>`, `person:<id>` and `match:<name>`.
 Resolution is **last writer wins per record**, by `at`:
 
 | Case | Outcome | `winner` |
