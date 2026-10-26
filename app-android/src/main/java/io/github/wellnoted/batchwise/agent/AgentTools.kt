@@ -221,7 +221,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             bool("include_out", "Include items that are out (default true)")
         },
         spec("add_purchase", "Put things just bought (or given) into the inventory, as one change. Each joins the same item when it keeps (more cans) or becomes a new item dated today in the usual place for its kind. Counts default to one item.") {
-            arr("items", "[{name, food_id?, count? (default 1), unit? (ITEM, CAN, … default ITEM), location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]", required = true)
+            arr("items", "[{name, food_id?, count? (default 1), unit? (ITEM, CAN, OZ, LB, G, … default ITEM), unit_size? and unit_size_unit? (one pack's size, e.g. 24 OZ: packs with a weight are tracked by weight, except things used whole like cans and eggs), location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]", required = true)
         },
         spec("adjust_inventory", "Change counts by how many units were used or added, as one change: {id, by} with by -1 for 'used a can', +6 for 'bought six'. A count stops at zero, where the item is out. Only when the user says something was used, bought or thrown out.") {
             arr("items", "[{id, by}]: the item id (get_inventory) and units to add (positive) or take (negative)", required = true)
@@ -867,10 +867,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             Purchase(
                 name = o.strOrNull("name") ?: throw ToolInputError("each item needs a name"), foodId = o.strOrNull("food_id"),
                 quantity = Quantity(o.num("count")?.takeIf { it > 0 } ?: 1.0, unit),
+                unitSize = o.num("unit_size")?.takeIf { it > 0 }?.let { Quantity(it, o.strOrNull("unit_size_unit")?.let { u -> MeasureUnit.parse(u) ?: throw ToolInputError("unknown unit '$u'") } ?: MeasureUnit.G) },
                 location = o.strOrNull("location")?.let(::location), expires = o.strOrNull("expires")?.let(::requireIsoDate), note = o.strOrNull("note"),
             )
         }
-        val changes = Purchases.changes(purchases, store.inventory(), catalog, today(), Kitchen::newId, store.confirmedMatches())
+        val matches = store.confirmedMatches()
+        val changes = Purchases.changes(purchases.map { Kitchen.byWeight(it, catalog, matches) }, store.inventory(), catalog, today(), Kitchen::newId, matches)
         return commit(if (purchases.size == 1) "Add ${purchases[0].name}" else "Add ${purchases.size} things to the kitchen", changes, buildJsonObject { put("status", "applied"); put("added", purchases.size) })
     }
 

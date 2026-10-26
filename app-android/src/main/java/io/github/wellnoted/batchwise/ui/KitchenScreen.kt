@@ -20,6 +20,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
@@ -198,7 +201,7 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
             }
         }
     }
-    if (adding) AddItemDialog(
+    if (adding) AddItemSheet(
         scanned,
         onScan = { scanProduct(context) { code -> scope.launch { scanned = lookUp(c, code) } } },
         onDismiss = { adding = false; scanned = null },
@@ -463,6 +466,23 @@ private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnot
                 }
             }
 
+            if (Kitchen.canSwitch(item)) {
+                val size = item.unitSize!!
+                val byWeight = Kitchen.tracksWeight(item)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (byWeight) "Tracked by weight" else "Counted in packs", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Packs of ${InventoryStock.fmt(size.amount)} ${size.unit.symbol}. " +
+                                if (byWeight) "Using some takes off what was used." else "Using part of one marks it opened.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = {
+                        Kitchen.switched(item)?.let { onCommit(if (byWeight) "Count ${item.name} in packs" else "Track ${item.name} by weight", listOf(Change.UpsertInventoryItem(it))) }
+                    }) { Text(if (byWeight) "Count packs" else "Track weight") }
+                }
+            }
             if (!item.inProgress) {
                 Text("How much is left", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -569,61 +589,113 @@ private fun MoveSomeDialog(r: Kitchen.Row, to: StorageLocation, onDismiss: () ->
 }
 
 /** Units offered when adding by hand: counts first, since nobody needs to weigh anything. */
-private val ADD_UNITS = listOf(MeasureUnit.ITEM, MeasureUnit.CAN, MeasureUnit.PIECE, MeasureUnit.G, MeasureUnit.ML)
+/** Units to add in, the phone's measurement system first. */
+private fun addUnits(imperial: Boolean): List<MeasureUnit> {
+    val counts = listOf(MeasureUnit.ITEM, MeasureUnit.CAN)
+    val us = listOf(MeasureUnit.OZ, MeasureUnit.LB, MeasureUnit.FL_OZ)
+    val metric = listOf(MeasureUnit.G, MeasureUnit.KG, MeasureUnit.ML, MeasureUnit.L)
+    return counts + if (imperial) us + metric else metric + us
+}
 
-/** Add something by name: how many, and where (its usual place unless picked). */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** One block of the Add sheet: a rounded card with a small title. */
 @Composable
-private fun AddItemDialog(scanned: Scanned?, onScan: () -> Unit, onDismiss: () -> Unit, onAdd: (Purchase) -> Unit) {
+private fun AddCard(title: String?, content: @Composable () -> Unit) {
+    androidx.compose.material3.Card(
+        Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            content()
+        }
+    }
+}
+
+/**
+ * Add something: what it is (typed or scanned), how much, and where (its
+ * usual place unless picked). Weights and volumes are kept as they are, so
+ * 24 oz of rice is 24 oz until some is used.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun AddItemSheet(scanned: Scanned?, onScan: () -> Unit, onDismiss: () -> Unit, onAdd: (Purchase) -> Unit) {
+    val imperial by rememberQuery { WeightUnits.of(store) == WeightUnits.OUNCES }
     var name by rememberSaveable(scanned?.code) { mutableStateOf(scanned?.name.orEmpty()) }
     var count by rememberSaveable { mutableStateOf("1") }
     var unit by rememberSaveable { mutableStateOf(MeasureUnit.ITEM) }
     var where by rememberSaveable { mutableStateOf<StorageLocation?>(null) }
     val amount = count.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
+    val counted = unit.dimension == Dimension.COUNT
     fun go() { if (name.isNotBlank() && amount != null) onAdd(Purchase(name.trim(), quantity = Quantity(amount, unit), location = where)) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add to the kitchen") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        when {
-                            scanned == null -> "Type it, or scan the barcode."
-                            scanned.known != null || scanned.product != null -> "Barcode ${scanned.code}" + (scanned.product?.quantityText?.let { " · $it" } ?: "")
-                            scanned.offline -> "Couldn't look up ${scanned.code} (no connection). Name it and it's remembered for next time."
-                            else -> "Open Food Facts doesn't know ${scanned.code}. Name it and it's remembered for next time."
-                        },
-                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(onClick = onScan) { Text("Scan") }
-                }
+    fun step(by: Double) {
+        val now = count.replace(',', '.').toDoubleOrNull() ?: 0.0
+        count = InventoryStock.fmt((now + by).coerceAtLeast(if (counted) 1.0 else 0.0))
+    }
+    val field = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Add to the kitchen", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
+
+            AddCard(null) {
                 OutlinedTextField(
-                    name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("What is it?") },
+                    name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, shape = field,
+                    placeholder = { Text("What is it? Rice, milk, black beans…") },
+                    trailingIcon = { IconButton(onClick = onScan) { Icon(Icons.Outlined.QrCodeScanner, "Scan a barcode") } },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                scanned?.let { s ->
+                    Text(
+                        when {
+                            s.known != null || s.product != null -> "Scanned ${s.code}" + (s.product?.quantityText?.let { " · $it" } ?: "")
+                            s.offline -> "Couldn't look up ${s.code} without a connection. Name it and it's remembered."
+                            else -> "Open Food Facts doesn't know ${s.code}. Name it and it's remembered."
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            AddCard(if (counted) "How many" else "How much") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.FilledTonalIconButton(onClick = { step(if (counted) -1.0 else -1.0) }) { Icon(Icons.Outlined.Remove, "Less") }
                     OutlinedTextField(
-                        count, { count = it }, Modifier.weight(0.4f), singleLine = true, label = { Text("How many") },
+                        count, { count = it }, Modifier.weight(1f), singleLine = true, shape = field,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                        suffix = { Text(if (unit == MeasureUnit.ITEM) "" else unit.symbol) },
                         keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Done),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { go() }),
                     )
-                    Spacer(Modifier.size(8.dp))
-                    FlowRow(Modifier.weight(0.6f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ADD_UNITS.forEach { u -> FilterChip(unit == u, { unit = u }, label = { Text(if (u == MeasureUnit.ITEM) "items" else u.symbol) }) }
+                    androidx.compose.material3.FilledTonalIconButton(onClick = { step(1.0) }) { Icon(Icons.Outlined.Add, "More") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    addUnits(imperial == true).forEach { u ->
+                        FilterChip(unit == u, { unit = u }, label = { Text(if (u == MeasureUnit.ITEM) "items" else u.symbol) })
                     }
                 }
-                Text("Where", style = MaterialTheme.typography.labelLarge)
+            }
+
+            AddCard("Where") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(where == null, { where = null }, label = { Text("Usual place") })
                     StorageLocation.entries.forEach { loc -> FilterChip(where == loc, { where = loc }, label = { Text(loc.title) }) }
                 }
-                Text("It's dated today, and its use-by is estimated from what it is and where it's kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        },
-        confirmButton = { TextButton(onClick = ::go, enabled = name.isNotBlank() && amount != null) { Text("Add") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+
+            Text(
+                "Dated today. How long it keeps is estimated from what it is and where it goes.",
+                Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            androidx.compose.material3.Button(
+                onClick = ::go, enabled = name.isNotBlank() && amount != null,
+                modifier = Modifier.fillMaxWidth().height(52.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
+            ) { Text("Add") }
+        }
+    }
 }
 
 /** "Show everyone's leftovers": a per-phone setting for whoever does the main cooking. */

@@ -61,9 +61,13 @@ object Barcodes {
         val existing = code?.let { known(store, it) }
         val newFood = if (existing == null && product != null) product.toFood("off:${product.barcode}") else null
         val foodId = purchase.foodId ?: existing?.id ?: newFood?.id
-        val p = purchase.copy(foodId = foodId, unitSize = purchase.unitSize ?: product?.unitSize)
+        val matches = store.confirmedMatches()
+        // A scanned pack's weight decides how it's tracked (Kitchen.byWeight); the new food isn't in the catalog yet, so it's passed in.
+        // Scanned again without the product (offline, or known already): the pack size of what's in the kitchen with that barcode.
+        val size = purchase.unitSize ?: product?.unitSize ?: code?.let { c -> store.inventory().firstOrNull { it.barcode == c }?.unitSize }
+        val p = Kitchen.byWeight(purchase.copy(foodId = foodId, unitSize = size), catalog, matches, newFood ?: existing)
         return listOfNotNull(newFood?.let { Change.UpsertFood(it) }) +
-            Purchases.changes(listOf(p), store.inventory(), catalog, today, Kitchen::newId, store.confirmedMatches())
+            Purchases.changes(listOf(p), store.inventory(), catalog, today, Kitchen::newId, matches)
     }
 }
 

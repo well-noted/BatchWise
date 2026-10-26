@@ -8,7 +8,12 @@ import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.inventory.Purchases
+import io.github.wellnoted.batchwise.core.inventory.ShelfCategory
 import io.github.wellnoted.batchwise.core.inventory.ShelfLife
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.units.Dimension
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.inventory.UseBy
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
@@ -118,10 +123,67 @@ object Kitchen {
     }
 
     /** Changes that put bought shopping-list lines away, as [Purchases.fromListItem] reads them. */
-    fun putAwayChanges(store: Store, catalog: FoodCatalog, items: List<io.github.wellnoted.batchwise.core.shopping.ListItem>, today: IsoDate): List<Change> =
-        Purchases.changes(items.map { Purchases.fromListItem(it) }, store.inventory(), catalog, today, ::newId, store.confirmedMatches())
+    fun putAwayChanges(store: Store, catalog: FoodCatalog, items: List<io.github.wellnoted.batchwise.core.shopping.ListItem>, today: IsoDate): List<Change> {
+        val matches = store.confirmedMatches()
+        return Purchases.changes(items.map { byWeight(Purchases.fromListItem(it), catalog, matches) }, store.inventory(), catalog, today, ::newId, matches)
+    }
+
+    /** Kinds of food used a whole one at a time: these stay counted even when the pack says its weight. */
+    val COUNTED = setOf(
+        ShelfCategory.CANNED, ShelfCategory.EGGS, ShelfCategory.BREAD, ShelfCategory.YOGURT, ShelfCategory.TOFU,
+        ShelfCategory.CURED_MEAT, ShelfCategory.COOKED, ShelfCategory.LEFTOVERS,
+    )
+
+    /**
+     * A purchase of packs with a weight or volume on them, as that weight:
+     * a 24 oz bag of rice goes in as 24 oz, so using 12 oz leaves 12 oz.
+     * Things used whole ([COUNTED]) and cans stay counted. The pack size is
+     * kept, so the item can be switched back to counting packs.
+     */
+    fun byWeight(p: Purchase, catalog: FoodCatalog, matches: Map<String, String> = emptyMap(), food: io.github.wellnoted.batchwise.core.food.Food? = null): Purchase {
+        val size = p.unitSize ?: return p
+        if (size.unit.dimension == Dimension.COUNT || size.amount <= 0) return p
+        val q = p.quantity ?: Quantity(1.0, MeasureUnit.ITEM)
+        if (q.unit.dimension != Dimension.COUNT || q.unit == MeasureUnit.CAN) return p
+        val foodId = p.foodId ?: matches[IngredientMatcher.normalizeName(p.name)]?.takeIf { it != IngredientMatcher.NOT_FOOD }
+        val f = food ?: foodId?.let(catalog::food)
+        val category = ShelfLife.categoryFor(InventoryItem("", p.name, foodId, quantity = q, unitSize = size), f)
+        if (category in COUNTED) return p
+        return p.copy(quantity = Quantity(InventoryItem.roundAmount(q.amount * size.amount), size.unit))
+    }
+
+    /** Whether [item] can switch between counting packs and tracking weight: it knows its pack size. */
+    fun canSwitch(item: InventoryItem): Boolean {
+        val q = item.quantity ?: return false
+        val size = item.unitSize?.takeIf { it.unit.dimension != Dimension.COUNT && it.amount > 0 } ?: return false
+        return item.process == null && !item.isLeftover && (q.unit.dimension == Dimension.COUNT || q.unit.dimension == size.unit.dimension)
+    }
+
+    fun tracksWeight(item: InventoryItem): Boolean = item.quantity?.unit?.dimension?.let { it != Dimension.COUNT } == true
+
+    /**
+     * [item] the other way: packs as their total weight, or weight as packs
+     * (rounded up, opened when part of one is gone). Null when it can't switch.
+     */
+    fun switched(item: InventoryItem): InventoryItem? {
+        if (!canSwitch(item)) return null
+        val q = item.quantity!!
+        val size = item.unitSize!!
+        return if (q.unit.dimension == Dimension.COUNT) {
+            item.copy(quantity = Quantity(InventoryItem.roundAmount(q.amount * size.amount), size.unit))
+        } else {
+            val packs = q.amount * q.unit.toBase / (size.amount * size.unit.toBase)
+            val whole = kotlin.math.ceil(packs - 1e-6).coerceAtLeast(if (q.amount > 0) 1.0 else 0.0)
+            item.copy(
+                quantity = Quantity(whole, MeasureUnit.ITEM),
+                level = if (whole - packs > 0.05 && item.level == StockLevel.IN_STOCK) StockLevel.OPENED else item.level,
+            )
+        }
+    }
 
     /** Changes that put a hand-added item away: into a matching item, or as a new one in the usual place for its kind. */
-    fun addChanges(store: Store, catalog: FoodCatalog, purchase: Purchase, today: IsoDate): List<Change> =
-        Purchases.changes(listOf(purchase), store.inventory(), catalog, today, ::newId, store.confirmedMatches())
+    fun addChanges(store: Store, catalog: FoodCatalog, purchase: Purchase, today: IsoDate): List<Change> {
+        val matches = store.confirmedMatches()
+        return Purchases.changes(listOf(byWeight(purchase, catalog, matches)), store.inventory(), catalog, today, ::newId, matches)
+    }
 }
