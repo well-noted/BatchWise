@@ -16,6 +16,7 @@ data class DietRule(val id: String, val name: String, val forbidden: Set<FoodTra
         val GLUTEN_FREE = DietRule("gluten_free", "Gluten-free", setOf(GLUTEN))
         val NO_PORK = DietRule("no_pork", "No pork", setOf(PORK))
         val HALAL = DietRule("halal", "Halal (ingredients)", setOf(PORK, ALCOHOL, OTHER_ANIMAL))
+        val NO_ALCOHOL = DietRule("no_alcohol", "No alcohol", setOf(ALCOHOL))
 
         // The US "top 9" allergens.
         val ALLERGEN_MILK = DietRule("allergen_milk", "Milk", setOf(DAIRY))
@@ -29,7 +30,7 @@ data class DietRule(val id: String, val name: String, val forbidden: Set<FoodTra
         val ALLERGEN_SESAME = DietRule("allergen_sesame", "Sesame", setOf(SESAME))
 
         val PRESETS = listOf(
-            VEGETARIAN, VEGAN, PESCATARIAN, DAIRY_FREE, GLUTEN_FREE, NO_PORK, HALAL,
+            VEGETARIAN, VEGAN, PESCATARIAN, DAIRY_FREE, GLUTEN_FREE, NO_PORK, HALAL, NO_ALCOHOL,
             ALLERGEN_MILK, ALLERGEN_EGG, ALLERGEN_FISH, ALLERGEN_SHELLFISH, ALLERGEN_TREE_NUT,
             ALLERGEN_PEANUT, ALLERGEN_WHEAT, ALLERGEN_SOY, ALLERGEN_SESAME,
         )

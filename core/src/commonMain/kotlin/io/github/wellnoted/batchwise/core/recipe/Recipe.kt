@@ -3,6 +3,8 @@ package io.github.wellnoted.batchwise.core.recipe
 import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
@@ -68,6 +70,7 @@ data class RecipeSource(
     val externalId: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Recipe(
     override val id: String,
@@ -95,6 +98,14 @@ data class Recipe(
      * instead of a meal. See [io.github.wellnoted.batchwise.core.inventory.Processes].
      */
     val process: ProcessSpec? = null,
+    /**
+     * Drinks that go with it, saved once someone picks them (see
+     * [Change.SetRecipePairings][io.github.wellnoted.batchwise.core.state.Change.SetRecipePairings]).
+     * Left out of the JSON when there are none, so recipes without pairings
+     * look the same to apps that don't know about them.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pairings: List<DrinkPairing> = emptyList(),
 ) : RecipeRef {
     init {
         require(servings > 0) { "servings must be positive" }

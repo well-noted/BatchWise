@@ -7,6 +7,7 @@ import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
@@ -57,6 +58,7 @@ class ChangesTest {
             Change.UpsertExtraItem(ExtraItem("x0", "Decaf coffee", keep = true)), Change.DeleteExtraItem("x0"),
             Change.SetDislikes(listOf("olives", "Mushroom")), Change.SetDislikes(emptyList()),
             Change.SetRecipeImage("raw", HASH_A), Change.SetRecipeImage("bowl", HASH_B), Change.SetRecipeImage("bowl", null),
+            Change.SetRecipePairings("bowl", listOf(DrinkPairing("Barley tea"))), Change.SetRecipePairings("raw", listOf(DrinkPairing("Lager", alcoholic = true)), add = true),
         )
         for (c in changes) {
             val after = c.apply(seeded)

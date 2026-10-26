@@ -1,8 +1,11 @@
 package io.github.wellnoted.batchwise.core.people
 
+import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.food.Restriction
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
 import io.github.wellnoted.batchwise.core.macros.MacroTarget
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -45,6 +48,7 @@ enum class PersonKind {
     GUEST,
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Person(
     val id: String,
@@ -56,10 +60,16 @@ data class Person(
     val kcalOverride: Double? = null,
     val macroProfile: MacroProfile = MacroProfile.BALANCED,
     val restrictions: List<Restriction> = emptyList(),
+    /** A child: never offered alcohol, whatever their restrictions say. Left out of the JSON when false. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val child: Boolean = false,
 ) {
     init {
         require(body != null || kcalOverride != null) { "person needs a body or an explicit kcal target" }
     }
+
+    /** True for a child, or when a restriction rules out alcohol (No alcohol, Halal). Drinks with alcohol are never suggested or planned for them. */
+    val avoidsAlcohol: Boolean get() = child || restrictions.any { FoodTrait.ALCOHOL in it.rule.forbidden }
 
     fun dailyKcal(): Double = kcalOverride ?: (EnergyEstimator.tdee(body!!) * (1 + goal.adjustment))
 

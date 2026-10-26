@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.inventory.ShelfLife
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
@@ -183,6 +184,7 @@ data class PlanPantry(
  * same plan.
  */
 object PlanGenerator {
+    /** The category planned at an occasion. Never [MealCategory.DRINK]: drinks go with meals as pairings, not in their place. */
     fun categoryFor(occasionId: String): MealCategory = when {
         occasionId == "breakfast" -> MealCategory.BREAKFAST
         occasionId.startsWith("snack") -> MealCategory.SNACK
@@ -246,12 +248,14 @@ object PlanGenerator {
         fun useBonus(s: PlanCandidate): Double =
             if (onHand.isEmpty()) 0.0 else usesOf(s).filter { it.itemId !in claimed }.sumOf { useWeight(it.daysLeft) }.coerceAtMost(MAX_USE_BONUS)
 
-        /** Whether everyone eating can have it: no forbidden foods for their restrictions. */
+        /** Whether everyone eating can have it: no forbidden foods for their restrictions, and no alcohol for anyone who avoids it (children too). */
         fun fits(recipeId: String, people: Set<String>): Boolean = checked.getOrPut(recipeId to people) {
             val r = load(recipeId) ?: return@getOrPut false
             val resolved = ResolvedRecipe.resolve(r, catalog)
             if (PortionSolver.chooseBasis(resolved) == null) return@getOrPut false
-            val rules = people.mapNotNull { household.person(it) }.flatMap { it.restrictions }.map { it.rule }
+            val eating = people.mapNotNull { household.person(it) }
+            if (eating.any { it.avoidsAlcohol } && Drinks.isAlcoholic(r, catalog)) return@getOrPut false
+            val rules = eating.flatMap { it.restrictions }.map { it.rule }
             rules.none { rule -> resolved.lines.any { l -> l.food?.let { !rule.allows(it) } == true } }
         }
 
