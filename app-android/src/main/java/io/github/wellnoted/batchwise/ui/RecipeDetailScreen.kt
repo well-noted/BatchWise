@@ -270,16 +270,19 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
-                m.basis?.takeIf { it.basis == NutritionBasis.DECLARED || it.inDoubt || m.unmatched > 0 }?.let { b ->
+                // The plan-quality notes (scaled by servings, nutrition in doubt) live here rather than on the shopping list.
+                val notLinked = if (m.unmatched > 0) " · ${m.unmatched} ingredient${if (m.unmatched == 1) "" else "s"} not linked" else ""
+                val b = m.basis
+                when {
+                    b == null -> "No nutrition to portion by, so it's made and bought as written for the servings planned$notLinked."
+                    b.inDoubt -> "Check this recipe's ingredient links: ${b.reason}."
+                    b.basis == NutritionBasis.DECLARED -> "Sized from the recipe's stated nutrition$notLinked"
+                    m.unmatched > 0 -> "Sized from its linked ingredients · ${b.reason}"
+                    else -> null
+                }?.let { line ->
                     Text(
-                        when {
-                            b.inDoubt -> "Check this recipe's ingredient links: ${b.reason}."
-                            b.basis == NutritionBasis.DECLARED ->
-                                "Sized from the recipe's stated nutrition" + if (m.unmatched > 0) " · ${m.unmatched} ingredient${if (m.unmatched == 1) "" else "s"} not linked" else ""
-                            else -> "Sized from its linked ingredients · ${b.reason}"
-                        },
-                        Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
-                        color = if (b.inDoubt) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        line, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
+                        color = if (b == null || b.inDoubt) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

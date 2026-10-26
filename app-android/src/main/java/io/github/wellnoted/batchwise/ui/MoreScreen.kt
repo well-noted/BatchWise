@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.wellnoted.batchwise.data.RangeList
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,6 +43,8 @@ private data class ProfileInfo(
     val review: Int,
     val server: String?,
     val avatars: Map<String, String>,
+    /** Recipes planned this week whose ingredient links need checking (scaled by servings, nutrition in doubt). */
+    val needsLinks: Int,
 )
 
 @Composable
@@ -50,12 +53,13 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
         ProfileInfo(
             store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
             store.meta(io.github.wellnoted.batchwise.data.SyncClient.META_URL).takeIf { syncConfigured() }, store.avatars(),
+            Dates.monday(Dates.today()).let { mon -> RangeList.build(store, catalog, mon.toString(), mon.plusDays(6).toString()).needsLinks.size },
         )
     }
     val me by rememberQuery { io.github.wellnoted.batchwise.data.ThisPhone.personId(store) }
     var choosingMe by remember { androidx.compose.runtime.mutableStateOf(false) }
     ScreenScaffold("Profile") { pad ->
-        val (h, recipes, review, server, avatars) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val (h, recipes, review, server, avatars, needsLinks) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item { Text("Household", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge) }
             items(io.github.wellnoted.batchwise.data.ThisPhone.firstPeople(h?.members().orEmpty(), me), key = { it.id }) { p ->
@@ -105,7 +109,14 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                 HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("Ingredient matches") },
-                    supportingContent = { Text(if (review == 0) "Nothing to review" else "$review names need a food") },
+                    supportingContent = {
+                        Text(
+                            listOfNotNull(
+                                if (review == 0) null else "$review names need a food",
+                                if (needsLinks == 0) null else "$needsLinks planned recipe${if (needsLinks == 1) " needs" else "s need"} ingredient links",
+                            ).joinToString(" · ").ifEmpty { "Nothing to review" },
+                        )
+                    },
                     modifier = Modifier.clickable(onClick = onReview),
                 )
                 HorizontalDivider()

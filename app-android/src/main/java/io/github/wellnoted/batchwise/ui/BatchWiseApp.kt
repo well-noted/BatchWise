@@ -212,6 +212,7 @@ fun BatchWiseApp() {
                 ShoppingScreen(
                     onAddPrices = { storeName -> nav.navigate(Routes.assistant("Here's a receipt from $storeName. Save its prices.", camera = true)) },
                     onProposals = { nav.navigate(Routes.PROPOSALS) },
+                    onReview = { nav.navigate(Routes.REVIEW) },
                 )
             }
             composable(Destination.More.route) {

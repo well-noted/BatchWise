@@ -26,18 +26,19 @@ class RangeList(
     val entryCount: Int,
     /** Staples the builder kept off the list ([ShoppingList.onHand]), with what to use from home. */
     val fromHome: List<ListItem> = emptyList(),
+    /** The recipes this list was built for, or null for every recipe in the range. */
+    val selected: Set<String>? = null,
+    /** Planned recipes scaled by servings or with nutrition in doubt: their ingredient links are worth checking. */
+    val needsLinks: List<String> = emptyList(),
+    /** Hand-added items that apply to the range. They're on the list whatever recipes are selected. */
+    val extrasCount: Int = 0,
+    /** [problems] other than [needsLinks], such as a planned recipe that's missing. */
+    val planProblems: List<String> = emptyList(),
 ) {
     /** Checkoffs and cart pushes are keyed by the range. */
     val key: String get() = listKey(from, to)
 
     val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck }.sortedBy { it.name.lowercase() }
-
-    /** The same list narrowed to the items one recipe needs. Amounts stay the totals for the range. */
-    fun only(recipeId: String?): RangeList {
-        val r = recipes.firstOrNull { it.id == recipeId } ?: return this
-        val items = list.items.filter { i -> i.sources.any { it in r.entryIds } }
-        return RangeList(recipes, from, to, ShoppingList(items, emptyList()), problems, household, entryCount, fromHome.filter { it.sources.any(r.entryIds::contains) })
-    }
 
     /** Store name → section → items, without the pantry checks. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
@@ -63,11 +64,14 @@ class RangeList(
     fun aisles(): List<String> = (AISLES + list.items.map { it.section }).filter { it.isNotBlank() && it != "Other" }.distinct().sorted()
 
     /** [format] shows a quantity in the phone's measurement system. */
-    fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String {
-        val need = i.needed?.let(format) ?: ""
-        val product = i.product
-        val pack = if (product != null && i.packages != null) "buy ${i.packages} × ${product.name}" + (Money.itemCents(i)?.let { " · ${Money.format(it)}" } ?: "") else null
-        return listOfNotNull(need.ifEmpty { null }, pack).joinToString(" → ")
+    fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String =
+        listOfNotNull(i.needed?.let(format)?.ifEmpty { null }, pack(i)).joinToString(" → ")
+
+    /** "buy 2 × Great Value rice · $3.48", when the item is mapped to a product. */
+    fun pack(i: ListItem): String? {
+        val product = i.product ?: return null
+        val n = i.packages ?: return null
+        return "buy $n × ${product.name}" + (Money.itemCents(i)?.let { " · ${Money.format(it)}" } ?: "")
     }
 
     fun asText(markdown: Boolean, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String = buildString {
@@ -104,20 +108,35 @@ class RangeList(
 
         fun listKey(from: IsoDate, to: IsoDate) = "$from..$to"
 
+        /**
+         * Tapping a recipe on the overview. From everything, the first tap narrows the
+         * list to that recipe; later taps add or remove recipes. Empty means everything.
+         */
+        fun toggle(selected: Set<String>, recipeId: String): Set<String> =
+            if (recipeId in selected) selected - recipeId else selected + recipeId
+
         /** The aisles core's USDA mapping uses, plus a few a store has that the database doesn't. */
         val AISLES = listOf(
             "Produce", "Meat", "Seafood", "Dairy & eggs", "Bakery", "Grains, pasta & cereal", "Spices", "Oils & condiments",
             "Nuts & seeds", "Canned & dry goods", "Beverages", "Snacks & sweets", "International", "Frozen", "Household",
         )
 
-        fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate): RangeList {
+        /**
+         * The list for a date range. With [recipeIds], only those recipes' plan entries make
+         * demands, so amounts are what they alone need; hand-added items always stay.
+         * Null or empty means every recipe.
+         */
+        fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate, recipeIds: Set<String>? = null): RangeList {
             val household = store.household() ?: Household()
             val entries = store.planEntries(from, to)
+            val selected = recipeIds?.takeIf { it.isNotEmpty() }
+            val used = if (selected == null) entries else entries.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog)
+            val extras = store.extras().filter { it.appliesTo(from, to) }
             // Recipes that can't be portioned come back scaled by servings (PlanProblem.ScaledByServings).
             // Extras are things to buy that no recipe needs; the builder never offsets them with inventory.
-            val demands = calc.demands(entries, problems) + store.extras().filter { it.appliesTo(from, to) }.map { it.toDemand() }
+            val demands = calc.demands(used, problems) + extras.map { it.toDemand() }
             val list = ShoppingListBuilder(catalog).build(
                 demands, household.routing,
                 inventory = emptyList(), products = household.products,
@@ -139,7 +158,15 @@ class RangeList(
                 val r = id?.let(store::recipe) ?: return@mapNotNull null
                 RangeRecipe(r.id, r.title, store.imagePath(r.id), es.map { it.id }.toSet())
             }.sortedBy { it.title.lowercase() }
-            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome)
+            val needsLinks = problems.mapNotNull {
+                when (it) {
+                    is PlanProblem.ScaledByServings -> it.recipeTitle
+                    is PlanProblem.NutritionInDoubt -> it.recipeTitle
+                    else -> null
+                }
+            }.distinct()
+            val others = problems.filterNot { it is PlanProblem.ScaledByServings || it is PlanProblem.NutritionInDoubt }.map(::describe).distinct()
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome, selected, needsLinks, extras.size, others)
         }
     }
 }

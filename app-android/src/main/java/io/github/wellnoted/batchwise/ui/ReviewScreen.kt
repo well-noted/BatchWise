@@ -50,6 +50,10 @@ import kotlin.math.roundToInt
 fun ReviewScreen(onBack: () -> Unit, onFix: () -> Unit) {
     val context = LocalContext.current
     val queue by rememberQuery { store.reviewQueue() to store.unitProblems() }
+    // This week's planned recipes that are scaled by servings or have nutrition in doubt; the shopping list points here.
+    val planned by rememberQuery {
+        Dates.monday(Dates.today()).let { mon -> io.github.wellnoted.batchwise.data.RangeList.build(store, catalog, mon.toString(), mon.plusDays(6).toString()).needsLinks }
+    }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     val passes by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(MatchWorker.UNIQUE) }.collectAsState(emptyList())
     val passRunning = passes.any { !it.state.isFinished }
@@ -60,6 +64,14 @@ fun ReviewScreen(onBack: () -> Unit, onFix: () -> Unit) {
     }) { pad ->
         val (items, problems) = queue ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            planned?.takeIf { it.isNotEmpty() }?.let { titles ->
+                item {
+                    Text(
+                        "Planned this week and needing ingredient links: ${titles.joinToString()}. Link their ingredients below, or open each recipe to see why.",
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
             item {
                 Text(
                     if (items.isEmpty()) "Nothing to review." else "${items.count { !it.skipped }} names need a food (${items.sumOf { it.occurrences }} recipe lines). Most-used first.",
