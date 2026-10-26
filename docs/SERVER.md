@@ -342,6 +342,8 @@ The server lists only the tools a token's scopes allow.
 | `add_purchase`, `lookup_barcode` | Put a shopping trip away in one change: each purchase joins an item that keeps or becomes a new one dated today, in the usual place for its kind. Barcodes find or create their food from Open Food Facts. |
 | `inventory_check`, `expiring_soon` | The few questions worth asking now (past its use-by, open a while, not seen in a while), and what to use within a few days with recipes that use it and what to freeze |
 | `thaw_plan` | What to move from the freezer to the fridge, and by when, for the meals planned from `from` to `to`: raw ingredients and frozen leftovers, each with its meals, how much (all or some units), `moveBy` (the evening before, earlier for slow things) and too-late advice. Acting on it is `move_inventory`. See [Inventory](#inventory) (Thawing). |
+| `process_templates`, `list_processes`, `process_attention` | Things being made (ferments, cures, sprouts, a sourdough starter): the built-in templates, every batch with its stage, day and next action, and what needs doing today (tasting, feeding, bottling, anything past its longest time). See [Inventory](#inventory) (Things being made). |
+| `start_process`, `log_process`, `advance_process`, `finish_process`, `discard_process` | Start a batch (a template, a recipe that makes one, or a kind with its stages), log checks and feedings with notes, pH and taste, move it to the next or a named stage, finish it into ordinary stock with a use-by, or throw it out. Each is one undoable change. |
 | `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
 | `record_cooking`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
@@ -375,6 +377,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` · `POST /plan/generate` (see [Create plan](#create-plan)) |
 | Inventory | `GET /inventory` (the items as stored) · `GET /inventory/view?location=&within=&includeOut=` (with use-by estimates, soonest first) · `PUT /inventory/{id}` · `DELETE /inventory/{id}` · `POST /inventory/{id}/adjust {"by": -1}` · `POST /inventory/{id}/level {"level": "opened"}` · `POST /inventory/{id}/move {"to": "freezer", "count": 2}` · `POST /inventory/{id}/expiry {"expires": "2026-11-02", "estimated": false}` · `POST /inventory/checked {"ids": […]}` · `POST /inventory/purchases {"items": […]}` · `POST /inventory/link?apply=` · `GET /inventory/check?limit=` · `GET /inventory/expiring?days=` · `GET /thaw-plan?from=&to=&now=` |
+| Processes | `GET /processes?all=` · `GET /processes/attention?within=` · `GET /processes/templates` · `POST /processes` (the `start_process` body) · `POST /processes/{id}/log {"type": "check", "taste": "tart", "ph": 3.2, "next_in_days": 2}` · `POST /processes/{id}/advance {"stage": "Second ferment", "amount": 6}` · `POST /processes/{id}/finish {"location": "fridge"}` · `POST /processes/{id}/discard {"reason": "mould"}` |
 | Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
 | Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
@@ -562,6 +565,58 @@ portions 12, dairy and stock 24, bread 3 on the counter. Vegetables, fruit
 and frozen meals go in from frozen and are listed in `fromFrozen`. Moving
 something is `move_inventory` (or `POST /api/inventory/{id}/move`) with the
 step's id, `to` and `count`; there's no separate thaw change.
+
+**Things being made.** Kombucha, sauerkraut, kimchi, hot sauce, yogurt,
+sprouts, cures and a sourdough starter are inventory items with a `process`
+(the design note is in [SPEC.md](SPEC.md) §3.9): its kind, stages (each with
+`minDays`–`maxDays`, where it sits, how often to check or feed it, and what
+moving on means), the current stage and when it began, `next` (`step`
+check, feed, advance or finish, `action` in words, and `on`), a `log` of
+checks, feedings, notes and stage moves with optional pH and taste, and an
+optional vessel and notes. Built-in templates: `kombucha` (first ferment
+7–14 days, tasted every 2 days from day 7; second ferment in bottles 2–4
+days; then the fridge, 30 days), `sauerkraut` (2–4 weeks, pressed and
+skimmed every 3 days; the fridge, 120 days) and `sourdough-starter`
+(establishing 7–14 days fed daily, then kept going on the counter, fed
+daily, or in the fridge, fed weekly). Anything else is a `kind` with its own
+`stages`. A recipe's optional `process` (`{"template": "kombucha"}`, or a
+kind and stages) makes it start a batch; started from a recipe, its
+ingredients come out of the inventory as when cooking, in the same change.
+
+- `start_process` (`POST /api/processes`): `template`, `recipe_id`, or
+  `kind` with `stages`; `name`, `amount`/`unit`, `vessel`, `notes`,
+  `started`, `location`, `keep_days`, and for recipes `use_ingredients`
+  (default true) and `servings`. The batch sits where its first stage says
+  (`OTHER` is the counter).
+- `log_process`: `type` `check` (default), `feed` or `note`, with `notes`,
+  `ph`, `taste`, and `next_in_days` to set the next check or feed instead of
+  the stage's cadence.
+- `advance_process`: to the next stage, or the one named in `stage` (a
+  starter goes back and forth between counter and fridge); `amount` says
+  what it is now ("6" bottles). It moves where that stage sits.
+- `finish_process`: ordinary stock from then on, in `location` (default the
+  template's, the fridge), dated today, with a use-by estimated from the
+  keeping days unless `expires` gives one; `amount`, `name` and `food_id`
+  for what it made. The process stays on the item as its history.
+- `discard_process`: the item goes, with the `reason` in the change.
+
+While a batch is being made it has no use-by (`basis` `in progress`,
+`freshness` `in_progress`), isn't stock for shopping, cooking or planning,
+and the inventory check leaves it to `process_attention`. A starter kept
+going (a stage with no end) is usable stock (`basis` `ongoing`).
+`process_attention` (`GET /api/processes/attention?within=`) lists batches
+whose next action is due today (or within `within` days) or that are past
+their longest time, most overdue first, each with `overdueDays`,
+`readyToMoveOn` and `pastLongest`.
+
+**Older apps.** The process changes (`start_process`, `log_process`,
+`advance_process`, `finish_process`, `discard_process`) reach the sync feed
+as whole-record `upsert_inventory_item` and `delete_inventory_item`, like the
+other inventory changes, so app versions from before them keep syncing and
+see the batch as an ordinary item. Those versions don't read the `process`
+field, so a whole item they push back (a rename) arrives without it; the
+server keeps the item's process in that case, and in `update_inventory` and
+`PUT /api/inventory/{id}`. Processes only change through their own changes.
 
 **Purchases and barcodes.** `add_purchase` (or `POST
 /api/inventory/purchases`) puts a whole trip away in one change. A purchase

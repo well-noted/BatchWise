@@ -410,7 +410,8 @@ class BatchWiseService(
                 return@forEachIndexed
             }
             if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, batch.changes, batch.at, push.deviceId)
+            // Older apps write whole items without the process field; keep the batch's process.
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepProcesses(batch.changes, now), batch.at, push.deviceId)
         }
         val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
         return SyncPushResult(applied, conflicts, store.lastSeq)

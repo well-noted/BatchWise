@@ -37,6 +37,22 @@ import io.github.wellnoted.batchwise.server.saveInventoryItems
 import io.github.wellnoted.batchwise.server.setInventoryLevels
 import io.github.wellnoted.batchwise.server.setUseBy
 import io.github.wellnoted.batchwise.server.thawPlan
+import io.github.wellnoted.batchwise.server.AdvanceProcessBody
+import io.github.wellnoted.batchwise.server.DiscardProcessBody
+import io.github.wellnoted.batchwise.server.FinishProcessBody
+import io.github.wellnoted.batchwise.server.LogProcessBody
+import io.github.wellnoted.batchwise.server.StartProcessBody
+import io.github.wellnoted.batchwise.server.StartProcessResult
+import io.github.wellnoted.batchwise.server.advanceProcess
+import io.github.wellnoted.batchwise.server.discardProcess
+import io.github.wellnoted.batchwise.server.finishProcess
+import io.github.wellnoted.batchwise.server.listProcesses
+import io.github.wellnoted.batchwise.server.logProcess
+import io.github.wellnoted.batchwise.server.processAttention
+import io.github.wellnoted.batchwise.server.processTemplates
+import io.github.wellnoted.batchwise.server.startProcess
+import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
+import io.github.wellnoted.batchwise.core.inventory.ProcessStatus
 import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.server.web.parseLevel
 import io.github.wellnoted.batchwise.server.web.parseLocation
@@ -131,6 +147,9 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - When the user cooks, call record_cooking: it takes what the recipes used out of the inventory, marks the planned meals cooked, and boxes portions for later days as leftovers (frozen when they'd outlast the fridge). When they eat a meal cooked ahead or a leftover, call mark_eaten so its container comes out.
 - "What can I make tonight?": what_can_i_cook (ready, or one or two things missing). Before planning, look at expiring_soon and favour recipes that use those items; create_plan does too, and fills meals from leftovers nobody has planned. Suggest freezing what won't be used in time.
 - Thawing: thaw_plan lists what to move from the freezer to the fridge and by when (the evening before, earlier for a whole bird or a roast). Pass the user's local time as now. In the evening, or when asked "what do I need to take out?", tell them what's due; once they've moved it, apply each step with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice instead.
+- Things being made (kombucha, sauerkraut, kimchi, hot sauce, yogurt, sprouts, cures, a sourdough starter) are inventory items with a process. Start one with start_process: a template (process_templates), a recipe that makes one, or a kind with its stages (day ranges, where it sits, how often to check or feed it). Don't invent stages the user didn't describe when a template fits.
+- Once a day, or when asked "what needs doing?", run process_attention and mention what's due in one message: tasting, feeding, bottling, or anything past its longest time. Log what the user did with log_process (check, feed or note, with their taste words and pH if they give one; next_in_days for "try again in two days"), move it on with advance_process, and finish_process when it's done (it becomes ordinary stock in the fridge with a use-by). discard_process only when the user says it's gone wrong or is retired.
+- A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
@@ -377,7 +396,7 @@ object BatchWiseMcp {
                 "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
-                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}], tags") }
+                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}], tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
                     prop("variant_of", "string", "Id of the recipe this is a variation of (dairy-free, higher protein…). It then shows as a version of that dish. Give the variation its own id.")
                     prop("variant_label", "string", "Short name for the variation, e.g. 'Dairy-free'")
                     prop("category", "string", "breakfast, main (lunch/dinner) or snack. A variation defaults to its original's.")
@@ -818,10 +837,10 @@ object BatchWiseMcp {
                         restock = o.bool("restock") ?: old?.restock ?: false,
                         note = o.strOrNull("note") ?: old?.note,
                     ).let { item ->
-                        // Everything else (dates, leftovers' recipe and person, barcode) carries over.
+                        // Everything else (dates, leftovers' recipe and person, barcode, a batch's process) carries over.
                         old?.let { prev ->
                             item.copy(
-                                recipeId = prev.recipeId, personId = prev.personId, portionGrams = prev.portionGrams, added = prev.added,
+                                recipeId = prev.recipeId, personId = prev.personId, portionGrams = prev.portionGrams, added = prev.added, process = prev.process,
                                 storedOn = prev.storedOn, opened = prev.opened, checked = prev.checked, barcode = prev.barcode,
                                 expiresEstimated = prev.expiresEstimated && o.strOrNull("expires") == null,
                             )
@@ -911,6 +930,95 @@ object BatchWiseMcp {
                     prop("now", "string", "The user's local time, yyyy-MM-ddTHH:mm, so due and too-late are right (default the server's clock)")
                 },
             ) { a -> ApiJson.encodeToJsonElement(ThawSchedule.serializer(), service.thawPlan(p, a.strOrNull("from"), a.strOrNull("to"), a.strOrNull("now"))) },
+            ToolDef(
+                "process_templates",
+                "The built-in things to make (kombucha, sauerkraut, sourdough-starter): each template's stages with their day ranges, where each sits, how often to check or feed it, and how long the finished batch keeps. " +
+                    "Anything else (kimchi, hot sauce, yogurt, sprouts, a cure) is a kind with its own stages.",
+                Domain.INVENTORY, Access.READ, readOnly = true, schema = {},
+            ) { ApiJson.encodeToJsonElement(ListSerializer(ProcessSpec.serializer()), service.processTemplates()) },
+            ToolDef(
+                "list_processes",
+                "Things being made (ferments, cures, sprouts, a sourdough starter), the ones needing something soonest first: kind, stage, day in the stage, its day range, where it is, the next action (check, feed, advance or finish) and when, " +
+                    "readyToMoveOn (it's had its shortest time), pastLongest, and the last log line.",
+                Domain.INVENTORY, Access.READ, readOnly = true,
+                schema = { prop("include_finished", "boolean", "Also list finished batches still in the inventory (default false)") },
+            ) { a -> ApiJson.encodeToJsonElement(ListSerializer(ProcessStatus.serializer()), service.listProcesses(p, a.bool("include_finished") == true)) },
+            ToolDef(
+                "process_attention",
+                "What needs doing today to things being made: a ferment due to be tasted, a starter to feed, a batch ready to bottle or move on, anything past its longest time. Most overdue first. Bring these up once a day, in one message.",
+                Domain.INVENTORY, Access.READ, readOnly = true,
+                schema = { prop("within_days", "integer", "Also what's due within this many days (default 0: today and overdue)") },
+            ) { a -> ApiJson.encodeToJsonElement(ListSerializer(ProcessStatus.serializer()), service.processAttention(p, a.int("within_days") ?: 0)) },
+            ToolDef(
+                "start_process",
+                "Start something that takes days or weeks, as one undoable change: from a template, from a recipe that makes one (its ingredients come out of the inventory, like cooking), or a kind with its own stages. " +
+                    "The batch goes in the inventory where its first stage sits (the counter is location other).",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("template", "string", "kombucha, sauerkraut or sourdough-starter (process_templates)")
+                    prop("recipe_id", "string", "A recipe that starts a process, or any recipe with template or kind and stages")
+                    prop("kind", "string", "What's being made, for anything without a template: kimchi, hot sauce, yogurt")
+                    putJsonObject("stages") {
+                        put("type", "array")
+                        put("description", "With kind: [{name, minDays, maxDays? (none: it carries on), location? (FRIDGE, OTHER for the counter, …), checkEveryDays?, checkFromDay?, check? (what a check is), feedEveryDays?, action? (what moving on means), instructions?}]")
+                        putJsonObject("items") { put("type", "object") }
+                    }
+                    prop("name", "string", "The batch's name (default the recipe's title or the kind)")
+                    prop("amount", "number", "How much, e.g. 1 (jar)"); prop("unit", "string", "ITEM (default), L, G, …")
+                    prop("vessel", "string", "What it's in: 3 L jar"); prop("notes", "string", "Anything to remember")
+                    prop("started", "string", "yyyy-MM-dd (default today)")
+                    prop("location", "string", "Where it sits, if not where its first stage says")
+                    prop("keep_days", "integer", "Days the finished batch keeps in the fridge, for its use-by")
+                    prop("use_ingredients", "boolean", "From a recipe: take its ingredients out of the inventory (default true)")
+                    prop("servings", "number", "From a recipe: servings made (default the recipe's)")
+                },
+            ) { a ->
+                val body = runCatching { ApiJson.decodeFromJsonElement(StartProcessBody.serializer(), a.all) }
+                    .getOrElse { throw ToolInputException("bad start_process arguments: ${it.message?.take(200)}") }
+                ApiJson.encodeToJsonElement(StartProcessResult.serializer(), service.startProcess(p, body))
+            },
+            ToolDef(
+                "log_process",
+                "Log a check, a feeding or a note on something being made, with optional notes, pH and taste. The next check or feed is worked out from its stage, or set with next_in_days (\"taste it again in two days\").",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("id", "string", "The batch's item id (list_processes)")
+                    prop("type", "string", "check (default), feed or note")
+                    prop("notes", "string", "What was done or seen"); prop("ph", "number", "pH, if measured"); prop("taste", "string", "How it tastes, in the user's words")
+                    prop("next_in_days", "integer", "Check or feed it again in this many days")
+                    prop("date", "string", "yyyy-MM-dd (default today)")
+                },
+                required = listOf("id"),
+            ) { a -> encodeResult(service.logProcess(p, a.str("id"), decode(LogProcessBody.serializer(), a, "log_process"))) },
+            ToolDef(
+                "advance_process",
+                "Move a batch on to its next stage (bottling kombucha for its second ferment), or to a named stage (a starter between the counter and the fridge). It moves where that stage sits; amount says what it is now (6 bottles).",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("id", "string", "The batch's item id"); prop("stage", "string", "The stage's name (default the next one)")
+                    prop("amount", "number", "What it is now, e.g. 6"); prop("unit", "string", "ITEM (default), L, …"); prop("date", "string", "yyyy-MM-dd (default today)")
+                },
+                required = listOf("id"),
+            ) { a -> encodeResult(service.advanceProcess(p, a.str("id"), decode(AdvanceProcessBody.serializer(), a, "advance_process"))) },
+            ToolDef(
+                "finish_process",
+                "A batch is done: it becomes ordinary stock (by default in the fridge), dated today, with a use-by estimated from how long it keeps. Its log stays with it. Give amount for what it made, food_id to link it to a food.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("id", "string", "The batch's item id"); prop("location", "string", "fridge (default for templates), freezer, pantry or other")
+                    prop("amount", "number", "What it made, e.g. 6 (bottles)"); prop("unit", "string", "ITEM (default), L, G, …")
+                    prop("name", "string", "A new name for the finished batch"); prop("food_id", "string", "The food it is, so recipes and lists find it")
+                    prop("expires", "string", "yyyy-MM-dd, only a date the user gives"); prop("date", "string", "yyyy-MM-dd (default today)")
+                },
+                required = listOf("id"),
+            ) { a -> encodeResult(service.finishProcess(p, a.str("id"), decode(FinishProcessBody.serializer(), a, "finish_process"))) },
+            ToolDef(
+                "discard_process",
+                "Throw a batch out (mould, a failed ferment, a starter that's retired): it leaves the inventory, with the reason in the history. Undo brings it back. Only when the user says so.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = { prop("id", "string", "The batch's item id"); prop("reason", "string", "Why, briefly"); prop("date", "string", "yyyy-MM-dd (default today)") },
+                required = listOf("id"),
+            ) { a -> encodeResult(service.discardProcess(p, a.str("id"), decode(DiscardProcessBody.serializer(), a, "discard_process"))) },
             ToolDef(
                 "inventory_check",
                 "A short inventory check: the few questions worth asking now (past its use-by, open a while, not seen in a while), most pressing first, each with its item id and a question to put to the user. Ask them together, then apply the answers.",
@@ -1316,6 +1424,9 @@ object BatchWiseMcp {
     }
 
     private fun encodeResult(r: SubmitResult) = ApiJson.encodeToJsonElement(SubmitResult.serializer(), r)
+
+    private fun <T> decode(serializer: kotlinx.serialization.KSerializer<T>, a: Args, tool: String): T =
+        runCatching { ApiJson.decodeFromJsonElement(serializer, a.all) }.getOrElse { throw ToolInputException("bad $tool arguments: ${it.message?.take(200)}") }
 
     private fun unit(s: String): MeasureUnit = MeasureUnit.parse(s) ?: throw ToolInputException("unknown unit '$s'")
 

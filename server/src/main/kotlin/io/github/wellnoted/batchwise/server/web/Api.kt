@@ -18,6 +18,21 @@ import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
 import io.github.wellnoted.batchwise.server.inventoryView
 import io.github.wellnoted.batchwise.server.thawPlan
+import io.github.wellnoted.batchwise.server.AdvanceProcessBody
+import io.github.wellnoted.batchwise.server.DiscardProcessBody
+import io.github.wellnoted.batchwise.server.FinishProcessBody
+import io.github.wellnoted.batchwise.server.LogProcessBody
+import io.github.wellnoted.batchwise.server.StartProcessBody
+import io.github.wellnoted.batchwise.server.advanceProcess
+import io.github.wellnoted.batchwise.server.discardProcess
+import io.github.wellnoted.batchwise.server.finishProcess
+import io.github.wellnoted.batchwise.server.listProcesses
+import io.github.wellnoted.batchwise.server.logProcess
+import io.github.wellnoted.batchwise.server.processAttention
+import io.github.wellnoted.batchwise.server.processTemplates
+import io.github.wellnoted.batchwise.server.startProcess
+import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
+import io.github.wellnoted.batchwise.core.inventory.ProcessStatus
 import io.github.wellnoted.batchwise.server.linkInventory
 import io.github.wellnoted.batchwise.server.lookupBarcode
 import io.github.wellnoted.batchwise.server.markChecked
@@ -631,6 +646,33 @@ fun Application.batchWiseModule(
                 val q = call.request.queryParameters
                 call.respondJson(HttpStatusCode.OK, service.thawPlan(call.principal, q["from"], q["to"], q["now"]))
             }
+            // Things being made: ferments, cures, starters.
+            get("/processes/templates") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                call.respondJson(HttpStatusCode.OK, service.processTemplates(), ListSerializer(ProcessSpec.serializer()))
+            }
+            get("/processes") {
+                call.respondJson(HttpStatusCode.OK, service.listProcesses(call.principal, call.request.queryParameters["all"] == "true"), ListSerializer(ProcessStatus.serializer()))
+            }
+            get("/processes/attention") {
+                val within = call.request.queryParameters["within"]?.toIntOrNull() ?: 0
+                call.respondJson(HttpStatusCode.OK, service.processAttention(call.principal, within), ListSerializer(ProcessStatus.serializer()))
+            }
+            post("/processes") {
+                call.respondJson(HttpStatusCode.OK, service.startProcess(call.principal, call.receiveJson(StartProcessBody.serializer())))
+            }
+            post("/processes/{id}/log") {
+                call.respondJson(HttpStatusCode.OK, service.logProcess(call.principal, call.parameters["id"]!!, call.receiveJsonOrEmpty(LogProcessBody.serializer())))
+            }
+            post("/processes/{id}/advance") {
+                call.respondJson(HttpStatusCode.OK, service.advanceProcess(call.principal, call.parameters["id"]!!, call.receiveJsonOrEmpty(AdvanceProcessBody.serializer())))
+            }
+            post("/processes/{id}/finish") {
+                call.respondJson(HttpStatusCode.OK, service.finishProcess(call.principal, call.parameters["id"]!!, call.receiveJsonOrEmpty(FinishProcessBody.serializer())))
+            }
+            post("/processes/{id}/discard") {
+                call.respondJson(HttpStatusCode.OK, service.discardProcess(call.principal, call.parameters["id"]!!, call.receiveJsonOrEmpty(DiscardProcessBody.serializer())))
+            }
             get("/cookable") {
                 service.requireRead(call.principal, Domain.INVENTORY)
                 service.requireRead(call.principal, Domain.RECIPES)
@@ -762,5 +804,10 @@ suspend inline fun <reified T> ApplicationCall.respondJson(status: HttpStatusCod
 
 suspend fun <T> ApplicationCall.receiveJson(serializer: KSerializer<T>): T =
     runCatching { ApiJson.decodeFromString(serializer, receiveText()) }
+        .getOrElse { throw IllegalArgumentException("invalid request body: ${it.message?.take(300)}") }
+
+/** Like [receiveJson], with no body read as `{}`, for requests whose fields are all optional. */
+suspend fun <T> ApplicationCall.receiveJsonOrEmpty(serializer: KSerializer<T>): T =
+    runCatching { ApiJson.decodeFromString(serializer, receiveText().ifBlank { "{}" }) }
         .getOrElse { throw IllegalArgumentException("invalid request body: ${it.message?.take(300)}") }
 

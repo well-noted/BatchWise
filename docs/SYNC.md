@@ -22,7 +22,10 @@ numbered event:
   change a device pushed ("use one can") comes back as the item it made. So
   applying an event on a device is just applying its changes in order, and
   applying one twice does no harm. Older app versions only ever see change
-  kinds they know.
+  kinds they know: the batch changes (`start_process`, `log_process`,
+  `advance_process`, `finish_process`, `discard_process`) arrive as item
+  upserts and deletes. Versions that don't know an item's `process` field
+  push items back without it, and the server keeps the process.
 - Undo is a normal event, the inverse changes. Devices don't need to know
   about undo.
 
@@ -67,8 +70,8 @@ photo bytes are fetched and uploaded over `/api/images` (see
 
 A batch conflicts when an event **after `baseSeq`, from another device or
 the server**, touched any of the same record keys. Mergeable changes
-(`Change.mergeable`: inventory counts, levels, moves, use-by dates, checks
-and cooked marks) don't count: they edit part of a record and apply on top of
+(`Change.mergeable`: inventory counts, levels, moves, use-by dates, checks,
+cooked marks, and logging, advancing or finishing a batch being made) don't count: they edit part of a record and apply on top of
 whatever else happened, so two phones that each use a can both count. Keys look like
 `recipe:<id>`, `recipe-image:<id>`, `plan:<id>`, `inventory:<id>`, `person:<id>` and `match:<name>`.
 Resolution is **last writer wins per record**, by `at`:

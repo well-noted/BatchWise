@@ -61,7 +61,7 @@ data class ItemStatus(
     val basis: String,
     /** The kind of food its keeping time comes from, e.g. "leafy greens". */
     val kind: String,
-    /** "past", "soon" (within [SOON_DAYS]), "ok" or "unknown". */
+    /** "past", "soon" (within [SOON_DAYS]), "ok", "unknown", or "in_progress" for a batch still being made (see process). */
     val freshness: String,
     val hint: String? = null,
     val foodName: String? = null,
@@ -91,7 +91,10 @@ fun BatchWiseService.itemStatus(item: InventoryItem, s: Snapshot = snapshot, tod
     val days = u.daysLeft(today)
     val freezes = item.location != StorageLocation.FREEZER && ShelfLife.keepDays(u.category, food, recipe).freezer != null &&
         (recipe == null || recipe.storage.freezable)
-    return ItemStatus(u.date, days, u.estimated, u.basis, u.category.label, freshness(days), u.hint, food?.name, recipe?.title, freezes)
+    return ItemStatus(
+        u.date, days, u.estimated, u.basis, u.category.label, if (item.inProgress) "in_progress" else freshness(days), u.hint, food?.name, recipe?.title,
+        freezes && !item.processActive,
+    )
 }
 
 /** The item's own fields plus its [ItemStatus], flat, the way agents read it best. */
@@ -200,7 +203,8 @@ suspend fun BatchWiseService.saveInventoryItems(p: Principal, items: List<Invent
         Change.UpsertInventoryItem(InventoryMatching.linked(dated.copy(name = dated.name.trim()), matcher))
     }
     val removals = removeIds.distinct().map { id -> inventoryItem(id, s); Change.DeleteInventoryItem(id) }
-    val all = upserts + removals
+    // A whole item saved without its process (an older client) keeps it: processes change through their own changes.
+    val all = keepProcesses(upserts, s) + removals
     require(all.isNotEmpty()) { "nothing to update" }
     val summary = when {
         removals.isEmpty() && upserts.size == 1 -> "Inventory: ${upserts[0].item.name}"
