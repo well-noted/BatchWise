@@ -48,7 +48,7 @@ private data class ProfileInfo(
 )
 
 @Composable
-fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit) {
+fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit) {
     val info by rememberQuery {
         ProfileInfo(
             store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
@@ -58,7 +58,7 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
     }
     val me by rememberQuery { io.github.wellnoted.batchwise.data.ThisPhone.personId(store) }
     var choosingMe by remember { androidx.compose.runtime.mutableStateOf(false) }
-    ScreenScaffold("Profile") { pad ->
+    ScreenScaffold("Profile", onBack) { pad ->
         val (h, recipes, review, server, avatars, needsLinks) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item { Text("Household", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge) }
@@ -88,6 +88,8 @@ fun MoreScreen(onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -
                 )
                 HorizontalDivider()
                 MeasurementsSetting()
+                HorizontalDivider()
+                ShowEveryonesLeftoversSetting()
                 HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("Import another app's export") },

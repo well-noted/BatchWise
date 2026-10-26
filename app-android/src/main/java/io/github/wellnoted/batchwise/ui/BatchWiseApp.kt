@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Kitchen
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.WbSunny
@@ -47,11 +47,12 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
     Week("week", "Week", Icons.Outlined.CalendarMonth),
     Recipes("recipes", "Recipes", Icons.Outlined.Restaurant),
     Lists("list", "Shopping", Icons.Outlined.ShoppingCart),
-    More("more", "Profile", Icons.Outlined.AccountCircle),
+    Kitchen("kitchen", "Kitchen", Icons.Outlined.Kitchen),
 }
 
 private object Routes {
     const val SETUP = "setup"
+    const val PROFILE = "more"
     const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
@@ -215,8 +216,12 @@ fun BatchWiseApp() {
                     onReview = { nav.navigate(Routes.REVIEW) },
                 )
             }
-            composable(Destination.More.route) {
+            composable(Destination.Kitchen.route) {
+                KitchenScreen(onProfile = { nav.navigate(Routes.PROFILE) })
+            }
+            composable(Routes.PROFILE) {
                 MoreScreen(
+                    onBack = { nav.popBackStack() },
                     onPerson = { nav.navigate(if (it == null) "person/new" else "person/${Uri.encode(it)}") },
                     onImport = { nav.navigate(Routes.IMPORT) },
                     onReview = { nav.navigate(Routes.REVIEW) },
