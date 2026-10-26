@@ -22,7 +22,9 @@ data class Proposal(
 /**
  * One applied batch of changes. It's the audit log, the undo record and the
  * sync feed in one: [seq] increases by one per event, [applied] holds the
- * changes exactly as applied, and [inverse] reverses them.
+ * changes as whole records ([Change.wholeRecords]: what was made, so any app
+ * version can apply it, and applying it again does no harm), [changes]
+ * describes what was asked for, and [inverse] reverses it.
  */
 @Serializable
 data class AuditEvent(
@@ -30,7 +32,7 @@ data class AuditEvent(
     val actorId: String,
     val actorName: String,
     val summary: String,
-    /** Human-readable descriptions of [applied]. */
+    /** Human-readable descriptions of the changes as they were asked for. */
     val changes: List<String>,
     val proposalId: String? = null,
     val id: String = "",

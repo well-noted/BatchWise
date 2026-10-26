@@ -65,7 +65,10 @@ data class PrepSession(
         ): PrepSession {
             val calc = PlanCalculator(household, load, catalog)
             val problems = mutableListOf<PlanProblem>()
-            val entries = plan.filter { it.date in from..to && (it.source as? MealSource.FromRecipe)?.recipeId in recipeIds }
+            val planned = plan.filter { it.date in from..to && (it.source as? MealSource.FromRecipe)?.recipeId in recipeIds }
+            // Meals already cooked (e.g. in an earlier session) aren't cooked again.
+            val entries = planned.filter { it.cookedOn == null }
+            val alreadyCooked = planned.size - entries.size
             val demands = calc.demands(entries, problems)
 
             val recipes = recipeIds.distinct().mapNotNull { id ->
@@ -106,7 +109,8 @@ data class PrepSession(
                 .sortedWith(compareByDescending<PrepGroup> { g -> g.uses.size }.thenBy { it.name.lowercase() })
 
             val schedule = CookScheduler.schedule(recipes.map { it.recipe })
-            return PrepSession(recipes, gather, prep, schedule, problems.map(::describe).distinct())
+            val cookedNote = if (alreadyCooked > 0) listOf("$alreadyCooked planned meal${if (alreadyCooked == 1) " was" else "s were"} already cooked, so ${if (alreadyCooked == 1) "it's" else "they're"} left out.") else emptyList()
+            return PrepSession(recipes, gather, prep, schedule, problems.map(::describe).distinct() + cookedNote)
         }
 
         /** A problem in the words the shopping list uses. */

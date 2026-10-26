@@ -30,6 +30,8 @@ data class Config(
     val assistant: AssistantConfig = AssistantConfig(),
     /** The largest recipe photo the server will store. */
     val maxImageBytes: Int = DEFAULT_MAX_IMAGE_BYTES,
+    /** Look barcodes up on Open Food Facts (only the barcode is sent). */
+    val barcodeLookups: Boolean = true,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -51,6 +53,7 @@ data class Config(
             walmart = WalmartIoConfig.fromEnv(env),
             assistant = AssistantConfig.fromEnv(env),
             maxImageBytes = env["BATCHWISE_MAX_IMAGE_BYTES"]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_MAX_IMAGE_BYTES,
+            barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
         )
     }
 }

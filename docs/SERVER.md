@@ -52,6 +52,7 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ASSISTANT_CLAUDE_ARGS`, `…_CODEX_ARGS` | *(none)* | Extra space-separated arguments, e.g. `--max-turns 20` |
 | `BATCHWISE_ASSISTANT_CLAUDE_MODEL`, `…_CODEX_MODEL` | *(CLI default)* | Model a chat uses when the phone doesn't pick one, e.g. `sonnet` |
 | `BATCHWISE_ASSISTANT_CLAUDE_MODELS` | `opus,sonnet,haiku` | Models offered in the phone's picker for Claude Code. Codex lists its own. |
+| `BATCHWISE_BARCODE_LOOKUPS` | `true` | Look scanned barcodes up on Open Food Facts (only the barcode is sent). `false` turns it off. |
 
 ## Food database
 
@@ -186,7 +187,7 @@ Each reply includes `agent` and `model`, so the chat can label who answered.
 | --- | --- |
 | Tool access | Each turn runs the CLI in a fresh private temp directory with only the BatchWise MCP server. Claude Code runs with `--tools ""` (no shell, files or web), `--strict-mcp-config`, `--allowedTools mcp__batchwise` and `--permission-mode dontAsk`. Codex runs in a read-only sandbox with approvals off, and the bridge declines any approval request. |
 | Credentials | The agent gets its own token, held in memory and new on every server start. The phone's token is never passed on. For Claude Code the token sits in an owner-only file; for Codex it's an environment variable. Neither puts it on the command line. |
-| What it can change | That token can change recipes, the plan and lists **directly**, and every change is audited and undoable. It can only *read* the household and inventory. |
+| What it can change | That token can change recipes, the plan, lists and the inventory **directly**, and every change is audited and undoable. It can only *read* the household. |
 | Abuse limits | At most 4 images of up to 5 MB each, two turns at once, one turn per conversation at a time, and long turns are stopped with a note. |
 
 Tested with Claude Code 2.1 (a real turn that logged a meal, resumed a
@@ -325,18 +326,28 @@ The server lists only the tools a token's scopes allow.
 | `set_dislikes` | Replace the household's dislikes (synced words like `mushroom` that keep recipes out of generated plans). Only at the user's request. |
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
 | `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
-| `list_pending_matches`, `confirm_ingredient_matches` | Page through names still needing a food, with candidates' kcal, protein and category, and confirm many at once |
+| `list_pending_matches`, `confirm_ingredient_matches` | The decisions queue: names still needing a food, from recipes and the inventory together, with candidates' kcal, protein and category; confirm many at once. A confirmed name fills in every recipe line and inventory item with that name. |
 | `search_recipes`, `get_recipe` | Find dishes: one result per dish, with its `category` and `versions` (`category` filter). `get_recipe` with `people` returns each person's scaled portion, or the recipe scaled by servings (`mode: servings`) when it has no nutrition yet. |
 | `save_recipe`, `fork_recipe` | Create recipes or versioned modifications. `save_recipe` takes `variant_of`, `variant_label` and `category` to add a version of a dish. |
 | `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main or snack |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
-| `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
+| `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days, favouring what's at home and going off soon, and filling meals from leftovers nobody has planned. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
 | `swap_plan_chunk` | Put another recipe on all the days of one applied chunk, as one change |
 | `prep_session` | Cook several planned recipes together: a merged gather list, prep grouped by food across recipes, one timeline that starts slow hands-free steps first, steps left for serving time, and each person's containers per batch |
-| `get_inventory`, `update_inventory` | Fridge/freezer/pantry, expiring items |
-| `build_shopping_list` | Any date range, past days included, minus inventory, plus items added by hand, grouped by store and aisle |
+| `get_inventory` | Fridge, freezer and pantry, leftovers included, soonest to use first: count and level, estimated use-by, days left, freshness and where the estimate comes from. See [Inventory](#inventory). |
+| `update_inventory` | Add or edit whole items, and remove items. Fields an edit leaves out keep their values; new items are dated today and linked to a food when the name clearly means one. |
+| `adjust_inventory`, `set_inventory_level`, `move_inventory`, `set_use_by`, `mark_inventory_checked` | Targeted edits: units used or added ("used 2 eggs"), opened / low / out / back in stock, freezing or thawing (all or some units), a printed or corrected use-by (or an agent's estimate), and "still have it". Each only touches what it says, so a proposal approved later never undoes someone else's edit. |
+| `add_purchase`, `lookup_barcode` | Put a shopping trip away in one change: each purchase joins an item that keeps or becomes a new one dated today, in the usual place for its kind. Barcodes find or create their food from Open Food Facts. |
+| `inventory_check`, `expiring_soon` | The few questions worth asking now (past its use-by, open a while, not seen in a while), and what to use within a few days with recipes that use it and what to freeze |
+| `thaw_plan` | What to move from the freezer to the fridge, and by when, for the meals planned from `from` to `to`: raw ingredients and frozen leftovers, each with its meals, how much (all or some units), `moveBy` (the evening before, earlier for slow things) and too-late advice. Acting on it is `move_inventory`. See [Inventory](#inventory) (Thawing). |
+| `process_templates`, `list_processes`, `process_attention` | Things being made (ferments, cures, sprouts, a sourdough starter): the built-in templates, every batch with its stage, day and next action, and what needs doing today (tasting, feeding, bottling, anything past its longest time). See [Inventory](#inventory) (Things being made). |
+| `start_process`, `log_process`, `advance_process`, `finish_process`, `discard_process` | Start a batch (a template, a recipe that makes one, or a kind with its stages), log checks and feedings with notes, pH and taste, move it to the next or a named stage, finish it into ordinary stock with a use-by, or throw it out. Each is one undoable change. |
+| `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
+| `record_cooking`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
+| `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
+| `build_shopping_list` | Any date range, past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list |
 | `search_products` | Search Walmart (when configured) with price, size, unit price and store-brand flag, by relevance or cheapest per unit |
@@ -365,7 +376,10 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Products | `GET /products/search?q=&store=` · `GET /foods/unmapped?from=&to=` |
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
 | Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` · `POST /plan/generate` (see [Create plan](#create-plan)) |
-| Inventory | `GET /inventory` · `PUT /inventory/{id}` · `DELETE /inventory/{id}` |
+| Inventory | `GET /inventory` (the items as stored) · `GET /inventory/view?location=&within=&includeOut=` (with use-by estimates, soonest first) · `PUT /inventory/{id}` · `DELETE /inventory/{id}` · `POST /inventory/{id}/adjust {"by": -1}` · `POST /inventory/{id}/level {"level": "opened"}` · `POST /inventory/{id}/move {"to": "freezer", "count": 2}` · `POST /inventory/{id}/expiry {"expires": "2026-11-02", "estimated": false}` · `POST /inventory/checked {"ids": […]}` · `POST /inventory/purchases {"items": […]}` · `POST /inventory/link?apply=` · `GET /inventory/check?limit=` · `GET /inventory/expiring?days=` · `GET /thaw-plan?from=&to=&now=` |
+| Processes | `GET /processes?all=` · `GET /processes/attention?within=` · `GET /processes/templates` · `POST /processes` (the `start_process` body) · `POST /processes/{id}/log {"type": "check", "taste": "tart", "ph": 3.2, "next_in_days": 2}` · `POST /processes/{id}/advance {"stage": "Second ferment", "amount": 6}` · `POST /processes/{id}/finish {"location": "fridge"}` · `POST /processes/{id}/discard {"reason": "mould"}` |
+| Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
+| Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
 | Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
@@ -428,10 +442,209 @@ generator:
   shuffle.
 
 The response has `chunks` (`occasion`, `days`, `people`, `recipeId`,
-`title`, `alternatives` as `{id, title}`), `notes` (kept meals, repeats,
-nothing fitting), `entries`, and `status`: `preview`, or with `apply: true`
-`applied` / `proposed` plus `result`. Applying writes every entry in one
-change set, so it's one proposal or one undoable audit event.
+`title`, `alternatives` as `{id, title}`, `usesUp`: things at home it uses
+before they go off), `leftovers` (meals eaten from containers:
+`occasionId`, `date`, `people`, `inventoryItemId`, `name`), `notes` (kept
+meals, repeats, leftovers used, nothing fitting), `entries`, and `status`:
+`preview`, or with `apply: true` `applied` / `proposed` plus `result`.
+Applying writes every entry in one change set, so it's one proposal or one
+undoable audit event.
+
+What's at home counts too. `use_inventory` (default true) scores recipes
+higher for using items on hand, much more for ones going off within a few
+days, and each item counts once across the plan. `use_leftovers` (default
+true here, off on the phone until it shows them) fills meals from leftover
+containers nobody has planned yet before anything new is cooked: a
+container sized for the one person eating (or anyone's), only on days it
+still keeps, and at most `portions_per_cook` days from one frozen batch.
+Without inventory access a token plans as if the kitchen were bare.
+
+## Inventory
+
+Inventory is kept the way people talk about it, so it stays true without
+anyone weighing or recounting the kitchen.
+
+**Counts and levels.** An item is a count of whole units (`2 CAN`,
+`1 ITEM`, `3` leftover containers) with a level: `IN_STOCK`, `OPENED` (one
+unit is open and partly used), `LOW` (nearly gone) or `OUT` (none left; the
+item stays so it can be restocked). People who weigh can still give a
+measured amount (`500 G`). `unitSize` says what one unit holds (`15 OZ` per
+can), which is how counts offset recipe needs measured in grams.
+
+**Dates nobody types.** The app stamps `added` (bought or cooked),
+`opened` and `storedOn` (frozen or thawed). The use-by is estimated from the
+kind of food (leafy greens, raw poultry, canned, dry goods, leftovers, about
+30 kinds with cautious keeping days for the pantry, fridge and freezer and
+once opened), counted from when the item went where it is, so freezing
+restarts the clock. A date printed on the pack or given by a person
+(`expires`) wins, then the food's own fridge and freezer days, then a
+leftover's recipe storage. An agent can store its own estimate with
+`estimated=true`. Each view says how the date was reached: `basis` is
+`given`, `estimate`, `opened`, or where it's kept, and `freshness` is
+`past`, `soon` (within 3 days), `ok` or `unknown` (no date was ever
+recorded). A place that doesn't suit the food gets a `hint` ("Keep raw
+poultry in the fridge").
+
+**Edits that merge.** Counts, levels, moves, use-by dates and checks are
+their own changes (`adjust_inventory`, `set_inventory_level`,
+`move_inventory`, `set_inventory_expiry`, `mark_inventory_checked`,
+`set_cooked`). Each touches only what it says, so:
+
+- two phones that each use a can both count (they never show as a sync
+  conflict), and
+- an agent's proposal approved an hour later takes one can from whatever is
+  there then, instead of writing back the count it saw.
+
+**Never assume.** Nothing is taken out unless someone says it was used,
+or a recipe was recorded as cooked. Instead, `inventory_check` picks the
+few questions worth asking (past its use-by, open two weeks, not confirmed
+in a week for the fridge, a month for the pantry, two months for the
+freezer), and "still have it" is `mark_inventory_checked`.
+
+**Cooking.** `record_cooking` (or `POST /api/cook`) is one undoable change:
+
+1. What the recipes used comes out: whole units off counts (an opened one
+   first, then whatever goes off soonest), part of a unit opens the next
+   one, measured items lose the measured amount, and an item whose amount
+   can't be worked out is only marked opened. A shortfall is reported, not
+   taken. Staples kept at home are skipped, and ingredients nobody tracks
+   are listed.
+2. The planned meals are marked cooked (`PlanEntry.cookedOn`). Shopping
+   lists and prep sessions then leave them out.
+3. Portions for later days go in as leftover containers, one item per
+   person and sized to them (`personId`; `portionGrams` when
+   `cooked_grams` gives the batch weight). Ones eaten after the recipe's
+   fridge life go in the freezer when the recipe freezes, with a note to
+   thaw them the night before.
+
+`mark_eaten` (or `POST /api/plan/{id}/eaten`) takes each person's container
+out when they eat a meal cooked ahead or a leftover. The last container
+removes its item.
+
+**What can I cook.** `what_can_i_cook` checks each recipe against what's at
+home: `READY`, `ALMOST` (one or two things missing, listed with what's
+there) or `NOT_READY`. Staples (foods routed or mapped to `home`),
+optional lines and to-taste lines never block. Results are one per dish,
+ready first, then those that use up something going off soonest, recently
+cooked ones (10 days) after the rest, then the quickest. With `people`, only
+recipes everyone can eat. `expiring_soon` lists what to use within a few
+days, recipes that use it, and what to freeze.
+
+**Shopping.** Lists offset recipe needs with what's at home: sealed units in
+full, an opened pack as "check you have" when it could hold enough, low or
+out as nothing (with a note). Food only counts toward meals it keeps until,
+earliest meal first. Items added by hand are never offset. Regulars
+(`restock`) that are low or out come back on the list. Each line's `atHome`
+says what's there that didn't cover it.
+
+**Thawing.** `thaw_plan` (or `GET /api/thaw-plan?from=&to=&now=`) reads
+the plan and says what to take out of the freezer. `from` defaults to today
+and `to` to two days later (at most 31 days); `now` is the household's local
+time (`2026-10-26T18:30`), since the server's clock may be UTC. It covers:
+
+- raw ingredients for meals still to be cooked, matched to freezer items the
+  way the shopping list matches stock (the food, or the name for unlinked
+  items), after whatever is already in the fridge. Meals of the same recipe
+  on following days are one batch, cooked on the first.
+- frozen leftover containers planned as meals (a leftover entry, or a meal
+  cooked ahead whose container is frozen), fridge containers first.
+
+Earlier meals from today on take their share first, so a pack two meals
+could use is counted once. Each item gets one step (two when its meals are
+too far apart to keep thawed): `itemId`, `meals`, `to` (the fridge, or the
+pantry for bread), `count` (null moves all of it) with `amount` in words,
+`moveBy`, `latest`, `neededBy` (the meal, less the recipe's prep time),
+`thawHours` with `thawBasis`, and `status`: `planned`, `due` (move it now)
+or `too_late`, with `quickThaw` (cold water when there's time, otherwise the
+microwave; leftovers reheat from frozen). `moveBy` is the evening before
+(20:00), or an earlier evening when thawing takes longer. Thaw times are the
+food's own `thawHours` (0: use from frozen), or by kind: whole poultry and
+roasts a day per 2 kg (at least a day; a whole turkey of unknown weight
+three), raw cuts and mince 16 hours, fish, sausages, eggs, tofu and cooked
+portions 12, dairy and stock 24, bread 3 on the counter. Vegetables, fruit
+and frozen meals go in from frozen and are listed in `fromFrozen`. Moving
+something is `move_inventory` (or `POST /api/inventory/{id}/move`) with the
+step's id, `to` and `count`; there's no separate thaw change.
+
+**Things being made.** Kombucha, sauerkraut, kimchi, hot sauce, yogurt,
+sprouts, cures and a sourdough starter are inventory items with a `process`
+(the design note is in [SPEC.md](SPEC.md) §3.9): its kind, stages (each with
+`minDays`–`maxDays`, where it sits, how often to check or feed it, and what
+moving on means), the current stage and when it began, `next` (`step`
+check, feed, advance or finish, `action` in words, and `on`), a `log` of
+checks, feedings, notes and stage moves with optional pH and taste, and an
+optional vessel and notes. Built-in templates: `kombucha` (first ferment
+7–14 days, tasted every 2 days from day 7; second ferment in bottles 2–4
+days; then the fridge, 30 days), `sauerkraut` (2–4 weeks, pressed and
+skimmed every 3 days; the fridge, 120 days) and `sourdough-starter`
+(establishing 7–14 days fed daily, then kept going on the counter, fed
+daily, or in the fridge, fed weekly). Anything else is a `kind` with its own
+`stages`. A recipe's optional `process` (`{"template": "kombucha"}`, or a
+kind and stages) makes it start a batch; started from a recipe, its
+ingredients come out of the inventory as when cooking, in the same change.
+
+- `start_process` (`POST /api/processes`): `template`, `recipe_id`, or
+  `kind` with `stages`; `name`, `amount`/`unit`, `vessel`, `notes`,
+  `started`, `location`, `keep_days`, and for recipes `use_ingredients`
+  (default true) and `servings`. The batch sits where its first stage says
+  (`OTHER` is the counter).
+- `log_process`: `type` `check` (default), `feed` or `note`, with `notes`,
+  `ph`, `taste`, and `next_in_days` to set the next check or feed instead of
+  the stage's cadence.
+- `advance_process`: to the next stage, or the one named in `stage` (a
+  starter goes back and forth between counter and fridge); `amount` says
+  what it is now ("6" bottles). It moves where that stage sits.
+- `finish_process`: ordinary stock from then on, in `location` (default the
+  template's, the fridge), dated today, with a use-by estimated from the
+  keeping days unless `expires` gives one; `amount`, `name` and `food_id`
+  for what it made. The process stays on the item as its history.
+- `discard_process`: the item goes, with the `reason` in the change.
+
+While a batch is being made it has no use-by (`basis` `in progress`,
+`freshness` `in_progress`), isn't stock for shopping, cooking or planning,
+and the inventory check leaves it to `process_attention`. A starter kept
+going (a stage with no end) is usable stock (`basis` `ongoing`).
+`process_attention` (`GET /api/processes/attention?within=`) lists batches
+whose next action is due today (or within `within` days) or that are past
+their longest time, most overdue first, each with `overdueDays`,
+`readyToMoveOn` and `pastLongest`.
+
+**Older apps.** The process changes (`start_process`, `log_process`,
+`advance_process`, `finish_process`, `discard_process`) reach the sync feed
+as whole-record `upsert_inventory_item` and `delete_inventory_item`, like the
+other inventory changes, so app versions from before them keep syncing and
+see the batch as an ordinary item. Those versions don't read the `process`
+field, so a whole item they push back (a rename) arrives without it; the
+server keeps the item's process in that case, and in `update_inventory` and
+`PUT /api/inventory/{id}`. Processes only change through their own changes.
+
+**Purchases and barcodes.** `add_purchase` (or `POST
+/api/inventory/purchases`) puts a whole trip away in one change. A purchase
+joins an item of the same food that keeps for two months or more where
+it's going (more cans join the cans), and otherwise becomes a new item
+dated today, so new milk doesn't inherit the old carton's date. It goes
+where its kind usually goes unless told. A barcode finds the household food
+made for it before, or looks the product up on Open Food Facts (free, no
+key; only the barcode is sent; answers are cached) and makes a household
+food with its name, pack size, categories, nutrition and allergens
+(allergens unconfirmed until a person checks). `lookup_barcode` and
+`GET /api/barcode/{code}` just look.
+
+**Matching names to foods.** A shared food id is what lets the pantry,
+recipes and the list find each other. New items get a food when their name
+has a remembered or confident match, `link_inventory` links the rest it can,
+and names nobody could settle go to one decisions queue with recipe names:
+`list_pending_matches` for agents, `GET /api/decisions` for the phone, each
+name with ranked candidates. An answer (`confirm_ingredient_matches` or
+`POST /api/decisions`, `"none"` for "not food") is remembered and fills in
+every recipe line and inventory item with that name. The matcher is
+deterministic, so most names cost one tap and no model.
+
+**Earlier data.** Items saved by earlier versions load unchanged. At start
+the server dates each one from its first recorded change and marks counted
+items at zero as out, as one undoable event that phones receive through
+sync. Items with no history keep no date, and the inventory check asks
+about them.
 
 ## Recipe photos
 

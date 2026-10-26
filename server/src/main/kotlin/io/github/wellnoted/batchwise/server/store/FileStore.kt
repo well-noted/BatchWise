@@ -107,9 +107,9 @@ class FileStore(private val dir: Path) {
     val auditIndex: List<AuditIndex> get() = synchronized(index) { index.toList() }
 
     /**
-     * Applies changes atomically: computes each change's inverse and keys
-     * against the state just before it, persists the result, and appends a
-     * numbered audit event. [proposalsUpdate] runs inside the same lock, e.g.
+     * Applies changes atomically: computes each change's inverse, keys and
+     * whole-record form against the state just before it, persists the
+     * result, and appends a numbered audit event. [proposalsUpdate] runs inside the same lock, e.g.
      * to mark the proposal these changes came from as approved.
      */
     suspend fun commit(
@@ -120,10 +120,12 @@ class FileStore(private val dir: Path) {
         val before = snapshot
         var s = before
         val inverses = mutableListOf<List<Change>>()
+        val records = mutableListOf<Change>()
         val keys = linkedSetOf<String>()
         for (c in changes) {
             keys += c.keys(s)
             inverses += c.inverse(s)
+            records += c.wholeRecords(s)
             s = c.apply(s)
         }
         persist(before, s)
@@ -132,7 +134,7 @@ class FileStore(private val dir: Path) {
             at = at, actorId = actorId, actorName = actorName, summary = summary,
             changes = changes.map { it.describe() }, proposalId = proposalId,
             id = UUID.randomUUID().toString(), seq = lastSeq + 1,
-            applied = changes, inverse = inverses.asReversed().flatten(), keys = keys.toList(),
+            applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(),
             undoOf = undoOf, deviceId = deviceId,
         )
         appendAudit(event)
@@ -154,16 +156,18 @@ class FileStore(private val dir: Path) {
         var s = before
         val events = pending.mapIndexed { i, p ->
             val inverses = mutableListOf<List<Change>>()
+            val records = mutableListOf<Change>()
             val keys = linkedSetOf<String>()
             for (c in p.changes) {
                 keys += c.keys(s)
                 inverses += c.inverse(s)
+                records += c.wholeRecords(s)
                 s = c.apply(s)
             }
             AuditEvent(
                 at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
                 changes = p.changes.map { it.describe() }, id = UUID.randomUUID().toString(), seq = lastSeq + 1 + i,
-                applied = p.changes, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId,
+                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId,
             )
         }
         persist(before, s)

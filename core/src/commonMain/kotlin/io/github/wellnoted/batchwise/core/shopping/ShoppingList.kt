@@ -29,6 +29,8 @@ data class Demand(
     /** Aisle, for items with no food to take it from. */
     val section: String? = null,
     val note: String? = null,
+    /** The day it's eaten, when it's for a planned meal. Food at home that goes off before then doesn't count toward it. */
+    val date: String? = null,
 )
 
 /**
@@ -59,7 +61,22 @@ data class ExtraItem(
     fun toDemand() = Demand(name, foodId, quantity, "extra:$id", explicit = true, storeId = storeId, section = section, note = note)
 }
 
-data class Stock(val foodId: String, val grams: Double)
+/** Some of a food at home. [io.github.wellnoted.batchwise.core.inventory.InventoryStock.of] makes these from inventory items. */
+data class Stock(
+    val foodId: String,
+    /** Grams that count toward recipe needs. */
+    val grams: Double,
+    /** Its use-by date (ISO): it doesn't count toward meals after this day. Null keeps. */
+    val useBy: String? = null,
+    /** Units that can't be weighed (2 cans of a food with no can weight). They offset needs in the same unit. */
+    val counted: Quantity? = null,
+    /** Some is there but nobody knows how much, like an opened jar: a small need becomes a check at home. */
+    val partial: Boolean = false,
+    /** The most a [partial] pack can hold, in grams, when its size is known. */
+    val partialGrams: Double? = null,
+    /** What the list says about it, e.g. "1 opened at home". */
+    val note: String? = null,
+)
 
 @Serializable
 data class Store(val id: String, val name: String, val cartProviderId: String? = null) {
@@ -110,6 +127,8 @@ data class ListItem(
     val pantryCheck: Boolean = false,
     /** Notes from items added by hand, e.g. "the big pack". */
     val notes: List<String> = emptyList(),
+    /** What's at home that didn't cover it: "1 opened at home", "running low at home", or some that goes off first. */
+    val atHome: List<String> = emptyList(),
 )
 
 data class ShoppingList(
@@ -136,7 +155,7 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
         storeOverrides: Map<String, String> = emptyMap(),
         subtractInventory: Boolean = true,
     ): ShoppingList {
-        val stock = if (subtractInventory) inventory.groupBy { it.foodId }.mapValues { (_, s) -> s.sumOf { it.grams } } else emptyMap()
+        val stock = if (subtractInventory) inventory.groupBy { it.foodId } else emptyMap()
         val covered = mutableListOf<String>()
         val onHand = mutableListOf<String>()
         val items = mutableListOf<ListItem>()
@@ -159,30 +178,62 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
             }
             val sources = group.mapNotNull { it.sourceRef }.distinct()
             val measured = group.mapNotNull { it.quantity }
+            val stocks = first.foodId?.let { stock[it] }.orEmpty()
+            val stockNotes = stocks.mapNotNull { it.note }.distinct()
 
             if (measured.isEmpty()) {
-                items += ListItem(key, name, first.foodId, storeId, section, null, null, sources = sources, pantryCheck = !group.any { it.explicit }, notes = notes)
+                // "Salt, to taste": anything at home covers it, unless it's running low.
+                if (!group.any { it.explicit } && stocks.any { it.grams > 0 || it.counted != null || it.partial }) {
+                    covered += name
+                    return@forEach
+                }
+                items += ListItem(key, name, first.foodId, storeId, section, null, null, sources = sources, pantryCheck = !group.any { it.explicit }, notes = notes, atHome = stockNotes)
                 return@forEach
             }
 
             val grams = food?.let { f -> measured.map { f.grams(it) } }
             if (food == null || grams == null || grams.any { it == null }) {
                 // Can't convert to a common base: sum within each unit dimension when possible.
-                val units = measured.map { it.unit }.toSet()
-                val needed = if (units.size == 1) Quantity(measured.sumOf { it.amount }, units.first()) else null
-                items += ListItem(key, name, first.foodId, storeId, section, null, needed, sources = sources, pantryCheck = needed == null && !explicitOnly, notes = notes)
+                val unit = measured.map { it.unit }.toSet().singleOrNull()
+                if (unit == null) {
+                    items += ListItem(key, name, first.foodId, storeId, section, null, null, sources = sources, pantryCheck = !explicitOnly, notes = notes, atHome = stockNotes)
+                    return@forEach
+                }
+                // What's at home in the same unit (or by weight, for weights) offsets what recipes need.
+                val recipeAmount = group.filter { !it.explicit }.mapNotNull { it.quantity?.amount }.sum()
+                val explicitAmount = group.filter { it.explicit }.mapNotNull { it.quantity?.amount }.sum()
+                val atHome = stocks.sumOf { st ->
+                    when {
+                        st.counted?.unit == unit -> st.counted!!.amount
+                        unit.dimension == Dimension.MASS -> st.grams / unit.toBase
+                        else -> 0.0
+                    }
+                }
+                val left = (recipeAmount - atHome).coerceAtLeast(0.0) + explicitAmount
+                if (left <= 1e-9) {
+                    covered += name
+                    return@forEach
+                }
+                items += ListItem(key, name, first.foodId, storeId, section, null, Quantity(left, unit), sources = sources, notes = notes, atHome = stockNotes)
                 return@forEach
             }
 
-            // Inventory offsets what recipes need, never what was asked for by hand.
+            // Inventory offsets what recipes need, never what was asked for by hand, and only food that keeps until the meal.
             val measuredDemands = group.filter { it.quantity != null }
-            val recipeGrams = measuredDemands.indices.filter { !measuredDemands[it].explicit }.sumOf { grams[it]!! }
+            val recipeNeeds = measuredDemands.indices.filter { !measuredDemands[it].explicit }.map { measuredDemands[it].date to grams[it]!! }
             val explicitGrams = measuredDemands.indices.filter { measuredDemands[it].explicit }.sumOf { grams[it]!! }
-            val need = (recipeGrams - (stock[food.id] ?: 0.0)).coerceAtLeast(0.0) + explicitGrams
+            val use = allocate(recipeNeeds, stocks)
+            val need = use.unmet + explicitGrams
             if (need <= 1e-6) {
                 covered += name
                 return@forEach
             }
+            // An opened jar or uncounted stock may well be enough for a small need: check at home before buying.
+            val firstMeal = recipeNeeds.mapNotNull { it.first }.minOrNull()
+            val maybe = stocks.filter { (it.partial || it.counted != null) && (it.useBy == null || firstMeal == null || it.useBy >= firstMeal) }
+            val capacity = if (maybe.any { it.partialGrams == null }) null else maybe.sumOf { it.partialGrams!! }
+            val check = explicitGrams <= 1e-6 && maybe.isNotEmpty() && (capacity == null || use.unmet <= capacity + 1e-6)
+            val atHome = (stockNotes + listOfNotNull(use.goesOffFirst?.let { "some at home goes off first (use by $it)" })).distinct()
 
             val unit = measured.map { it.unit }.toSet().singleOrNull()
             val needed = unit?.let { u -> food.amountIn(need, u)?.let { Quantity(it, u) } } ?: Quantity(need, MeasureUnit.G)
@@ -193,9 +244,40 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
                     ?: p.packageQuantity.takeIf { it.unit.dimension == Dimension.COUNT && unit == it.unit }
                         ?.let { pq -> ceil(needed.amount / pq.amount - 1e-9).toInt() }
             }
-            items += ListItem(key, name, food.id, storeId, section, need, needed, product, packages, sources, notes = notes)
+            items += ListItem(key, name, food.id, storeId, section, need, needed, product, packages, sources, pantryCheck = check, notes = notes, atHome = atHome)
         }
         return ShoppingList(items, covered, onHand)
+    }
+
+    private class Allocation(val unmet: Double, val goesOffFirst: String?)
+
+    /**
+     * Puts stock toward recipe needs, earliest meal first, each from what goes
+     * off soonest that still keeps until that meal. Returns the grams nothing
+     * covered, and the use-by of stock that was skipped for going off first.
+     */
+    private fun allocate(needs: List<Pair<String?, Double>>, stocks: List<Stock>): Allocation {
+        val left = stocks.filter { it.grams > 0 }.sortedBy { it.useBy ?: "9999-12-31" }
+        val remaining = left.map { it.grams }.toDoubleArray()
+        var unmet = 0.0
+        var tooOld: String? = null
+        for ((date, grams) in needs.sortedBy { it.first ?: "" }) {
+            var want = grams
+            for (i in left.indices) {
+                if (want <= 1e-9) break
+                if (remaining[i] <= 1e-9) continue
+                val useBy = left[i].useBy
+                if (useBy != null && date != null && useBy < date) {
+                    tooOld = tooOld ?: useBy
+                    continue
+                }
+                val take = minOf(want, remaining[i])
+                remaining[i] -= take
+                want -= take
+            }
+            unmet += want
+        }
+        return Allocation(unmet.coerceAtLeast(0.0), tooOld.takeIf { unmet > 1e-6 })
     }
 
     companion object {

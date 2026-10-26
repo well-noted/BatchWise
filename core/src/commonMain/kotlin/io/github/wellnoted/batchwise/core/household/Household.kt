@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.core.household
 
 import io.github.wellnoted.batchwise.core.food.MixedBatchSettings
+import io.github.wellnoted.batchwise.core.inventory.Process
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
@@ -10,6 +11,8 @@ import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.RoutingRules
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.shopping.Store
+import io.github.wellnoted.batchwise.core.units.Dimension
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -55,10 +58,20 @@ data class PlanEntry(
     val source: MealSource,
     val attendees: List<Attendee>,
     val note: String? = null,
+    /**
+     * When its recipe was cooked, e.g. in a prep session the Sunday before.
+     * A cooked meal's ingredients are already used, so shopping lists leave
+     * it out; on a later day it's eaten from its leftover containers.
+     */
+    val cookedOn: IsoDate? = null,
 ) {
     init {
         requireIsoDate(date)
+        cookedOn?.let(::requireIsoDate)
     }
+
+    /** Cooked ahead, so it's eaten from a container rather than straight from the pan. */
+    val fromContainer: Boolean get() = cookedOn != null && cookedOn < date
 
     companion object {
         /** The id the phone and agents both use, so planning the same people in the same slot replaces the entry. */
@@ -72,18 +85,126 @@ data class PlanEntry(
 @Serializable
 enum class StorageLocation { FRIDGE, FREEZER, PANTRY, OTHER }
 
+/** How much is left, the way people say it. Nobody weighs what's in an open jar. */
+@Serializable
+enum class StockLevel {
+    /** As counted, nothing opened. */
+    IN_STOCK,
+
+    /** One unit has been opened and part of it used. The count includes it. */
+    OPENED,
+
+    /** Nearly gone: time to buy more. */
+    LOW,
+
+    /** None left. The item stays, so it can be restocked or put on the list. */
+    OUT,
+}
+
+/**
+ * Something in the fridge, freezer or pantry. Counts are whole units
+ * ("2 cans", "1 box") with a [level] for partly used ones. Nobody needs to
+ * weigh anything; a measured [quantity] ("500 g") is there for people who do.
+ * Dates are stamped by the app ([added], [opened], [storedOn]), never asked
+ * for; [io.github.wellnoted.batchwise.core.inventory.ShelfLife] estimates the
+ * use-by date from them unless [expires] gives one.
+ */
 @Serializable
 data class InventoryItem(
     val id: String,
     val name: String,
     val foodId: String? = null,
+    /** How many units (2 CAN, 1 ITEM, 3 containers), or a measured amount. Null when nobody counted. */
     val quantity: Quantity? = null,
     val location: StorageLocation = StorageLocation.PANTRY,
+    /** A use-by date someone gave: printed on the pack, or a correction. It overrides the estimate. */
     val expires: IsoDate? = null,
     /** Set for batch-cook leftovers: the recipe this container came from. */
     val recipeId: String? = null,
     val note: String? = null,
-)
+    val level: StockLevel = StockLevel.IN_STOCK,
+    /** The size of one unit when [quantity] is a count (one can holds 15 OZ), so counts offset recipe needs. */
+    val unitSize: Quantity? = null,
+    /** When it came into the house: bought, cooked or given. */
+    val added: IsoDate? = null,
+    /** When it went into its [location], if later than [added]: frozen, or thawed. */
+    val storedOn: IsoDate? = null,
+    /** When it was opened. Opened food keeps for less time. */
+    val opened: IsoDate? = null,
+    /** True when [expires] is someone's estimate (an agent's), not a printed date or a correction. */
+    val expiresEstimated: Boolean = false,
+    /** When a person last confirmed it's still there. */
+    val checked: IsoDate? = null,
+    /** Leftovers: whose portions these containers hold (sized to them). Null means anyone's. */
+    val personId: String? = null,
+    /** Leftovers: grams in one container, when the batch was weighed. */
+    val portionGrams: Double? = null,
+    /** The product's barcode, so scanning another one adds to this item. */
+    val barcode: String? = null,
+    /** A regular: it goes on the shopping list when it's low or out. */
+    val restock: Boolean = false,
+    /**
+     * Set for something the household is making over days or weeks (a
+     * ferment, a cure, a sourdough starter): its stages, log and next step.
+     * Once finished it stays as the batch's history, and the item is ordinary
+     * stock dated the day it was finished.
+     */
+    val process: Process? = null,
+) {
+    val isLeftover: Boolean get() = recipeId != null
+
+    /** Being made, or kept going like a starter: not finished or discarded. */
+    val processActive: Boolean get() = process?.active == true
+
+    /**
+     * Not ready to use: being made, in a stage that ends. Shopping, cooking,
+     * use-by dates and checks leave it alone. A starter that's kept going
+     * ([Process.ongoing]) is usable.
+     */
+    val inProgress: Boolean get() = processActive && !process!!.ongoing
+
+    /** The day its current storage clock started. */
+    val since: IsoDate? get() = storedOn ?: added
+
+    /** Whole units on hand, or null when it's measured or not counted. */
+    val count: Double? get() = quantity?.takeIf { it.unit.dimension == Dimension.COUNT }?.amount
+
+    /** This item after taking [by] units out (negative) or putting them in, in its own unit. See [io.github.wellnoted.batchwise.core.state.Change.AdjustInventory]. */
+    fun adjusted(by: Double): InventoryItem {
+        val q = quantity
+        if (q == null) {
+            return if (by > 0) copy(quantity = Quantity(roundAmount(by), MeasureUnit.ITEM), level = if (level == StockLevel.OUT) StockLevel.IN_STOCK else level) else this
+        }
+        val amount = roundAmount((q.amount + by).coerceAtLeast(0.0))
+        val next = when {
+            amount <= 0.0 -> StockLevel.OUT
+            level == StockLevel.OUT -> StockLevel.IN_STOCK
+            else -> level
+        }
+        return copy(quantity = q.copy(amount = amount), level = next, opened = if (next == StockLevel.OUT) null else opened)
+    }
+
+    /**
+     * This item at [to], said on [on]. Opening stamps the opened date; out
+     * empties a counted item and anything else brings an empty one back to one
+     * unit, so the count and the level never disagree.
+     */
+    fun withLevel(to: StockLevel, on: IsoDate): InventoryItem {
+        val q = quantity
+        val empty = q != null && q.amount <= 0.0
+        return when (to) {
+            StockLevel.OUT -> copy(level = to, opened = null, quantity = q?.copy(amount = 0.0))
+            StockLevel.OPENED -> copy(level = to, opened = opened ?: on, quantity = if (empty) q!!.copy(amount = 1.0) else q)
+            StockLevel.LOW -> copy(level = to, quantity = if (empty) q!!.copy(amount = 1.0) else q)
+            StockLevel.IN_STOCK -> copy(level = to, opened = null, quantity = if (empty) q!!.copy(amount = 1.0) else q)
+        }
+    }
+
+    companion object {
+        /** Amounts kept to six decimals, so 0.1 + 0.2 doesn't leave dust behind. */
+        fun roundAmount(x: Double): Double = kotlin.math.round(x * 1e6) / 1e6
+    }
+}
 
 /** Which day template each person follows: a default plus per-date overrides. */
 @Serializable

@@ -49,6 +49,8 @@ personal data and move through sync, not shared files.
   "source": { "kind": "url", "url": "https://…", "externalId": null },
   "imageRef": "https://… or a relative path",
   "declaredNutritionPerServing": { "kcal": 310, "proteinG": 18, … },  // reference only, never used for scaling
+  "process": null,               // optional: making it starts a batch that takes days, e.g. { "template": "sauerkraut" }
+                                 // or { "kind": "hot sauce", "stages": [{ "name": "Ferment", "minDays": 7, "maxDays": 21 }] }
   "ingredients": [
     {
       "name": "red lentils",

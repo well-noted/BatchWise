@@ -143,7 +143,11 @@ class IngredientMatcher(
             "scallion" to "green", "spring" to "green", "garbanzo" to "chickpea", "chilli" to "chili",
             "courgette" to "zucchini", "aubergine" to "eggplant", "coriander" to "cilantro", "capsicum" to "pepper",
         )
-        private val SINGULAR = mapOf("tomatoes" to "tomato", "potatoes" to "potato", "leaves" to "leaf", "berries" to "berry", "cherries" to "cherry")
+        private val SINGULAR = mapOf(
+            "tomatoes" to "tomato", "potatoes" to "potato", "leaves" to "leaf", "berries" to "berry", "cherries" to "cherry",
+            // Short plurals the length rule below leaves alone.
+            "eggs" to "egg", "figs" to "fig", "oats" to "oat", "peas" to "pea", "yams" to "yam", "nuts" to "nut", "buns" to "bun",
+        )
         private val MEAT_WORDS = setOf("beef", "pork", "chicken", "turkey", "lamb", "veal", "meat", "sausage", "steak", "bacon", "ham", "mince", "duck", "bison")
         private val MEAT_CATEGORIES = listOf("beef", "pork", "poultry", "lamb, veal", "sausages")
         private val SPICE_WORDS = setOf(

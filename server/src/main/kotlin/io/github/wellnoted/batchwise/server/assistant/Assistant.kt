@@ -168,7 +168,9 @@ class AssistantService(
         id = "assistant", name = "assistant",
         scopes = mapOf(
             Domain.RECIPES to Access.DIRECT, Domain.PLAN to Access.DIRECT, Domain.LISTS to Access.DIRECT,
-            Domain.HOUSEHOLD to Access.READ, Domain.INVENTORY to Access.READ,
+            // The person is in the chat saying what they bought, cooked or used up, and every change can be undone.
+            Domain.INVENTORY to Access.DIRECT,
+            Domain.HOUSEHOLD to Access.READ,
         ),
         admin = false,
     )
@@ -362,6 +364,11 @@ class AssistantService(
             "get_recipe" to "Read a recipe",
             "get_plan" to "Checked the plan",
             "get_inventory" to "Checked the inventory",
+            "expiring_soon" to "Checked what needs using up",
+            "inventory_check" to "Picked things to check",
+            "what_can_i_cook" to "Looked for what can be cooked",
+            "lookup_barcode" to "Looked up a barcode",
+            "list_decisions" to "Checked names to settle",
             "build_shopping_list" to "Built the shopping list",
             "search_foods" to "Searched foods",
             "search_products" to "Searched products",

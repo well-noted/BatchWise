@@ -194,17 +194,74 @@ recipe so the work is done once.
 
 ### 3.9 Inventory, leftovers, freezer
 
-- Items: Food, quantity + unit, location (fridge / freezer / pantry / custom),
-  purchased / opened date, expiry, and origin (purchase, batch-cook leftover,
-  manual).
+- Items: Food, a count of whole units ("2 cans", "1 box") or a measured
+  amount, a level for partly used things (in stock, opened, low, out), the
+  size of one unit, location (fridge / freezer / pantry / other), the dates
+  the app stamps (added, opened, moved), an optional given expiry, and for
+  leftovers the recipe, whose portions they are and their weight.
+- No weighing and no typing dates. Use-by dates are estimates from the kind
+  of food and where it's kept; a printed or corrected date wins. Items going
+  off are flagged.
 - Input paths: manual, barcode (Open Food Facts lookup), receipt photo (OCR +
   LLM when available), agent ("I just bought…"), and auto-import of delivered
   store orders where a provider allows it.
-- Cooking deducts automatically, and everything can be undone.
+- Cooking is an event: it deducts what the recipes used, marks the planned
+  meals cooked and boxes portions for later days as leftovers (freezer when
+  they'd outlast the fridge). Everything can be undone. Nothing else is ever
+  assumed used; a short periodic check asks instead.
 - Leftovers and freezer portions are inventory items linked to the recipe and
   portion size, so the planner can schedule them.
-- **[pending]** Ian's Fry's/Claude inventory handoff. We'll adopt whatever
-  schema lessons it contains before finalising this model.
+- "What can I cook" is worked out live: ready, almost (one or two things
+  missing) or not, with staples never blocking.
+- These lessons come from Ian's meal-planner spec: simple counts with
+  opened/low/out states, estimated shelf life, cooking as an event, staples,
+  and ready/almost cookability. Server details are in docs/SERVER.md
+  (Inventory).
+
+#### Things in progress (design note)
+
+Kombucha, sauerkraut and kimchi, hot sauce, yogurt, sprouts, cures and a
+sourdough starter are all the same shape: something the household is making
+that sits somewhere for days or weeks, moves through stages, wants looking at
+on a schedule, and either ends up as food or is kept going.
+
+- **It's an inventory item with a `process`**, not a parallel system. The
+  batch is in the inventory from the day it's started (where it sits, how
+  much, what jar), and finishing it is a change of state on the same item:
+  it becomes ordinary stock in the fridge, dated that day, with a use-by
+  estimated from the process's keeping days. Shelf life, shopping, cooking
+  and the inventory check then treat it like anything else. While it's
+  being made it has no use-by and isn't stock, so nothing cooks with an
+  unfinished sauerkraut or asks whether it's gone off. A stage with no end
+  (a starter kept on the counter or in the fridge) is "ongoing": usable,
+  and still fed on its schedule.
+- **`Process`** carries the kind, start date, the stages (each a name, a
+  `minDays`–`maxDays` range, where it sits, an optional check cadence, an
+  optional feeding cadence, and what moving on means), the current stage and
+  when it began, the next action and its date, a log of checks, feedings,
+  notes and stage moves (with optional pH and taste), and an optional vessel
+  and notes. The next action is worked out from the stage whenever a process
+  change runs (feed on cadence; check from the check day, then every few
+  days; move on at the shortest time, or at the longest when tasting decides),
+  and a check can set it ("taste again in two days").
+- **Changes**, each undoable and keyed `inventory:<id>`: `start_process`,
+  `log_process` (check, feed or note), `advance_process` (to a given stage,
+  so going back and forth, like a starter between counter and fridge, is the
+  same change and a repeat is harmless), `finish_process` and
+  `discard_process`. Logs, stage moves and finishing are mergeable, like
+  inventory counts. The sync feed carries them as whole items, so app
+  versions that predate them see an ordinary item.
+- **Recipes stay light**: an optional `process` (a template id, or a kind
+  and stages) says that making the recipe starts a batch. Starting from a
+  recipe takes its ingredients out of the inventory, like cooking.
+- **Few presets**: kombucha (first and second ferment), sauerkraut and a
+  sourdough starter are built in. Anything else is a kind and its stages,
+  given once on the recipe or when starting. Durations are whole days;
+  sub-day steps (yogurt's incubation, rinsing sprouts twice a day) are a
+  one-day stage with instructions.
+- **Attention** is a query, not stored state: batches whose next action is
+  due (a ferment to taste, a starter to feed, a batch ready to bottle) or
+  that are past their longest time.
 
 ### 3.10 Shopping lists
 
@@ -246,8 +303,9 @@ recipe so the work is done once.
 ### 3.12 Notifications (local, no server needed)
 
 - Prep-day reminder (day before and morning of, with the shopping list status).
-- Thaw reminder: a freezer portion planned for tomorrow means "move X to the
-  fridge tonight", timed by the food's thaw time.
+- Thaw reminder: a freezer portion or frozen ingredient planned for tomorrow
+  means "move X to the fridge tonight", timed by the food's thaw time
+  (`ThawPlan.forRange` in core: each step's `moveBy` is when to remind).
 - Expiring items, with use-it-up suggestions.
 - Optional: shopping-list-not-done-before-prep-day.
 
@@ -259,7 +317,8 @@ Food            id, name, aliases[], nutrition_per_100g{kcal,p,c_total,c_net,fib
                 default_role, store_section, fridge_days?, freezer_days?, thaw_hours?,
                 source{usda_fdc_id | off_barcode | user}
 Recipe          id, version, parent_id?, title, intro, source{type,url,importer}, base_yield,
-                tags[], storage{freezable,fridge_days,freezer_days,reheat}, image_ref?
+                tags[], storage{freezable,fridge_days,freezer_days,reheat}, image_ref?,
+                process?{template? | kind, stages[]}
 RecipeIngredient recipe_id, food_id, qty?, unit?, prep?, role, bounds{min,max}, optional, group
 Step            recipe_id, order, text, uses[ingredient refs], active_min?, passive_min?,
                 equipment[], temp?, make_ahead
@@ -273,7 +332,11 @@ PlanEntry       id, date, occasion, source{recipe_version|leftover|freezer|exter
                 attendees[{person_id, portion_solution}], cook_session_id?
 CookSession     id, date, recipes[], schedule, status
 InventoryItem   id, food_id | leftover{recipe_version, portion}, qty, unit, location,
-                dates{purchased,opened,expires}, origin
+                dates{purchased,opened,expires}, origin, process?
+Process         kind, started, stages[{name, min_days, max_days?, location?, check_every?,
+                feed_every?, action?}], stage, stage_started, next{step, action, on},
+                log[{on, check|feed|stage|note, notes?, ph?, taste?}], vessel?, notes?,
+                template?, recipe?, keep_days?, finished?
 Store           id, name, provider?, sections[]
 ProductMap      food_id, store_id, sku?, name, package_qty, package_unit, price?
 RoutingRule     food_id | tag → store_id
@@ -343,7 +406,7 @@ between volume and weight use each Food's density or unit weights.
 | Household | `get_household`, `get_targets(person, date)`, `add_guest` |
 | Recipes | `search_recipes`, `get_recipe(id, scaled_for?)`, `create_recipe`, `fork_recipe`, `annotate_steps`, `import_recipe_url` |
 | Planning | `get_plan(range)`, `set_plan_entry`, `swap_meal`, `suggest_week(constraints)` (returns a proposal) |
-| Inventory | `get_inventory`, `adjust_inventory`, `add_purchase`, `expiring_soon` |
+| Inventory | `get_inventory`, `adjust_inventory`, `set_inventory_level`, `move_inventory`, `add_purchase`, `expiring_soon`, `inventory_check`, `what_can_i_cook`, `record_cooking` |
 | Substitutions | `suggest_substitution`, `record_substitution_feedback` |
 | Lists & carts | `build_shopping_list(range)`, `get_list`, `move_item_store`, `export_list(format)`, `push_to_cart(provider)` |
 | Tracking | `log_food`, `get_log(range)` |
@@ -409,7 +472,8 @@ Resources: the household profile, macro targets, and the food database lookup.
 
 ## 10. Open questions
 
-1. **Ian's handoff.** Inventory schema and order flow (§3.9).
+1. **Store orders into inventory.** Inventory is settled (§3.9); importing
+   delivered orders from a provider is still open.
 2. **Walmart link format.** It's documented only by community reports. Verify
    it on Thomas's phone: whether quantities are respected, whether the existing
    cart is kept, and the item limit per link.

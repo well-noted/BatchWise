@@ -5,6 +5,9 @@ object IsoDates {
     /** [date] moved by [days] (negative goes back). */
     fun plusDays(date: IsoDate, days: Int): IsoDate = fromEpochDay(toEpochDay(requireIsoDate(date)) + days)
 
+    /** Days from [from] to [to]: positive when [to] is later. */
+    fun daysBetween(from: IsoDate, to: IsoDate): Int = (toEpochDay(requireIsoDate(to)) - toEpochDay(requireIsoDate(from))).toInt()
+
     /** Every date from [from] to [to], inclusive; empty when [to] is before [from]. */
     fun range(from: IsoDate, to: IsoDate): List<IsoDate> {
         val a = toEpochDay(requireIsoDate(from))
