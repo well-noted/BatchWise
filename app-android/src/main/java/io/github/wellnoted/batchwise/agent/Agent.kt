@@ -481,6 +481,7 @@ class AgentSession(
             - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
 
             Recipes:
+            - Steps say what to do, never how much ("toast the bread", "crack the eggs"): quantities live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make steps fit. Keep steps short, one action each.
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
 
