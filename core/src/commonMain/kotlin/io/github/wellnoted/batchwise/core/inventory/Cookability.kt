@@ -79,7 +79,7 @@ object Cookability {
     ) {
         private class Have(val item: InventoryItem, val grams: Double?, val known: Boolean, val daysLeft: Int?)
 
-        private val usable = inventory.filter { !it.isLeftover && it.level != StockLevel.OUT }
+        private val usable = inventory.filter { !it.isLeftover && !it.inProgress && it.level != StockLevel.OUT }
         private val byFood: Map<String, List<Have>> = usable.mapNotNull { item ->
             InventoryStock.foodIdOf(item, matches)?.let { it to have(item, it) }
         }.groupBy({ it.first }, { it.second })

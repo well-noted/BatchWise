@@ -210,7 +210,7 @@ object Cooking {
             val label = food?.name ?: first.name
             val names = group.map { InventoryStock.nameKey(it.name) }.toSet()
             val candidates = inventory.filter { item ->
-                !item.isLeftover && item.level != StockLevel.OUT &&
+                !item.isLeftover && !item.inProgress && item.level != StockLevel.OUT &&
                     (foodId != null && InventoryStock.foodIdOf(item, matches) == foodId ||
                         item.foodId == null && InventoryStock.nameKey(item.name) in names)
             }.sortedWith(

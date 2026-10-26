@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.recipe
 
+import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import kotlinx.serialization.Serializable
@@ -88,6 +89,12 @@ data class Recipe(
     val declaredNutritionPerServing: Nutrients? = null,
     /** True when [servings] was guessed during import and should be confirmed. */
     val servingsInferred: Boolean = false,
+    /**
+     * Set when making this recipe starts something that takes days or weeks
+     * (kombucha, sauerkraut): starting it makes a batch with these stages
+     * instead of a meal. See [io.github.wellnoted.batchwise.core.inventory.Processes].
+     */
+    val process: ProcessSpec? = null,
 ) : RecipeRef {
     init {
         require(servings > 0) { "servings must be positive" }

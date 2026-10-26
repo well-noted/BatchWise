@@ -65,7 +65,10 @@ data class UseBy(
     val date: IsoDate?,
     /** False only for a date a person gave or that was printed on the pack. */
     val estimated: Boolean,
-    /** "given", "estimate" (someone's guess), "opened", or where it's kept ("fridge", "freezer", "pantry"); "unknown" with no date. */
+    /**
+     * "given", "estimate" (someone's guess), "opened", or where it's kept ("fridge", "freezer", "pantry"); "unknown" with no date,
+     * "in progress" for a batch still being made and "ongoing" for one kept going, like a starter.
+     */
     val basis: String,
     val category: ShelfCategory,
     /** Advice when the place doesn't suit the food, e.g. raw chicken in the pantry. */
@@ -219,6 +222,8 @@ object ShelfLife {
      */
     fun useBy(item: InventoryItem, food: Food?, recipe: Recipe? = null): UseBy {
         val category = categoryFor(item, food)
+        // A batch being made has no use-by until it's finished; its process says what's next.
+        if (item.processActive) return UseBy(null, true, if (item.inProgress) "in progress" else "ongoing", category)
         item.expires?.let { return UseBy(it, item.expiresEstimated, if (item.expiresEstimated) "estimate" else "given", category) }
         val days = keepDays(category, food, recipe)
         val here = days.at(item.location)

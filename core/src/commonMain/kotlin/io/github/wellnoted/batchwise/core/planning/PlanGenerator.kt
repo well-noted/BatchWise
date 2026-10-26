@@ -158,7 +158,7 @@ data class PlanPantry(
 
         fun of(s: Snapshot, catalog: FoodCatalog, today: IsoDate): PlanPantry {
             val recipe = s.library.recipes.associateBy { it.id }
-            val items = s.data.inventory.filter { !it.isLeftover && it.level != io.github.wellnoted.batchwise.core.household.StockLevel.OUT }.map { item ->
+            val items = s.data.inventory.filter { !it.isLeftover && !it.inProgress && it.level != io.github.wellnoted.batchwise.core.household.StockLevel.OUT }.map { item ->
                 val foodId = InventoryStock.foodIdOf(item, s.data.ingredientMatches)
                 OnHand(item.id, item.name, foodId, ShelfLife.useBy(item, foodId?.let(catalog::food)).daysLeft(today))
             }

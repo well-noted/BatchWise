@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.core.household
 
 import io.github.wellnoted.batchwise.core.food.MixedBatchSettings
+import io.github.wellnoted.batchwise.core.inventory.Process
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
@@ -142,8 +143,25 @@ data class InventoryItem(
     val barcode: String? = null,
     /** A regular: it goes on the shopping list when it's low or out. */
     val restock: Boolean = false,
+    /**
+     * Set for something the household is making over days or weeks (a
+     * ferment, a cure, a sourdough starter): its stages, log and next step.
+     * Once finished it stays as the batch's history, and the item is ordinary
+     * stock dated the day it was finished.
+     */
+    val process: Process? = null,
 ) {
     val isLeftover: Boolean get() = recipeId != null
+
+    /** Being made, or kept going like a starter: not finished or discarded. */
+    val processActive: Boolean get() = process?.active == true
+
+    /**
+     * Not ready to use: being made, in a stage that ends. Shopping, cooking,
+     * use-by dates and checks leave it alone. A starter that's kept going
+     * ([Process.ongoing]) is usable.
+     */
+    val inProgress: Boolean get() = processActive && !process!!.ongoing
 
     /** The day its current storage clock started. */
     val since: IsoDate? get() = storedOn ?: added

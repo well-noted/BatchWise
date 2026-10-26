@@ -53,7 +53,7 @@ object InventoryCheck {
     /**
      * Up to [limit] questions, most pressing first: things past their use-by,
      * then long-opened ones, then what nobody has confirmed in a while (oldest
-     * first). Out-of-stock items aren't asked about.
+     * first). Out-of-stock items and batches still being made aren't asked about.
      */
     fun questions(
         items: List<InventoryItem>,
@@ -62,7 +62,8 @@ object InventoryCheck {
         today: IsoDate,
         limit: Int = 8,
     ): List<CheckQuestion> {
-        val out = items.filter { it.level != StockLevel.OUT }.mapNotNull { item ->
+        // Batches being made have their own checks (Processes.attention).
+        val out = items.filter { it.level != StockLevel.OUT && !it.processActive }.mapNotNull { item ->
             val food = item.foodId?.let(catalog::food)
             val useBy = ShelfLife.useBy(item, food, item.recipeId?.let(recipe))
             val left = useBy.daysLeft(today)

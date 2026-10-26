@@ -4,12 +4,18 @@ import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
+import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.inventory.ProcessLog
+import io.github.wellnoted.batchwise.core.inventory.ProcessLogKind
+import io.github.wellnoted.batchwise.core.inventory.ProcessNext
+import io.github.wellnoted.batchwise.core.inventory.ProcessStep
+import io.github.wellnoted.batchwise.core.inventory.Processes
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -18,9 +24,10 @@ import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
+import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlin.math.roundToInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlin.math.roundToInt
 
 /**
  * One atomic edit to household data. Every write, on the phone or the server,
@@ -417,6 +424,165 @@ sealed interface Change {
         override fun keys(before: Snapshot) = ids.map { "inventory:$it" }.toSet()
         override fun inverse(before: Snapshot) = ids.distinct().flatMap { before.restoreEdited(it) }
         override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), *ids.toTypedArray())
+    }
+
+    /**
+     * Starts something being made, e.g. a batch of kombucha: [item] is the
+     * new inventory item, with its [InventoryItem.process] at its first stage
+     * (see [io.github.wellnoted.batchwise.core.inventory.Processes.start]).
+     */
+    @Serializable @SerialName("start_process")
+    data class StartProcess(val item: InventoryItem) : Change {
+        init {
+            require(item.process != null) { "a started batch needs its process" }
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override fun describe() = "Start ${item.process!!.kind}: ${item.name}"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(inventory = s.data.inventory.upsert(item) { it.id }))
+        override fun keys(before: Snapshot) = setOf("inventory:${item.id}")
+        override fun inverse(before: Snapshot) = UpsertInventoryItem(item).inverse(before)
+        override fun wholeRecords(before: Snapshot) = listOf(UpsertInventoryItem(item))
+    }
+
+    /**
+     * Logs a check, a feeding or a note ([type]) on a batch, as of [on], with optional
+     * [notes], [ph] and [taste]. The next step is worked out again from the
+     * stage's cadence, or set to [nextOn] ("taste it again in two days").
+     * Two phones' log lines both count. [name] is only for [describe].
+     */
+    @Serializable @SerialName("log_process")
+    data class LogProcess(
+        val id: String,
+        val type: ProcessLogKind,
+        val on: IsoDate,
+        val notes: String? = null,
+        val ph: Double? = null,
+        val taste: String? = null,
+        val nextOn: IsoDate? = null,
+        val name: String? = null,
+    ) : Change {
+        init {
+            requireIsoDate(on)
+            nextOn?.let(::requireIsoDate)
+            require(type != ProcessLogKind.STAGE) { "stage lines are written by advance_process and finish_process" }
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = when (type) {
+            ProcessLogKind.FEED -> "Fed "
+            ProcessLogKind.CHECK -> "Checked "
+            else -> "Note on "
+        } + (name ?: id) + (taste?.let { ": $it" } ?: "") + (ph?.let { " (pH $it)" } ?: "")
+
+        override fun apply(s: Snapshot) = s.editItem(id) { item ->
+            val p = item.process ?: return@editItem item
+            val logged = p.copy(log = p.log + ProcessLog(on, type, p.stage, notes?.trim()?.ifEmpty { null }, ph, taste?.trim()?.ifEmpty { null }))
+            val computed = Processes.withNext(logged)
+            val next = if (nextOn == null || !p.active) computed.next
+            else if (type == ProcessLogKind.FEED) ProcessNext(ProcessStep.FEED, "Feed it", nextOn)
+            else ProcessNext(ProcessStep.CHECK, p.current.check ?: "Check it", nextOn)
+            item.copy(process = computed.copy(next = next))
+        }
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = before.restoreEdited(id)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
+    }
+
+    /**
+     * Moves a batch to stage [stage] as of [on]: on to the next one (bottling
+     * kombucha), or any other (a starter back from the fridge to the
+     * counter). It goes where that stage sits, and [quantity] can say what it
+     * is now ("6 bottles"). Already at that stage, nothing changes, so
+     * applying it twice is harmless.
+     */
+    @Serializable @SerialName("advance_process")
+    data class AdvanceProcess(val id: String, val stage: Int, val on: IsoDate, val quantity: Quantity? = null, val name: String? = null) : Change {
+        init {
+            requireIsoDate(on)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = "${name ?: id}: stage ${stage + 1}"
+        override fun apply(s: Snapshot) = s.editItem(id) { item ->
+            val p = item.process ?: return@editItem item
+            if (!p.active || p.stage == stage || stage !in p.stages.indices) return@editItem item
+            val to = p.stages[stage]
+            val where = to.location ?: item.location
+            val moved = p.copy(
+                stage = stage, stageStarted = on,
+                log = p.log + ProcessLog(on, ProcessLogKind.STAGE, stage, "Moved on to ${to.name.lowercase()}"),
+            )
+            item.copy(
+                process = Processes.withNext(moved), location = where, storedOn = if (where != item.location) on else item.storedOn,
+                quantity = quantity ?: item.quantity,
+            )
+        }
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = before.restoreEdited(id)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
+    }
+
+    /**
+     * Finishes a batch on [on]: it becomes ordinary stock in [location] (by
+     * default the process's finish place, else where it is), dated [on], in
+     * stock and counted as [quantity] when given, under [itemName] and
+     * [foodId] when given. Its use-by is [expires], or an estimate from the
+     * process's keeping days. The process stays on the item as its history.
+     */
+    @Serializable @SerialName("finish_process")
+    data class FinishProcess(
+        val id: String,
+        val on: IsoDate,
+        val location: StorageLocation? = null,
+        val quantity: Quantity? = null,
+        val itemName: String? = null,
+        val foodId: String? = null,
+        val expires: IsoDate? = null,
+        val name: String? = null,
+    ) : Change {
+        init {
+            requireIsoDate(on)
+            expires?.let(::requireIsoDate)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override val mergeable get() = true
+        override fun describe() = "Finished ${name ?: id}" + (location?.let { ", into the ${it.name.lowercase()}" } ?: "")
+        override fun apply(s: Snapshot) = s.editItem(id) { item ->
+            val p = item.process ?: return@editItem item
+            if (!p.active) return@editItem item
+            val useBy = expires ?: p.keepDays?.let { IsoDates.plusDays(on, it) }
+            item.copy(
+                name = itemName?.trim()?.ifEmpty { null } ?: item.name,
+                foodId = foodId ?: item.foodId,
+                quantity = quantity ?: item.quantity,
+                location = location ?: p.finishLocation ?: item.location,
+                level = StockLevel.IN_STOCK, added = on, storedOn = null, opened = null, checked = null,
+                expires = useBy, expiresEstimated = expires == null && useBy != null,
+                process = p.copy(finished = on, next = null, log = p.log + ProcessLog(on, ProcessLogKind.STAGE, p.stage, "Finished")),
+            )
+        }
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = before.restoreEdited(id)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
+    }
+
+    /** Throws a batch out (it went wrong, or a starter is retired), with an optional [reason]: the item goes. Undo brings it back. */
+    @Serializable @SerialName("discard_process")
+    data class DiscardProcess(val id: String, val on: IsoDate, val reason: String? = null, val name: String? = null) : Change {
+        init {
+            requireIsoDate(on)
+        }
+
+        override val domain get() = Domain.INVENTORY
+        override fun describe() = "Discard ${name ?: id}" + (reason?.let { ": $it" } ?: "")
+        override fun apply(s: Snapshot) = DeleteInventoryItem(id).apply(s)
+        override fun keys(before: Snapshot) = setOf("inventory:$id")
+        override fun inverse(before: Snapshot) = DeleteInventoryItem(id).inverse(before)
+        override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id)
     }
 
     @Serializable @SerialName("upsert_person")

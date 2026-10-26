@@ -54,11 +54,11 @@ object InventoryStock {
      * - Opened: the sealed units count; the opened one is "some, amount
      *   unknown", so a small need becomes a check at home rather than a buy.
      * - Low: nothing counts (it's nearly gone), and the list says so.
-     * - Out, leftovers and unmatched items: nothing.
+     * - Out, leftovers, unmatched items and batches still being made: nothing.
      * - Not counted: "some, amount unknown".
      */
     fun of(items: List<InventoryItem>, catalog: FoodCatalog, matches: Map<String, String> = emptyMap()): List<Stock> =
-        items.filter { it.level != StockLevel.OUT }.flatMap { item ->
+        items.filter { it.level != StockLevel.OUT && !it.inProgress }.flatMap { item ->
             val foodId = foodIdOf(item, matches) ?: return@flatMap emptyList()
             val food = catalog.food(foodId)
             val useBy = ShelfLife.useBy(item, food).date

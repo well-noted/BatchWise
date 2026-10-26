@@ -71,7 +71,7 @@ object Purchases {
             val location = p.location ?: ShelfLife.defaultLocation(draft, food)
             val keeps = (ShelfLife.keepDays(ShelfLife.categoryFor(draft, food), food, null).at(location) ?: 0) >= MERGE_KEEP_DAYS
             val same = (inventory + added).firstOrNull { item ->
-                !item.isLeftover && item.location == location && item.quantity?.unit == quantity.unit &&
+                !item.isLeftover && item.process == null && item.location == location && item.quantity?.unit == quantity.unit &&
                     (p.barcode != null && item.barcode == p.barcode ||
                         p.barcode == null && (foodId != null && InventoryStock.foodIdOf(item, matches) == foodId ||
                             foodId == null && InventoryStock.nameKey(item.name) == InventoryStock.nameKey(p.name))) &&

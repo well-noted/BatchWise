@@ -200,7 +200,7 @@ object ThawPlan {
             .sortedWith(compareBy({ it.date }, { mealMinute(it.occasionId) }, { it.id }))
         val needs = mutableListOf<Need>()
         val fromFrozen = linkedMapOf<String, Pair<InventoryItem, MutableList<ThawMeal>>>()
-        val inventory = s.data.inventory
+        val inventory = s.data.inventory.filter { !it.inProgress }
         fun reported(date: IsoDate) = date >= from
 
         // Leftovers: containers planned as meals, and meals cooked ahead, served in date order.
