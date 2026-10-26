@@ -194,17 +194,29 @@ recipe so the work is done once.
 
 ### 3.9 Inventory, leftovers, freezer
 
-- Items: Food, quantity + unit, location (fridge / freezer / pantry / custom),
-  purchased / opened date, expiry, and origin (purchase, batch-cook leftover,
-  manual).
+- Items: Food, a count of whole units ("2 cans", "1 box") or a measured
+  amount, a level for partly used things (in stock, opened, low, out), the
+  size of one unit, location (fridge / freezer / pantry / other), the dates
+  the app stamps (added, opened, moved), an optional given expiry, and for
+  leftovers the recipe, whose portions they are and their weight.
+- No weighing and no typing dates. Use-by dates are estimates from the kind
+  of food and where it's kept; a printed or corrected date wins. Items going
+  off are flagged.
 - Input paths: manual, barcode (Open Food Facts lookup), receipt photo (OCR +
   LLM when available), agent ("I just bought…"), and auto-import of delivered
   store orders where a provider allows it.
-- Cooking deducts automatically, and everything can be undone.
+- Cooking is an event: it deducts what the recipes used, marks the planned
+  meals cooked and boxes portions for later days as leftovers (freezer when
+  they'd outlast the fridge). Everything can be undone. Nothing else is ever
+  assumed used; a short periodic check asks instead.
 - Leftovers and freezer portions are inventory items linked to the recipe and
   portion size, so the planner can schedule them.
-- **[pending]** Ian's Fry's/Claude inventory handoff. We'll adopt whatever
-  schema lessons it contains before finalising this model.
+- "What can I cook" is worked out live: ready, almost (one or two things
+  missing) or not, with staples never blocking.
+- These lessons come from Ian's meal-planner spec: simple counts with
+  opened/low/out states, estimated shelf life, cooking as an event, staples,
+  and ready/almost cookability. Server details are in docs/SERVER.md
+  (Inventory).
 
 ### 3.10 Shopping lists
 
@@ -343,7 +355,7 @@ between volume and weight use each Food's density or unit weights.
 | Household | `get_household`, `get_targets(person, date)`, `add_guest` |
 | Recipes | `search_recipes`, `get_recipe(id, scaled_for?)`, `create_recipe`, `fork_recipe`, `annotate_steps`, `import_recipe_url` |
 | Planning | `get_plan(range)`, `set_plan_entry`, `swap_meal`, `suggest_week(constraints)` (returns a proposal) |
-| Inventory | `get_inventory`, `adjust_inventory`, `add_purchase`, `expiring_soon` |
+| Inventory | `get_inventory`, `adjust_inventory`, `set_inventory_level`, `move_inventory`, `add_purchase`, `expiring_soon`, `inventory_check`, `what_can_i_cook`, `record_cooking` |
 | Substitutions | `suggest_substitution`, `record_substitution_feedback` |
 | Lists & carts | `build_shopping_list(range)`, `get_list`, `move_item_store`, `export_list(format)`, `push_to_cart(provider)` |
 | Tracking | `log_food`, `get_log(range)` |
@@ -409,7 +421,8 @@ Resources: the household profile, macro targets, and the food database lookup.
 
 ## 10. Open questions
 
-1. **Ian's handoff.** Inventory schema and order flow (§3.9).
+1. **Store orders into inventory.** Inventory is settled (§3.9); importing
+   delivered orders from a provider is still open.
 2. **Walmart link format.** It's documented only by community reports. Verify
    it on Thomas's phone: whether quantities are respected, whether the existing
    cart is kept, and the item limit per link.

@@ -16,9 +16,13 @@ numbered event:
 
 - `seq` increases by exactly one per event and never repeats.
 - `changes` are the same `Change` objects used for proposals and undo
-  (`core/.../state/Changes.kt`, shared by the app and the server). Each one is a whole-record upsert or delete:
-  a recipe, a plan entry, an inventory item, a person and so on. So applying
-  an event on a device is just applying its changes in order.
+  (`core/.../state/Changes.kt`, shared by the app and the server), in their
+  whole-record form (`Change.wholeRecords`): upserts and deletes of a
+  recipe, a plan entry, an inventory item, a person and so on. A targeted
+  change a device pushed ("use one can") comes back as the item it made. So
+  applying an event on a device is just applying its changes in order, and
+  applying one twice does no harm. Older app versions only ever see change
+  kinds they know.
 - Undo is a normal event, the inverse changes. Devices don't need to know
   about undo.
 
@@ -55,7 +59,10 @@ local edits (debounced), and on a periodic WorkManager job.
 ## Conflicts
 
 A batch conflicts when an event **after `baseSeq`, from another device or
-the server**, touched any of the same record keys. Keys look like
+the server**, touched any of the same record keys. Mergeable changes
+(`Change.mergeable`: inventory counts, levels, moves, use-by dates, checks
+and cooked marks) don't count: they edit part of a record and apply on top of
+whatever else happened, so two phones that each use a can both count. Keys look like
 `recipe:<id>`, `plan:<id>`, `inventory:<id>`, `person:<id>` and `match:<name>`.
 Resolution is **last writer wins per record**, by `at`:
 
@@ -76,9 +83,9 @@ A device's own earlier pushes never conflict with it.
 - **Known gaps**, deliberately deferred:
   - **Clock skew.** `at` comes from the device clock. Moving to hybrid logical
     clocks (HLC) only changes how `at` is produced, not the protocol.
-  - **Merging counters.** Two people decrementing the same inventory quantity
-    at once lose one decrement under last-writer-wins. That needs a
-    delta-style `adjust_inventory` change, which commutes. Shopping-list
+  - **Merging counters** is done for inventory (`adjust_inventory` and the
+    other mergeable changes). A whole-item edit (`upsert_inventory_item`)
+    still conflicts with anything else that touched the item. Shopping-list
     checkoffs live on the device for now and will sync as their own small
     records.
   - **Log growth.** The feed is the full history. A device that's been offline
