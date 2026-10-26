@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,44 +89,6 @@ private fun commitOne(c: io.github.wellnoted.batchwise.AppContainer, scope: kotl
     UndoBus.offer(summary, id)
 }
 
-/** "Needs attention": batches with something due today, each with its one-tap action. */
-@Composable
-internal fun AttentionCard(due: List<ProcessStatus>, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
-    if (due.isEmpty()) return
-    val c = appContainer()
-    val scope = rememberCoroutineScope()
-    Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Science, null)
-                Text("Needs attention", style = MaterialTheme.typography.titleMedium)
-            }
-            due.forEach { s ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).clickable { onOpen(s.itemId) }) {
-                        Text(s.name, fontWeight = FontWeight.SemiBold)
-                        Text(stageText(s), style = MaterialTheme.typography.bodySmall)
-                        nextText(s)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    }
-                    Batches.doNextLabel(s)?.let { label ->
-                        FilledTonalButton(onClick = {
-                            scope.launch {
-                                val today = Dates.today().toString()
-                                val id = withContext(Dispatchers.IO) {
-                                    val item = Batches.item(c.store, s.itemId) ?: return@withContext null
-                                    Batches.doNext(item, s, today)?.let { ch -> c.store.commit(ch.describe(), listOf(ch)) }
-                                }
-                                UndoBus.offer("${s.name}: ${label.lowercase()}", id)
-                            }
-                        }) { Text(label) }
-                    }
-                }
-            }
-            RemindMe("Remind me each day")
-        }
-    }
-}
-
 /** Everything being made, soonest needing something first, with Start a batch. */
 @Composable
 fun InProgressScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
@@ -147,8 +110,9 @@ fun InProgressScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             if (l.isEmpty()) item {
                 EmptyState("Nothing in progress", "Kombucha, sauerkraut, a sourdough starter, kimchi, a cure: start one and BatchWise keeps track of when to taste, feed or move it on.")
             }
-            items(l, key = { it.itemId }) { s ->
+            if (l.isNotEmpty()) item(key = "list") { SectionCard(null) { l.forEach { s ->
                 ListItem(
+                    colors = cardRowColors(),
                     headlineContent = { Text(s.name) },
                     supportingContent = {
                         Column {
@@ -159,7 +123,7 @@ fun InProgressScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     trailingContent = { if (s.stages > 1) Text("${s.stageIndex + 1}/${s.stages}", style = MaterialTheme.typography.labelMedium) },
                     modifier = Modifier.clickable { onOpen(s.itemId) },
                 )
-            }
+            } } }
         }
     }
     if (starting) StartBatchSheet(null, "", null, onDismiss = { starting = false }) { id -> starting = false; onOpen(id) }
@@ -175,20 +139,28 @@ fun BatchDetailScreen(id: String, onBack: () -> Unit) {
     var logging by remember { mutableStateOf<ProcessLogKind?>(null) }
     var finishing by remember { mutableStateOf(false) }
     var discarding by remember { mutableStateOf(false) }
+    // From a notice: what's due flashes.
+    var flashDue by remember { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        if (FocusBus.take { (it as? io.github.wellnoted.batchwise.data.Inbox.Target.Batch)?.takeIf { t -> t.itemId == id } } != null) {
+            flashDue = true
+            kotlinx.coroutines.delay(2_200)
+            flashDue = false
+        }
+    }
 
     ScreenScaffold(data?.first?.name ?: "Batch", onBack) { pad ->
         val (item, s) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val p = item.process!!
         val today = Dates.today().toString()
-        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(p.kind.replaceFirstChar { it.uppercase() } + (p.vessel?.let { " · $it" } ?: "") + " · started ${Dates.short(LocalDate.parse(p.started))}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(stageText(s), style = MaterialTheme.typography.titleMedium)
-            nextText(s)?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+          SectionCard(stageText(s), note = p.kind.replaceFirstChar { it.uppercase() } + (p.vessel?.let { " · $it" } ?: "") + " · started ${Dates.short(LocalDate.parse(p.started))}") {
+           Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            nextText(s)?.let { Text(it, Modifier.flash(flashDue).padding(4.dp), color = MaterialTheme.colorScheme.tertiary) }
             p.notes?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
             if (p.active) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(Modifier.flash(flashDue, androidx.compose.foundation.shape.RoundedCornerShape(16.dp)), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedButton(onClick = { logging = ProcessLogKind.CHECK }) { Text("Log a check") }
                     if (p.current.feedEveryDays != null) OutlinedButton(onClick = { commitOne(c, scope, Batches.logChange(item, ProcessLogKind.FEED, today)) }) { Text("Fed it") }
                     OutlinedButton(onClick = { logging = ProcessLogKind.NOTE }) { Text("Note") }
@@ -202,9 +174,11 @@ fun BatchDetailScreen(id: String, onBack: () -> Unit) {
                     TextButton(onClick = { discarding = true }) { Text("Discard") }
                 }
             }
+           }
+          }
 
-            HorizontalDivider()
-            Text("Stages", style = MaterialTheme.typography.titleMedium)
+          SectionCard("Stages") {
+           Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             p.stages.forEachIndexed { i, st ->
                 val here = i == p.stage && p.active
                 Column {
@@ -220,9 +194,11 @@ fun BatchDetailScreen(id: String, onBack: () -> Unit) {
                 }
             }
 
-            if (p.log.isNotEmpty()) {
-                HorizontalDivider()
-                Text("Log", style = MaterialTheme.typography.titleMedium)
+           }
+          }
+
+            if (p.log.isNotEmpty()) SectionCard("Log") {
+              Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 p.log.asReversed().forEach { l ->
                     Text(
                         Dates.short(LocalDate.parse(l.on)) + " · " + when (l.kind) {
@@ -234,6 +210,7 @@ fun BatchDetailScreen(id: String, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
+              }
             }
         }
 

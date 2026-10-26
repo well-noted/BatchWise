@@ -207,7 +207,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     BackHandler(enabled = listOpen) { listOpen = false }
 
     if (!listOpen) {
-        ScreenScaffold("Shopping list") { pad ->
+        ScreenScaffold("Shopping list", inbox = true) { pad ->
             Column(Modifier.fillMaxSize().padding(pad)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { fromText = from.minusWeeks(1).toString(); toText = to.minusWeeks(1).toString() }) {

@@ -42,32 +42,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-/**
- * "Take out tonight": frozen things the planned meals need moved to the
- * fridge, each with Moved. [later] lists the evenings after tonight (Week).
- */
-@Composable
-internal fun ThawCard(tonight: List<ThawStep>, later: Map<IsoDate, List<ThawStep>>, household: Household, modifier: Modifier = Modifier) {
-    if (tonight.isEmpty() && later.isEmpty()) return
-    Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.AcUnit, null)
-                Text(if (tonight.isNotEmpty()) "Take out tonight" else "Take out of the freezer", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            }
-            tonight.forEach { ThawRow(it, household) }
-            if (later.isNotEmpty()) {
-                if (tonight.isNotEmpty()) HorizontalDivider()
-                later.forEach { (date, steps) ->
-                    Text(evening(date), style = MaterialTheme.typography.labelLarge)
-                    steps.forEach { ThawRow(it, household, compact = true) }
-                }
-            }
-            RemindMe("Remind me in the evening")
-        }
-    }
-}
-
 /** One step, with Moved. [compact] leaves out the timing for evenings still ahead. */
 @Composable
 internal fun ThawRow(step: ThawStep, household: Household, compact: Boolean = false) {
@@ -94,6 +68,7 @@ internal fun ThawRow(step: ThawStep, household: Household, compact: Boolean = fa
 }
 
 /** Asks once for notification permission so the daily reminders can show. */
+@Suppress("unused")
 @Composable
 internal fun RemindMe(label: String) {
     if (Build.VERSION.SDK_INT < 33) return

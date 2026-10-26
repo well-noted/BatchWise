@@ -72,7 +72,8 @@ import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.data.Barcodes
 import io.github.wellnoted.batchwise.data.Kitchen
 import io.github.wellnoted.batchwise.data.KitchenCheck
-import io.github.wellnoted.batchwise.data.NameThis
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -86,21 +87,20 @@ import java.time.ZoneOffset
 
 /** What's in the fridge, freezer and pantry, and the prepped meals. */
 @Composable
-fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onNameThis: () -> Unit, onInProgress: () -> Unit, onBatch: (String) -> Unit) {
+fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onInProgress: () -> Unit, onBatch: (String) -> Unit) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val view by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) }
-    // The inventory check's questions, and how many items still need a name.
-    val extras by rememberQuery {
-        val today = Dates.today().toString()
-        Triple(KitchenCheck.questions(store, catalog, today), NameThis.count(store), io.github.wellnoted.batchwise.data.Batches.attention(store, today))
-    }
     var scanned by remember { mutableStateOf<Scanned?>(null) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
+    // A check question from a notice, shown at the top of the item's sheet.
+    var question by remember { mutableStateOf<io.github.wellnoted.batchwise.core.inventory.CheckQuestion?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var showOut by rememberSaveable { mutableStateOf(false) }
     var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var flashId by remember { mutableStateOf<String?>(null) }
 
     ScreenScaffold(
         "Kitchen",
@@ -110,10 +110,9 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
             IconButton(onClick = onProfile) { Icon(Icons.Outlined.AccountCircle, "Profile and settings") }
         },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
+        inbox = true,
     ) { pad ->
         val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        // Drawn together with the list: rows arriving later above it would be scrolled out of sight.
-        val (questions, unnamed, due) = extras ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (v.isEmpty) return@ScreenScaffold EmptyState(
             "Nothing in the kitchen yet",
             "Add what's in your fridge, freezer and pantry. Counts are enough: nobody needs to weigh anything or type dates.",
@@ -125,74 +124,78 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
             onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
         )
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)) {
-            if (due.isNotEmpty()) item(key = "attention") { AttentionCard(due, onBatch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-            if (questions.isNotEmpty()) item(key = "check") { CheckCard(questions, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-            if (unnamed > 0) item(key = "name-this") {
-                ListItem(
-                    headlineContent = { Text("$unnamed thing${if (unnamed == 1) "" else "s"} to name") },
-                    supportingContent = { Text("So shopping lists and recipes count them") },
-                    trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) },
-                    modifier = Modifier.clickable(onClick = onNameThis),
-                )
+        val batchActions = RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)
+        // Each section is one card; a notice's item is found by the card it's in.
+        val sections = buildList {
+            if (v.useSoon.isNotEmpty()) add("soon" to v.useSoon)
+            if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) add("prepped" to (v.prepped + v.others.flatMap { it.rows }))
+            StorageLocation.entries.forEach { loc -> v.byLocation[loc].orEmpty().takeIf { it.isNotEmpty() }?.let { add("loc:${loc.name}" to it) } }
+            if (v.inProgress.isNotEmpty()) add("proc" to v.inProgress)
+            if (v.out.isNotEmpty()) add("out" to v.out)
+        }
+        // Taking the target clears it, which would restart this effect: the scroll and flash run in their own.
+        val pendingFocus by FocusBus.pending.collectAsState()
+        var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem?>(null) }
+        LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem }?.let { target = it } }
+        LaunchedEffect(target) {
+            val t = target ?: return@LaunchedEffect
+            val row = sections.firstNotNullOfOrNull { (_, rows) -> rows.firstOrNull { it.item.id == t.itemId } }
+            if (t.check && row != null) {
+                question = withContext(Dispatchers.IO) { KitchenCheck.questions(c.store, c.catalog, v.today, limit = 50).firstOrNull { it.itemId == t.itemId } }
+                open = row
             }
-            if (v.useSoon.isNotEmpty()) {
-                header("Use soon")
-                items(v.useSoon, key = { "soon:" + it.item.id }) { ItemRow(it, v, actions) }
+            // Out items are folded away; open the section so the item can be seen.
+            if (v.out.any { it.item.id == t.itemId }) showOut = true
+            v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
+            scrollAndFlash(listState, { sections.map { it.first } }, { k -> sections.first { it.first == k }.second.any { it.item.id == t.itemId } }) { k -> flashId = if (k == null) null else t.itemId }
+            target = null
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+            if (v.useSoon.isNotEmpty()) item(key = "soon") {
+                SectionCard("Use soon") { v.useSoon.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
             }
-            if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) {
-                item(key = "h:Prepped meals") {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Prepped meals", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = onPrepped) { Text("See all") }
+            if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) item(key = "prepped") {
+                SectionCard("Prepped meals", action = { TextButton(onClick = onPrepped) { Text("See all") } }) {
+                    v.prepped.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) }
+                    v.others.forEach { g ->
+                        OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
+                            ItemRow(r, v, actions, flashing = flashId == r.item.id)
+                        }
                     }
-                }
-                items(v.prepped, key = { "prep:" + it.item.id }) { ItemRow(it, v, actions) }
-                v.others.forEach { g ->
-                    val expanded = g.personId in openGroups
-                    item(key = "group:" + g.personId) {
-                        ListItem(
-                            headlineContent = { Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}") },
-                            supportingContent = { Text(g.rows.firstOrNull()?.let { "Soonest: ${it.useByText()}" } ?: "") },
-                            trailingContent = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show") },
-                            modifier = Modifier.clickable { openGroups = if (expanded) openGroups - g.personId else openGroups + g.personId },
-                        )
-                    }
-                    if (expanded) items(g.rows, key = { "other:" + it.item.id }) { ItemRow(it, v, actions) }
                 }
             }
             StorageLocation.entries.forEach { loc ->
                 val rows = v.byLocation[loc].orEmpty()
-                if (rows.isNotEmpty()) {
-                    header(loc.title)
-                    items(rows, key = { "loc:" + it.item.id }) { ItemRow(it, v, actions) }
+                if (rows.isNotEmpty()) item(key = "loc:${loc.name}") {
+                    SectionCard(loc.title) { rows.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
                 }
             }
-            if (v.inProgress.isNotEmpty()) {
-                item(key = "h:In progress") {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("In progress", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = onInProgress) { Text("See all") }
-                    }
-                }
+            if (v.inProgress.isNotEmpty()) item(key = "proc") {
                 // A batch opens its own page: stages, log, check, move on.
-                items(v.inProgress, key = { "proc:" + it.item.id }) { ItemRow(it, v, RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)) }
-            }
-            if (v.out.isNotEmpty()) {
-                item(key = "out-header") {
-                    ListItem(
-                        headlineContent = { Text("Out (${v.out.size})", style = MaterialTheme.typography.titleMedium) },
-                        trailingContent = { Icon(if (showOut) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (showOut) "Hide" else "Show") },
-                        modifier = Modifier.clickable { showOut = !showOut },
-                    )
+                SectionCard("In progress", action = { TextButton(onClick = onInProgress) { Text("See all") } }) {
+                    v.inProgress.forEach { ItemRow(it, v, batchActions, flashing = flashId == it.item.id) }
                 }
-                if (showOut) items(v.out, key = { "out:" + it.item.id }) { ItemRow(it, v, actions) }
+            }
+            if (v.out.isNotEmpty()) item(key = "out") {
+                SectionCard(
+                    "Out (${v.out.size})",
+                    action = { IconButton(onClick = { showOut = !showOut }) { Icon(if (showOut) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (showOut) "Hide" else "Show") } },
+                ) { if (showOut) v.out.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
             }
         }
         open?.let { r ->
             // Follow the item through edits made in the sheet; close it when the item goes.
-            val live = (v.useSoon + v.prepped + v.others.flatMap { it.rows } + v.byLocation.values.flatten() + v.inProgress + v.out).firstOrNull { it.item.id == r.item.id }
-            if (live == null) open = null else ItemSheet(live, v.today, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
+            val live = sections.flatMap { it.second }.firstOrNull { it.item.id == r.item.id }
+            if (live == null) {
+                open = null
+                question = null
+            } else {
+                ItemSheet(
+                    live, v.today, question?.takeIf { it.itemId == live.item.id },
+                    onDismiss = { open = null; question = null },
+                    onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) },
+                )
+            }
         }
     }
     if (adding) AddItemDialog(
@@ -215,6 +218,19 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
     }
 }
 
+/** Someone else's containers, folded to "Ande · 3 meals" until opened. */
+@Composable
+private fun OthersGroup(g: Kitchen.OthersGroup, expanded: Boolean, onToggle: () -> Unit, row: @Composable (Kitchen.Row) -> Unit) {
+    ListItem(
+        headlineContent = { Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}") },
+        supportingContent = { Text(g.rows.firstOrNull()?.let { "Soonest: ${it.useByText()}" } ?: "") },
+        trailingContent = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show") },
+        colors = cardRowColors(),
+        modifier = Modifier.clickable(onClick = onToggle),
+    )
+    if (expanded) g.rows.forEach { row(it) }
+}
+
 /**
  * The prepped meals: every container this phone shows, in the fridge and the
  * freezer, who it's for, a use-by colour and one-tap freeze or thaw. Other
@@ -227,6 +243,8 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
     val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) to WeightUnits.of(store) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var flashId by remember { mutableStateOf<String?>(null) }
 
     ScreenScaffold("Prepped meals", onBack) { pad ->
         val (v, units) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -240,37 +258,44 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
             onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
         )
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-            listOf(StorageLocation.FRIDGE, StorageLocation.FREEZER).forEach { loc ->
-                val rows = v.prepped.filter { it.item.location == loc }
-                if (rows.isNotEmpty()) {
+        val sections = buildList {
+            listOf(StorageLocation.FRIDGE, StorageLocation.FREEZER).forEach { loc -> v.prepped.filter { it.item.location == loc }.takeIf { it.isNotEmpty() }?.let { add(loc.name to it) } }
+            v.prepped.filter { it.item.location != StorageLocation.FRIDGE && it.item.location != StorageLocation.FREEZER }.takeIf { it.isNotEmpty() }?.let { add("ELSEWHERE" to it) }
+            if (v.others.isNotEmpty()) add("OTHERS" to v.others.flatMap { it.rows })
+        }
+        val pendingFocus by FocusBus.pending.collectAsState()
+        var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.Prepped?>(null) }
+        LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.Prepped }?.let { target = it } }
+        LaunchedEffect(target) {
+            val t = target ?: return@LaunchedEffect
+            v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
+            scrollAndFlash(listState, { sections.map { it.first } }, { k -> sections.first { it.first == k }.second.any { it.item.id == t.itemId } }) { k -> flashId = if (k == null) null else t.itemId }
+            target = null
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
+            sections.forEach { (key, rows) ->
+                item(key = key) {
                     val n = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
-                    header("${loc.title} · $n meal${if (n == 1) "" else "s"}")
-                    items(rows, key = { "prep:" + it.item.id }) { ItemRow(it, v, actions, who = true, units = units) }
+                    if (key == "OTHERS") {
+                        SectionCard("Everyone else") {
+                            v.others.forEach { g ->
+                                OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
+                                    ItemRow(r, v, actions, who = true, units = units, flashing = flashId == r.item.id)
+                                }
+                            }
+                        }
+                    } else {
+                        val title = if (key == "ELSEWHERE") "Elsewhere" else StorageLocation.valueOf(key).title
+                        SectionCard("$title · $n meal${if (n == 1) "" else "s"}") {
+                            rows.forEach { ItemRow(it, v, actions, who = true, units = units, flashing = flashId == it.item.id) }
+                        }
+                    }
                 }
-            }
-            val elsewhere = v.prepped.filter { it.item.location != StorageLocation.FRIDGE && it.item.location != StorageLocation.FREEZER }
-            if (elsewhere.isNotEmpty()) {
-                header("Elsewhere")
-                items(elsewhere, key = { "prep:" + it.item.id }) { ItemRow(it, v, actions, who = true, units = units) }
-            }
-            if (v.others.isNotEmpty()) header("Everyone else")
-            v.others.forEach { g ->
-                val expanded = g.personId in openGroups
-                item(key = "group:" + g.personId) {
-                    ListItem(
-                        headlineContent = { Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}") },
-                        supportingContent = { Text(g.rows.firstOrNull()?.let { "Soonest: ${it.useByText()}" } ?: "") },
-                        trailingContent = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show") },
-                        modifier = Modifier.clickable { openGroups = if (expanded) openGroups - g.personId else openGroups + g.personId },
-                    )
-                }
-                if (expanded) items(g.rows, key = { "other:" + it.item.id }) { ItemRow(it, v, actions, who = true, units = units) }
             }
         }
         open?.let { r ->
             val live = (v.prepped + v.others.flatMap { it.rows }).firstOrNull { it.item.id == r.item.id }
-            if (live == null) open = null else ItemSheet(live, v.today, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
+            if (live == null) open = null else ItemSheet(live, v.today, null, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
         }
     }
 }
@@ -288,9 +313,6 @@ private fun CoroutineScope.commit(c: AppContainer, summary: String?, vararg chan
     if (summary != null) UndoBus.offer(summary, id)
 }
 
-private fun LazyListScope.header(title: String) = item(key = "h:$title") {
-    Text(title, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium)
-}
 
 internal val StorageLocation.title: String get() = when (this) {
     StorageLocation.FRIDGE -> "Fridge"
@@ -347,7 +369,7 @@ internal fun useByColor(r: Kitchen.Row): Color {
  * screen); otherwise only when everyone's show. [units] adds a container's weight.
  */
 @Composable
-private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null) {
+private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null, flashing: Boolean = false) {
     val item = r.item
     val counted = item.count != null
     ListItem(
@@ -387,7 +409,8 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
                 } else amountText(item)?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
             }
         },
-        modifier = Modifier.clickable { a.onOpen(r) },
+        colors = cardRowColors(),
+        modifier = Modifier.padding(horizontal = 4.dp).flash(flashing).clickable { a.onOpen(r) },
     )
 }
 
@@ -409,7 +432,7 @@ private fun basisText(r: Kitchen.Row): String = when (r.useBy.basis) {
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ItemSheet(r: Kitchen.Row, today: String, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
+private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnoted.batchwise.core.inventory.CheckQuestion?, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
     val item = r.item
     var moving by remember { mutableStateOf<StorageLocation?>(null) }
     var picking by remember { mutableStateOf(false) }
@@ -422,6 +445,23 @@ private fun ItemSheet(r: Kitchen.Row, today: String, onDismiss: () -> Unit, onCo
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             r.useBy.hint?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            // The quick check that brought you here, answered with a tap.
+            question?.let { q ->
+                var asked by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { asked = true }
+                Column(
+                    Modifier.fillMaxWidth().flash(asked)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(q.question, style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KitchenCheck.answers(q).forEach { ans ->
+                            OutlinedButton(onClick = { onCommit("${q.name}: ${ans.label.lowercase()}", KitchenCheck.changes(q, ans, today)); onDismiss() }) { Text(ans.label) }
+                        }
+                    }
+                }
+            }
 
             if (!item.inProgress) {
                 Text("How much is left", style = MaterialTheme.typography.labelLarge)

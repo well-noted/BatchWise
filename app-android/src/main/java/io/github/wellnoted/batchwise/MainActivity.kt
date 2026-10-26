@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        openInboxIf(intent)
         val crash = CrashLog.last(this)
         setContent {
             BatchWiseTheme {
@@ -46,6 +47,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openInboxIf(intent)
+    }
+
+    /** A tap on one of the app's phone notifications opens the notifications panel. */
+    private fun openInboxIf(intent: Intent?) {
+        if (intent?.action == OPEN_INBOX) io.github.wellnoted.batchwise.ui.FocusBus.openInbox.value = true
+    }
+
+    companion object {
+        const val OPEN_INBOX = "io.github.wellnoted.batchwise.OPEN_INBOX"
     }
 
     private fun share(text: String) {

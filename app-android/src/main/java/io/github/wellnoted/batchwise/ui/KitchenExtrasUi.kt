@@ -72,34 +72,6 @@ internal suspend fun lookUp(c: io.github.wellnoted.batchwise.AppContainer, code:
     )
 }
 
-/** "Quick check": the inventory check's few questions, each answered with a tap. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-internal fun CheckCard(questions: List<CheckQuestion>, modifier: Modifier = Modifier) {
-    if (questions.isEmpty()) return
-    val c = appContainer()
-    val scope = rememberCoroutineScope()
-    Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Quick check", style = MaterialTheme.typography.titleMedium)
-            questions.forEachIndexed { i, q ->
-                if (i > 0) HorizontalDivider()
-                Text(q.question, style = MaterialTheme.typography.bodyMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KitchenCheck.answers(q).forEach { a ->
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val id = withContext(Dispatchers.IO) { c.store.commit("${q.name}: ${a.label.lowercase()}", KitchenCheck.changes(q, a, Dates.today().toString())) }
-                                UndoBus.offer("${q.name}: ${a.label.lowercase()}", id)
-                            }
-                        }) { Text(a.label) }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /** "What can I cook?": recipes ready or nearly ready from what's at home, using what goes off soonest first. */
 @Composable
 fun WhatToCookScreen(onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
@@ -111,15 +83,18 @@ fun WhatToCookScreen(onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
             "No recipe can be made from what's in the kitchen, even missing one or two things. Add more of what you have, or link items under \"Name this\".",
             Modifier.padding(pad),
         )
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            items(l, key = { it.recipeId }) { r ->
+        val (ready, almost) = l.partition { it.readiness == Readiness.READY }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
+          listOf("Ready now" to ready, "Missing one or two things" to almost).filter { it.second.isNotEmpty() }.forEach { (title, group) ->
+           item(key = title) { SectionCard(title) { group.forEach { r ->
                 ListItem(
+                    colors = cardRowColors(),
                     headlineContent = { Text(r.title, fontWeight = FontWeight.SemiBold) },
                     supportingContent = {
                         Column {
                             Text(
                                 when (r.readiness) {
-                                    Readiness.READY -> "Ready: everything's here"
+                                    Readiness.READY -> "Everything's here"
                                     else -> "Missing " + r.missing.joinToString { it.name.lowercase() + (it.have?.let { h -> " (have $h)" } ?: "") }
                                 },
                                 color = if (r.readiness == Readiness.READY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -132,7 +107,8 @@ fun WhatToCookScreen(onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
                     trailingContent = { r.prepMinutes?.let { Text("$it min", style = MaterialTheme.typography.labelMedium) } },
                     modifier = Modifier.clickable { onOpenRecipe(r.recipeId) },
                 )
-            }
+           } } }
+          }
         }
     }
 }
@@ -151,24 +127,32 @@ fun NameThisScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var review by remember { mutableStateOf<List<IngredientMatch>?>(null) }
     var naming by remember { mutableStateOf<IngredientMatch?>(null) }
-    LaunchedEffect(Unit) { review = withContext(Dispatchers.IO) { NameThis.linkAndReview(c.store, c.matching) } }
+    var flashName by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        review = withContext(Dispatchers.IO) { NameThis.linkAndReview(c.store, c.matching) }
+        // From a notice: the name it was about flashes.
+        FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.NameThis }?.let { t ->
+            flashName = review?.firstOrNull { io.github.wellnoted.batchwise.core.matching.IngredientMatcher.normalizeName(it.name) == io.github.wellnoted.batchwise.core.matching.IngredientMatcher.normalizeName(t.name) }?.name
+            delay(2_200)
+            flashName = null
+        }
+    }
 
     ScreenScaffold("Name this", onBack) { pad ->
         val r = review ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (r.isEmpty()) return@ScreenScaffold EmptyState("Everything has a name", "Every item in the kitchen is linked to a food, so lists and recipes find it.", Modifier.padding(pad))
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
             item {
-                Text(
-                    "Say what each of these is, so shopping lists and recipes count them. Each choice is remembered.",
-                    Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            items(r, key = { it.name }) { m ->
-                ListItem(
-                    headlineContent = { Text(m.name) },
-                    supportingContent = { Text(m.candidates.firstOrNull()?.let { "Maybe ${it.name}" } ?: "No close match") },
-                    modifier = Modifier.clickable { naming = m },
-                )
+                SectionCard(null, note = "Say what each of these is, so shopping lists and recipes count them. Each choice is remembered.") {
+                    r.forEach { m ->
+                        ListItem(
+                            headlineContent = { Text(m.name) },
+                            supportingContent = { Text(m.candidates.firstOrNull()?.let { "Maybe ${it.name}" } ?: "No close match") },
+                            colors = cardRowColors(),
+                            modifier = Modifier.padding(horizontal = 4.dp).flash(flashName == m.name).clickable { naming = m },
+                        )
+                    }
+                }
             }
         }
         naming?.let { m ->

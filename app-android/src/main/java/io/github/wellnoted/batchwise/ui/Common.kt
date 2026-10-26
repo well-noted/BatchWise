@@ -158,6 +158,8 @@ fun ScreenScaffold(
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     floating: @Composable () -> Unit = {},
+    /** Show the notifications bell: the main screens do. */
+    inbox: Boolean = false,
     content: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit,
 ) {
     androidx.compose.material3.Scaffold(
@@ -171,7 +173,7 @@ fun ScreenScaffold(
                         )
                     }
                 },
-                actions = actions,
+                actions = { actions(); if (inbox) InboxBell() },
             )
         },
         snackbarHost = { if (snackbar != null) androidx.compose.material3.SnackbarHost(snackbar) },

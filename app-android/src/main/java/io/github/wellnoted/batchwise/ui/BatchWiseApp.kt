@@ -20,6 +20,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +59,7 @@ private object Routes {
     const val WHAT_TO_COOK = "kitchen/cook"
     const val NAME_THIS = "kitchen/name"
     const val IN_PROGRESS = "kitchen/batches"
+    const val INBOX = "inbox"
     const val BATCH = "kitchen/batch/{id}"
     fun batch(id: String) = "kitchen/batch/${q(id)}"
     const val CREATE_PLAN = "plan/create"
@@ -120,6 +123,12 @@ fun BatchWiseApp() {
         }
     }
 
+    // A tap on a phone notification opens the panel.
+    val openInbox by FocusBus.openInbox.collectAsState()
+    LaunchedEffect(openInbox, ready) {
+        if (openInbox && ready) { FocusBus.openInbox.value = false; nav.navigate(Routes.INBOX) { launchSingleTop = true } }
+    }
+
     val showBar = Destination.entries.any { d -> current?.hierarchy?.any { it.route == d.route } == true }
     // Agents' changes (prices from receipts, most often) wait on the server for a person.
     val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
@@ -142,6 +151,7 @@ fun BatchWiseApp() {
             }
         },
     ) { padding ->
+      CompositionLocalProvider(LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } }) {
         NavHost(nav, startDestination = if (ready) Destination.Day.route else Routes.SETUP, modifier = Modifier.padding(padding)) {
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {
@@ -228,9 +238,22 @@ fun BatchWiseApp() {
             composable(Destination.Kitchen.route) {
                 KitchenScreen(
                     onProfile = { nav.navigate(Routes.PROFILE) }, onPrepped = { nav.navigate(Routes.PREPPED) },
-                    onWhatToCook = { nav.navigate(Routes.WHAT_TO_COOK) }, onNameThis = { nav.navigate(Routes.NAME_THIS) },
+                    onWhatToCook = { nav.navigate(Routes.WHAT_TO_COOK) },
                     onInProgress = { nav.navigate(Routes.IN_PROGRESS) }, onBatch = { nav.navigate(Routes.batch(it)) },
                 )
+            }
+            composable(Routes.INBOX) {
+                InboxScreen(onBack = { nav.popBackStack() }) { target ->
+                    // The screen it lands on takes the target, scrolls to the item and flashes it.
+                    FocusBus.request(target)
+                    nav.popBackStack()
+                    when (target) {
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem -> nav.goTop(Destination.Kitchen.route)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Prepped -> nav.navigate(Routes.PREPPED)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Batch -> nav.navigate(Routes.batch(target.itemId))
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.NameThis -> nav.navigate(Routes.NAME_THIS)
+                    }
+                }
             }
             composable(Routes.WHAT_TO_COOK) { WhatToCookScreen(onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) }) }
             composable(Routes.NAME_THIS) { NameThisScreen(onBack = { nav.popBackStack() }) }
@@ -274,6 +297,7 @@ fun BatchWiseApp() {
             composable(Routes.PROPOSALS) { ProposalsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PRODUCTS) { ProductsScreen(onBack = { nav.popBackStack() }) }
         }
+      }
     }
 }
 

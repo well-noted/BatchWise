@@ -72,6 +72,7 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
     ScreenScaffold(
         "Recipes",
         actions = { IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search recipes", tint = MaterialTheme.colorScheme.primary) } },
+        inbox = true,
         floating = {
             androidx.compose.material3.ExtendedFloatingActionButton(onClick = onCreatePlan, icon = { Icon(Icons.Outlined.AutoAwesome, null) }, text = { Text("Create plan") })
         },

@@ -53,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
-import io.github.wellnoted.batchwise.data.Thaw
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
@@ -76,12 +75,6 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
     val sunday = monday.plusDays(6)
     val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
     val thisWeek = monday == Dates.monday(Dates.today())
-    // What to take out of the freezer for this week's meals still ahead.
-    val thaw by rememberQuery(mondayText) {
-        val today = Dates.today().toString()
-        if (sunday.toString() < today) null
-        else Thaw.load(store, catalog, maxOf(monday.toString(), today), sunday.toString()).let { Thaw.tonight(it, today) to Thaw.later(it, today) }
-    }
 
     ScreenScaffold(
         if (thisWeek) "This week" else Dates.range(monday, sunday),
@@ -99,6 +92,7 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
                 }
             }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${u?.summary ?: ""}") }
         },
+        inbox = true,
         floating = {
             // As in another meal-prep app: + opens Create plan and Add meal.
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -131,9 +125,6 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
                     SegmentedButton(!mainsOnly, { mainsOnly = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("All") }
                     SegmentedButton(mainsOnly, { mainsOnly = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Lunch & Dinner") }
                 }
-            }
-            thaw?.let { (tonight, later) ->
-                if (tonight.isNotEmpty() || later.isNotEmpty()) item(key = "thaw") { ThawCard(tonight, later, v.household, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             }
             if (shown.isNotEmpty()) item { CookGrid(shown, monday) { ids -> onPrepSession(ids, monday.toString(), sunday.toString()) } }
             items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
