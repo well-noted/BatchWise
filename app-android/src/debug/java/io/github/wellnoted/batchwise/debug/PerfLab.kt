@@ -93,7 +93,9 @@ class PerfLab : BroadcastReceiver() {
                     data = s.data.copy(ingredientMatches = (1..1500).associate { "invented ingredient $it" to foods[it % foods.size].id }),
                 )
             }
+            val t0 = System.nanoTime()
             store.replaceWith(snap)
+            Log.i(TAG, "seed: replaceWith took ${(System.nanoTime() - t0) / 1_000_000} ms")
             store.setMeta(SyncClient.META_LAST_SEQ, "1000")
             ThisPhone.set(store, InventedLibrary.PEOPLE.first().id)
             imagesDir.mkdirs()
@@ -102,6 +104,7 @@ class PerfLab : BroadcastReceiver() {
                 if (!f.exists()) photo(i, f)
                 store.setImagePath(r.id, f.path)
             }
+            Log.i(TAG, "seed: photos took ${(System.nanoTime() - t0) / 1_000_000} ms since the snapshot started")
             Log.i(TAG, "seed: ${snap.library.recipes.size} recipes, ${snap.library.foods.size} foods, ${snap.data.ingredientMatches.size} matches, ${snap.data.plan.size} plan entries, $photos photos")
         }
 
