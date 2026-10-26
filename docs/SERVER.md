@@ -334,14 +334,15 @@ The server lists only the tools a token's scopes allow.
 
 | Tool | Does |
 | --- | --- |
-| `get_household` | People, daily targets, diets, day templates (occasion ids), stores, dislikes |
+| `get_household` | People, daily targets, diets, whether each is a `child` and `avoidsAlcohol` (a child, or a restriction like No alcohol or Halal), day templates (occasion ids), stores, dislikes |
 | `set_dislikes` | Replace the household's dislikes (synced words like `mushroom` that keep recipes out of generated plans). Only at the user's request. |
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
 | `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
 | `list_pending_matches`, `confirm_ingredient_matches` | The decisions queue: names still needing a food, from recipes and the inventory together, with candidates' kcal, protein and category; confirm many at once. A confirmed name fills in every recipe line and inventory item with that name. |
 | `search_recipes`, `get_recipe` | Find dishes: one result per dish, with its `category` and `versions` (`category` filter). `get_recipe` with `people` returns each person's scaled portion, or the recipe scaled by servings (`mode: servings`) when it has no nutrition yet. |
 | `save_recipe`, `fork_recipe` | Create recipes or versioned modifications. `save_recipe` takes `variant_of`, `variant_label` and `category` to add a version of a dish. |
-| `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main or snack |
+| `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main, snack or drink. Drinks (cocktails, mocktails, smoothies, coffee drinks) are never planned as meals. |
+| `set_recipe_pairings` | Save the drinks that go with a recipe: `recipe_id`, `pairings` `[{name, note?, alcoholic?, recipe_id?}]`, and `add` (default false replaces the list; true adds to it, skipping names already there). A pairing that points at a drink recipe with alcohol in it is marked alcoholic. Applied or proposed as a `set_recipe_pairings` change; `get_recipe` shows the pairings. Agents suggest drinks only when asked, never alcohol for someone who avoids it, and always one without. |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |

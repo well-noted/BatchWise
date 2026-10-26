@@ -128,6 +128,18 @@ object UsdaFoods {
     }
 
     private val SHELLFISH_WORDS = Regex("""\b(shrimp|prawn|crab|lobster|crayfish|clam|oyster|mussel|scallop|squid|octopus)""", RegexOption.IGNORE_CASE)
+    /** Spirits, wine, beer and liqueurs. Whole words, so ginger, rump steak and kale aren't caught. */
+    private val ALCOHOL_WORDS = Regex(
+        """\b(alcoholic|wines?|beers?|ales?|lagers?|stouts?|ciders?|meads?|liquors?|liqueurs?|spirits?|vodka|rum|gin|whiske?y|bourbon|tequila|mezcal|""" +
+            """brandy|cognac|sake|soju|mirin|vermouth|sherry|marsala|champagne|prosecco|schnapps|amaretto|kahlua|triple sec|cointreau|limoncello|""" +
+            """absinthe|ouzo|grappa|bitters)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    /** Names that sound alcoholic but aren't, or hardly are. "Cider" alone is usually apple juice in the US, so only "hard cider" counts. */
+    private val NOT_ALCOHOL = Regex(
+        """\b(non-?alcoholic|alcohol-free|dealcoholi[sz]ed|vinegar|root beer|ginger beer|ginger ale|birch beer|(?<!hard )ciders?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val TREE_NUT_WORDS = Regex("""\b(almond|cashew|walnut|pecan|pistachio|hazelnut|filbert|macadamia|brazil ?nut|pine ?nut|chestnut)""", RegexOption.IGNORE_CASE)
     private val WHEAT_WORDS = Regex("""\b(wheat|flour|bread|pasta|spaghetti|macaroni|noodle|couscous|bulgur|semolina|cracker|tortilla, flour|bagel|croissant|biscuit|seitan)""", RegexOption.IGNORE_CASE)
     private val GLUTEN_FREE_GRAIN = Regex("""\b(rice|corn|potato|almond|coconut|tapioca|buckwheat|sorghum|quinoa|chickpea|oat) (flour|noodle|pasta|bread)""", RegexOption.IGNORE_CASE)
@@ -158,7 +170,7 @@ object UsdaFoods {
         if (Regex("""\b(soy|tofu|tempeh|edamame|miso|tamari)""").containsMatchIn(n)) t += SOY
         if (Regex("""\b(sesame|tahini)""").containsMatchIn(n)) t += SESAME
         if ("honey" in n) t += HONEY
-        if (Regex("""\b(wine|beer|liquor|vodka|rum|whiskey|gin|alcoholic)""").containsMatchIn(n)) t += ALCOHOL
+        if ((ALCOHOL_WORDS.containsMatchIn(n) || "alcoholic" in c) && !NOT_ALCOHOL.containsMatchIn(n) && !NOT_ALCOHOL.containsMatchIn(c)) t += ALCOHOL
         if (Regex("""\b(gelatin|lard|suet|tallow)""").containsMatchIn(n)) t += OTHER_ANIMAL
         return t
     }

@@ -329,7 +329,13 @@ class AssistantService(
             - Match each item to a food with search_foods, checking with get_foods when unsure; add_food for things the database lacks. Skip lines you can't read and say so.
             - Save every price from one photo with a single record_prices call (price per package, with the package size when shown). It goes to the household to confirm, so say it's waiting for approval.
 
-            Sorting the library into breakfast, main (lunch/dinner) and snack:
+            Drinks:
+            - Suggest drinks only when the user asks for them.
+            - Never suggest alcohol for anyone eating who avoids it (get_household shows avoidsAlcohol; it's always true for a child). Always include at least one drink without alcohol.
+            - When the user picks drinks for a recipe, save them with set_recipe_pairings (add=true keeps the ones already there), marking the ones with alcohol.
+            - A mixed drink can be saved as its own recipe with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
+
+            Sorting the library into breakfast, main (lunch/dinner), snack and drink:
             - Page through list_uncategorized (limit 50, then offset 50, 100, … until total is reached) and file each page with categorize_recipes, one call per category. Its guesses come from the title; check them against the title.
             - Don't use search_recipes for this: it finds dishes by words, not the whole library. Already-filed dishes don't need doing again unless the user says some are wrong.
             - Work through every page in one go, then say how many went where.

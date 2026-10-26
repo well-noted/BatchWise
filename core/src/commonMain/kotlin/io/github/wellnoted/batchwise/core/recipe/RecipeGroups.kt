@@ -111,11 +111,16 @@ object RecipeGroups {
  * Which part of the day a dish is for. It only decides where a recipe shows up
  * when browsing; any recipe can still be planned at any occasion, and is then
  * portioned for that occasion (a lunch-sized portion of a snack, say).
+ *
+ * [DRINK] is for cocktails, mocktails, smoothies and coffee drinks. It has no
+ * occasions, so the plan generator never picks a drink for a meal; drinks go
+ * with a meal as [DrinkPairing]s instead.
  */
 enum class MealCategory(val tag: String, val label: String, val occasionId: String, val occasions: Set<String>) {
     BREAKFAST("meal:breakfast", "Breakfast", "breakfast", setOf("breakfast")),
     MAIN("meal:main", "Lunch/Dinner", "dinner", setOf("lunch", "dinner")),
-    SNACK("meal:snack", "Snack", "snack1", setOf("snack", "snack1", "snack2", "snack3"));
+    SNACK("meal:snack", "Snack", "snack1", setOf("snack", "snack1", "snack2", "snack3")),
+    DRINK("meal:drink", "Drinks", "snack1", emptySet());
 
     companion object {
         private val BREAKFAST_WORDS = Regex(
@@ -126,24 +131,35 @@ enum class MealCategory(val tag: String, val label: String, val occasionId: Stri
             """\b(bites?|balls?|bars?|energy|dip|hummus|cookies?|brownies?|snacks?|popcorn|trail mix|crackers|muffins?|fat bombs?|chips|jerky)\b""",
             RegexOption.IGNORE_CASE,
         )
+        private val DRINK_WORDS = Regex(
+            """\b(cocktails?|mocktails?|margaritas?|sangria|spritz|spritzers?|mojitos?|martinis?|negronis?|daiquiris?|mimosas?|bellinis?|mules?|juleps?|highballs?|old fashioned|toddy|punch|lemonade|limeade|iced tea|sweet tea|chai|lattes?|cappuccinos?|macchiatos?|mochas?|frappes?|frappuccinos?|cold brew|hot chocolate|hot cocoa|eggnog|milkshakes?|protein shakes?|kombucha)\b""",
+            RegexOption.IGNORE_CASE,
+        )
 
         /** Set by a person or an agent with a `meal:` tag. */
         fun tagged(tags: Set<String>): MealCategory? = entries.firstOrNull { it.tag in tags }
 
-        /** The other app's export has no meal type, so untagged recipes are guessed from the title. */
+        /**
+         * The other app's export has no meal type, so untagged recipes are
+         * guessed from the title. Drinks are checked last, so a title that
+         * guessed snack or breakfast before still does (spritz cookies, a
+         * smoothie).
+         */
         fun guess(title: String): MealCategory = when {
             SNACK_WORDS.containsMatchIn(title) -> SNACK
             BREAKFAST_WORDS.containsMatchIn(title) -> BREAKFAST
+            DRINK_WORDS.containsMatchIn(title) -> DRINK
             else -> MAIN
         }
 
         fun of(tags: Set<String>, title: String) = tagged(tags) ?: guess(title)
 
-        /** "breakfast", "lunch/dinner", "main", "lunch", "dinner", "snack". */
+        /** "breakfast", "lunch/dinner", "main", "lunch", "dinner", "snack", "drink". */
         fun parse(s: String): MealCategory? = when (s.trim().lowercase().replace(" ", "")) {
             "breakfast" -> BREAKFAST
             "main", "lunch", "dinner", "lunch/dinner", "lunchdinner", "lunch&dinner" -> MAIN
             "snack", "snacks" -> SNACK
+            "drink", "drinks", "beverage", "beverages" -> DRINK
             else -> null
         }
 

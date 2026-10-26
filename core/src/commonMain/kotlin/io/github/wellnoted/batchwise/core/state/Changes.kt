@@ -19,6 +19,8 @@ import io.github.wellnoted.batchwise.core.inventory.ProcessStep
 import io.github.wellnoted.batchwise.core.inventory.Processes
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
+import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
@@ -104,6 +106,42 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("recipe-image:$recipeId")
         override fun inverse(before: Snapshot) = listOf(SetRecipeImage(recipeId, before.data.recipeImages[recipeId]))
+    }
+
+    /**
+     * Saves the drinks that go with a recipe: replaces its [Recipe.pairings]
+     * with [pairings], or with [add], puts them after the ones it has,
+     * skipping names already there (ignoring case). A missing recipe is left
+     * alone. Undo puts the list back as it was.
+     */
+    @Serializable @SerialName("set_recipe_pairings")
+    data class SetRecipePairings(val recipeId: String, val pairings: List<DrinkPairing>, val add: Boolean = false) : Change {
+        override val domain get() = Domain.RECIPES
+        override fun describe(): String {
+            val names = pairings.joinToString { it.name }
+            return when {
+                add -> "Pair recipe $recipeId with $names"
+                pairings.isEmpty() -> "Remove the drinks paired with recipe $recipeId"
+                else -> "Set the drinks for recipe $recipeId: $names"
+            }
+        }
+        override fun apply(s: Snapshot): Snapshot {
+            val i = s.library.recipes.indexOfFirst { it.id == recipeId }
+            if (i < 0) return s
+            val r = s.library.recipes[i]
+            val next = if (add) Drinks.merge(r.pairings, pairings) else Drinks.distinct(pairings)
+            if (next == r.pairings) return s
+            return s.copy(library = s.library.copy(recipes = s.library.recipes.toMutableList().also { it[i] = r.copy(pairings = next) }))
+        }
+        override fun keys(before: Snapshot) = setOf("recipe:$recipeId")
+        override fun inverse(before: Snapshot): List<Change> {
+            val was = before.library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
+            return listOf(SetRecipePairings(recipeId, was.pairings))
+        }
+        override fun wholeRecords(before: Snapshot): List<Change> {
+            val now = apply(before).library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
+            return if (now == before.library.recipes.firstOrNull { it.id == recipeId }) emptyList() else listOf(UpsertRecipe(now))
+        }
     }
 
     @Serializable @SerialName("upsert_food")

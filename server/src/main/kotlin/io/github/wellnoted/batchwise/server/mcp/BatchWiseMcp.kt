@@ -67,6 +67,8 @@ import io.github.wellnoted.batchwise.core.people.ActivityLevel
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.people.Sex
+import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
+import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
@@ -159,7 +161,8 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
 - To talk someone through cooking several planned recipes at once, use prep_session.
 - Recipes come in dishes: search_recipes returns one result per dish with its versions (diet or size variations, forks). To vary a dish, get_recipe it, change what differs and save it with save_recipe under a new id, with variant_of and variant_label.
-- A dish's category (breakfast, main or snack) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target.
+- A dish's category (breakfast, main, snack or drink) only decides where it shows when browsing. Any recipe can be planned for any occasion, and is then portioned for that occasion's target. Drinks are never planned as meals.
+- Drinks: suggest them only when the user asks. Never suggest alcohol for anyone eating who avoids it (get_household: avoidsAlcohol, which is always true for a child), and always include at least one drink without alcohol. When the user picks drinks for a recipe, save them with set_recipe_pairings (add=true to keep the ones already there) and mark the ones with alcohol. A mixed drink can be its own recipe: save_recipe with category drink and its ingredients linked to foods, so it draws on the inventory like any recipe; then pair it by its recipe_id.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
 - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
@@ -259,7 +262,7 @@ object BatchWiseMcp {
 
         return listOf(
             ToolDef(
-                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
+                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, whether each is a child and avoids alcohol (never suggest them alcohol), day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
@@ -272,6 +275,7 @@ object BatchWiseMcp {
                                 put("dailyKcal", t.kcal.round()); put("proteinG", t.proteinG.round()); put("carbsG", t.carbsG.round()); put("fatG", t.fatG.round())
                                 put("macroProfile", person.macroProfile.name)
                                 put("restrictions", person.restrictions.joinToString { "${it.rule.name} (${it.severity.name.lowercase()})" })
+                                put("child", person.child); put("avoidsAlcohol", person.avoidsAlcohol)
                                 put("defaultDayTemplate", h.schedules[person.id]?.defaultTemplateId ?: "standard")
                             }
                         }
@@ -334,12 +338,12 @@ object BatchWiseMcp {
                 schema = {
                     prop("query", "string", "Words to match, e.g. 'chicken rice'")
                     prop("tag", "string", "Only recipes with this tag")
-                    prop("category", "string", "Only dishes filed (or guessed) as breakfast, main (lunch/dinner) or snack")
+                    prop("category", "string", "Only dishes filed (or guessed) as breakfast, main (lunch/dinner), snack or drink")
                     prop("limit", "integer", "Max dishes (default 20, at most 200)")
                     prop("offset", "integer", "Skip this many dishes, for the next page (default 0)")
                 },
             ) { a ->
-                val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main or snack") }
+                val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main, snack or drink") }
                 ApiJson.encodeToJsonElement(
                     ListSerializer(DishView.serializer()),
                     service.searchDishes(a.strOrNull("query"), a.strOrNull("tag"), category, a.int("limit") ?: 20, a.int("offset") ?: 0),
@@ -347,7 +351,7 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "list_uncategorized",
-                "Dishes with no category on any version, so browsing files them by a guess from the title. Each comes with that guess. Work through them with categorize_recipes.",
+                "Dishes with no category on any version, so browsing files them by a guess from the title (breakfast, main, snack or drink). Each comes with that guess. Work through them with categorize_recipes.",
                 Domain.RECIPES, Access.READ, readOnly = true,
                 schema = { prop("limit", "integer", "Max dishes (default 50)"); prop("offset", "integer", "Skip this many (default 0)") },
             ) { a ->
@@ -359,23 +363,23 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "categorize_recipes",
-                "File dishes under breakfast, main (lunch/dinner) or snack, or 'none' to go back to the title guess. Applies to every version of each dish, as one change.",
+                "File dishes under breakfast, main (lunch/dinner), snack or drink (cocktails, mocktails, smoothies, coffee drinks), or 'none' to go back to the title guess. Applies to every version of each dish, as one change.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
                     stringArray("recipe_ids", "Recipe ids (any version of each dish)")
-                    prop("category", "string", "breakfast, main, snack or none")
+                    prop("category", "string", "breakfast, main, snack, drink or none")
                 },
                 required = listOf("recipe_ids", "category"),
             ) { a ->
                 val raw = a.str("category")
                 val category = if (raw.equals("none", ignoreCase = true)) null
-                else MealCategory.parse(raw) ?: throw ToolInputException("category is breakfast, main, snack or none")
+                else MealCategory.parse(raw) ?: throw ToolInputException("category is breakfast, main, snack, drink or none")
                 val result = service.categorize(p, a.strings("recipe_ids"), category)
                 result?.let { ApiJson.encodeToJsonElement(SubmitResult.serializer(), it) }
                     ?: buildJsonObject { put("status", "unchanged"); put("message", "Those dishes are already filed that way") }
             },
             ToolDef(
-                "get_recipe", "Full recipe. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
+                "get_recipe", "Full recipe, with the drinks saved to go with it (pairings) and whether it has alcohol in it. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
                 Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("id", "string", "Recipe id")
@@ -387,7 +391,19 @@ object BatchWiseMcp {
             ) { a ->
                 val recipe = service.recipe(a.str("id"))
                 buildJsonObject {
-                    put("recipe", ApiJson.encodeToJsonElement(Recipe.serializer(), recipe))
+                    put("recipe", ApiJson.encodeToJsonElement(Recipe.serializer(), recipe.copy(pairings = emptyList())))
+                    put("alcoholic", Drinks.isAlcoholic(recipe, service.catalog()))
+                    if (recipe.pairings.isNotEmpty()) putJsonArray("pairings") {
+                        recipe.pairings.forEach { d ->
+                            addJsonObject {
+                                put("name", d.name); d.note?.let { put("note", it) }; put("alcoholic", d.alcoholic)
+                                d.recipeId?.let { id ->
+                                    put("recipeId", id)
+                                    put("recipeTitle", service.snapshot.library.recipes.firstOrNull { it.id == id }?.title ?: "(recipe no longer there)")
+                                }
+                            }
+                        }
+                    }
                     val people = a.strings("people")
                     if (people.isNotEmpty()) {
                         val (ep, problems) = service.portions(recipe.id, people, a.strOrNull("date") ?: today(), a.strOrNull("occasion") ?: "dinner")
@@ -397,18 +413,18 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
-                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original.",
+                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original. A recipe saved without pairings keeps the drinks it had; change those with set_recipe_pairings.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
                     putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}] (one short action each, no amounts), tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
                     prop("variant_of", "string", "Id of the recipe this is a variation of (dairy-free, higher protein…). It then shows as a version of that dish. Give the variation its own id.")
                     prop("variant_label", "string", "Short name for the variation, e.g. 'Dairy-free'")
-                    prop("category", "string", "breakfast, main (lunch/dinner) or snack. A variation defaults to its original's.")
+                    prop("category", "string", "breakfast, main (lunch/dinner), snack or drink. A variation defaults to its original's.")
                 },
                 required = listOf("recipe"),
             ) { a ->
                 val recipe = decodeRecipe(a.obj("recipe") ?: throw ToolInputException("recipe object is required"))
-                val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main or snack") }
+                val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main, snack or drink") }
                 ApiJson.encodeToJsonElement(
                     SubmitResult.serializer(),
                     service.saveRecipe(p, recipe, a.strOrNull("variant_of"), a.strOrNull("variant_label"), category),
@@ -471,6 +487,49 @@ object BatchWiseMcp {
                     put("recipeId", recipe.id)
                     put("sha256", stored.sha256)
                     put("result", submit("Set the photo of ${recipe.title}", Change.SetRecipeImage(recipe.id, stored.sha256)))
+                }
+            },
+            ToolDef(
+                "set_recipe_pairings",
+                "Save the drinks that go with a recipe, so the app shows them on it without asking again. Replaces its drinks, or with add=true adds to them (a name already there is skipped). " +
+                    "Mark each drink with alcohol as alcoholic, and always include one without. Point at a drink recipe with recipe_id when there is one. An empty list without add removes them all.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("recipe_id", "string", "The recipe the drinks go with")
+                    putJsonObject("pairings") {
+                        put("type", "array")
+                        put("description", "Drinks: [{name, note? (why it goes with the dish), alcoholic? (default false), recipe_id? (a drink recipe)}]")
+                        putJsonObject("items") {
+                            put("type", "object")
+                            putJsonObject("properties") {
+                                prop("name", "string", "e.g. 'Dry riesling' or 'Ginger lime spritz'")
+                                prop("note", "string", "One short line on why it goes with the dish")
+                                prop("alcoholic", "boolean", "True when it has alcohol in it")
+                                prop("recipe_id", "string", "Id of a drink recipe for it, if there is one")
+                            }
+                            putJsonArray("required") { add(JsonPrimitive("name")) }
+                        }
+                    }
+                    prop("add", "boolean", "Add to the drinks already saved instead of replacing them (default false)")
+                },
+                required = listOf("recipe_id", "pairings"),
+            ) { a ->
+                val recipe = service.recipe(a.str("recipe_id"))
+                val pairings = (a.array("pairings") ?: throw ToolInputException("pairings is a list of drinks: [{name, note?, alcoholic?, recipe_id?}]")).map { el ->
+                    val o = el as? JsonObject ?: throw ToolInputException("each pairing is an object with a name")
+                    val d = Args(o)
+                    DrinkPairing(
+                        name = d.strOrNull("name")?.trim() ?: throw ToolInputException("each pairing needs a name"),
+                        note = d.strOrNull("note")?.trim(),
+                        alcoholic = d.bool("alcoholic") ?: false,
+                        recipeId = d.strOrNull("recipe_id"),
+                    )
+                }
+                val result = service.setPairings(p, recipe.id, pairings, a.bool("add") ?: false)
+                buildJsonObject {
+                    put("recipeId", recipe.id)
+                    putJsonArray("pairings") { service.recipe(recipe.id).pairings.forEach { add(ApiJson.encodeToJsonElement(DrinkPairing.serializer(), it)) } }
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
                 }
             },
             ToolDef(
