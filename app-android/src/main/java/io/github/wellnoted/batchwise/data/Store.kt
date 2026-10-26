@@ -22,6 +22,7 @@ import io.github.wellnoted.batchwise.db.Match_review
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -99,8 +100,30 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     private val dropped = ThreadLocal.withInitial { mutableSetOf<Cached<*>>() }
     private val writeDepth = ThreadLocal.withInitial { 0 }
 
+    private val batchDepth = ThreadLocal.withInitial { 0 }
+    private val batchChanged = ThreadLocal.withInitial { false }
+
     private fun changed() {
-        _changes.value++
+        if (batchDepth.get() > 0) batchChanged.set(true) else _changes.update { it + 1 }
+    }
+
+    /**
+     * Runs [block] with one [changes] tick for all its writes, at the end,
+     * rather than one per write. Only writes on this thread wait: a person's
+     * edit on another thread still shows at once. A sync applies each page of
+     * events this way, so open screens reload once a page instead of twice an event.
+     */
+    fun <T> batched(block: () -> T): T {
+        batchDepth.set(batchDepth.get() + 1)
+        try {
+            return block()
+        } finally {
+            batchDepth.set(batchDepth.get() - 1)
+            if (batchDepth.get() == 0 && batchChanged.get()) {
+                batchChanged.set(false)
+                _changes.update { it + 1 }
+            }
+        }
     }
 
     /** Called on each write that changes what [cache] was worked out from. */

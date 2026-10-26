@@ -135,6 +135,22 @@ class StoreCacheTest {
     }
 
     @Test
+    fun batchedWritesTickOnceAndOnlyHoldBackTheirOwnThread() {
+        val s = memoryStore()
+        val v0 = s.changes.value
+        s.batched {
+            s.setMeta("a", "1")
+            s.commit("Plan", listOf(Change.SetDislikes(listOf("olives"))))
+            assertEquals(v0, s.changes.value)
+            // An edit made meanwhile on another thread shows at once.
+            kotlin.concurrent.thread { s.setMeta("b", "2") }.join()
+            assertEquals(v0 + 1, s.changes.value)
+        }
+        assertEquals(v0 + 2, s.changes.value)
+        assertEquals("1", s.meta("a"))
+    }
+
+    @Test
     fun aLoadOverlappingAWriteIsNotKept() {
         var source = "old"
         lateinit var cached: Cached<String>
