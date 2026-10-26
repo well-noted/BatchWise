@@ -91,6 +91,8 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
                 HorizontalDivider()
                 ShowEveryonesLeftoversSetting()
                 HorizontalDivider()
+                DrinkSettings()
+                HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("Import another app's export") },
                     supportingContent = { Text("$recipes recipes on this phone") },

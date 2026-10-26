@@ -698,6 +698,28 @@ private fun AddItemSheet(scanned: Scanned?, onScan: () -> Unit, onDismiss: () ->
     }
 }
 
+/**
+ * Drink pairings: off unless turned on, and alcohol only with its own switch.
+ * Both are this phone's, so they suit whoever uses it.
+ */
+@Composable
+internal fun DrinkSettings() {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val state by rememberQuery { Triple(io.github.wellnoted.batchwise.data.Drinks.on(store), io.github.wellnoted.batchwise.data.Drinks.alcoholSetting(store), io.github.wellnoted.batchwise.data.Drinks.personAvoidsAlcohol(store)) }
+    val (on, alcohol, avoids) = state ?: return
+    ListItem(
+        headlineContent = { Text("Drink pairings") },
+        supportingContent = { Text("On this phone. Suggests a drink to go with a recipe.") },
+        trailingContent = { Switch(on, { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setOn(c.store, v) } }) },
+    )
+    if (on) ListItem(
+        headlineContent = { Text("Include alcoholic drinks") },
+        supportingContent = { Text(if (avoids) "Off, because this phone's person avoids alcohol." else "Off, only coffee, tea, juice and other non-alcoholic drinks are suggested.") },
+        trailingContent = { Switch(alcohol && !avoids, { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setAlcohol(c.store, v) } }, enabled = !avoids) },
+    )
+}
+
 /** "Show everyone's leftovers": a per-phone setting for whoever does the main cooking. */
 @Composable
 internal fun ShowEveryonesLeftoversSetting() {

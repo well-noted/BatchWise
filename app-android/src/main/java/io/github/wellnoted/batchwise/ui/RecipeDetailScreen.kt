@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material.icons.outlined.WineBar
+import androidx.compose.material.icons.outlined.LocalCafe
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -245,8 +246,13 @@ fun RecipeDetailScreen(
         m?.recipe?.title ?: "Recipe", onBack,
         actions = {
             m?.let { d ->
-                // Opens the assistant with the question filled in, to send or change.
-                IconButton(onClick = { onAsk(wineQuestion(d.recipe)) }) { Icon(Icons.Outlined.WineBar, "Suggest a wine") }
+                // Only with drink pairings on (Profile). Opens the assistant with the question filled in, to send or change.
+                val drinks by rememberQuery { io.github.wellnoted.batchwise.data.Drinks.on(store) to io.github.wellnoted.batchwise.data.Drinks.alcohol(store) }
+                drinks?.takeIf { it.first }?.let { (_, alcohol) ->
+                    IconButton(onClick = { onAsk(io.github.wellnoted.batchwise.data.Drinks.question(d.recipe, d.category, alcohol)) }) {
+                        Icon(if (alcohol) Icons.Outlined.WineBar else Icons.Outlined.LocalCafe, "Suggest a drink")
+                    }
+                }
             }
         },
     ) { pad ->
@@ -761,9 +767,4 @@ private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
     }
 }
 
-/** "Suggest a wine pairing for Chicken traybake (chicken breast, onion, …)." The main ingredients help the pairing. */
-internal fun wineQuestion(r: Recipe): String {
-    val main = r.ingredients.filter { it.role != Role.FIXED && it.role != Role.FLAVOR }.ifEmpty { r.ingredients }.take(6).joinToString { it.name.lowercase() }
-    return "Suggest a wine pairing for ${r.title}" + (if (main.isNotEmpty()) " ($main)" else "") +
-        ". Give one or two options at different prices, and a non-alcoholic one."
-}
+
