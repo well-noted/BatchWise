@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.Thaw
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,11 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
     var personId by rememberSaveable { mutableStateOf<String?>(null) }
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }
+    // Today only: what goes from the freezer to the fridge tonight, for the next week's meals.
+    val tonight by rememberQuery(dateText) {
+        val today = Dates.today()
+        if (dateText != today.toString()) emptyList() else Thaw.tonight(Thaw.load(store, catalog, today.toString(), today.plusDays(7).toString()), today.toString())
+    }
 
     ScreenScaffold(
         dayTitle(date),
@@ -126,6 +132,9 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     Triple("Fat", eaten.fatG, target.fatG),
                     Triple("Carbs", eaten.carbsTotalG, target.carbsG),
                 ))
+            }
+            tonight?.takeIf { it.isNotEmpty() }?.let { steps ->
+                item(key = "thaw") { ThawCard(steps, emptyMap(), v.household, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             }
             if (meals.isEmpty()) item {
                 EmptyState("Nothing planned", "Tap + to add a meal, or plan the week from the Week tab.", Modifier.padding(top = 24.dp))

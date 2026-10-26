@@ -42,6 +42,8 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.steps.Phase
 import io.github.wellnoted.batchwise.data.Cook
+import io.github.wellnoted.batchwise.data.Thaw
+import io.github.wellnoted.batchwise.core.inventory.ThawStep
 import io.github.wellnoted.batchwise.data.PlanView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,7 +67,13 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
         // Core leaves cooked meals out of the session; the phone lists those recipes as ticked off.
         val portioned = entries.filter { it.cookedOn != null }.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }
             .distinct().filter { it in recipeIds }.mapNotNull(store::recipe).map { it.title }
-        Triple(PrepSession.build(recipeIds, from, to, entries, store::recipe, store.household() ?: Household(), catalog), store.household() ?: Household(), Triple(WeightUnits.of(store), store.avatars(), portioned))
+        val session = PrepSession.build(recipeIds, from, to, entries, store::recipe, store.household() ?: Household(), catalog)
+        // Frozen things this session's meals need out of the freezer.
+        val ids = session.recipes.flatMap { r -> r.entries.map { it.id } }.toSet()
+        val today = Dates.today().toString()
+        val thaw = if (ids.isEmpty() || to < today) emptyList()
+        else Thaw.load(store, catalog, maxOf(from, today), to).steps.filter { st -> st.meals.any { it.entryId in ids } }
+        SessionData(session, store.household() ?: Household(), WeightUnits.of(store), store.avatars(), portioned, thaw)
     }
     var cookNotes by remember { mutableStateOf(emptyList<String>()) }
     val c = appContainer()
@@ -74,8 +82,8 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     var portioning by rememberSaveable { mutableStateOf<String?>(null) }
 
     ScreenScaffold("Prep session", onBack) { pad ->
-        val (s, household, extra) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        val (units, avatars, portionedTitles) = extra
+        val d = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        val (s, household, units, avatars, portionedTitles) = d
         val color = s.recipes.mapIndexed { i, r -> r.recipe.id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
         fun tick(key: String) { if (key in done) done.remove(key) else done.add(key) }
         fun amount(q: io.github.wellnoted.batchwise.core.units.Quantity?) = q?.let { Measures.amount(it, units) }
@@ -121,6 +129,11 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                         AssistChip({ portioning = r.recipe.id }, label = { Text("Portion this recipe") }, leadingIcon = { Icon(Icons.Outlined.Scale, null) })
                     }
                 }
+            }
+
+            if (d.thaw.isNotEmpty()) {
+                item { Section("Take out of the freezer") }
+                items(d.thaw, key = { "thaw/" + it.itemId + it.neededBy }) { ThawRow(it, household) }
             }
 
             // Everything to have out on the counter.
@@ -226,3 +239,13 @@ private fun CheckRow(checked: Boolean, onToggle: () -> Unit, content: @Composabl
 private fun minutes(m: Int) = if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
 
 private fun clock(m: Int) = "${m / 60}:${(m % 60).toString().padStart(2, '0')}"
+
+private data class SessionData(
+    val session: PrepSession,
+    val household: Household,
+    val units: WeightUnits,
+    val avatars: Map<String, String>,
+    /** Recipes in the session already portioned, by title. */
+    val portioned: List<String>,
+    val thaw: List<ThawStep>,
+)

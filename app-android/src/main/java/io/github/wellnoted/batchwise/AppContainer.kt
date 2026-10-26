@@ -59,6 +59,7 @@ class AppContainer(context: Context) {
             // Dislikes kept on this phone in earlier builds become household data.
             runCatching { io.github.wellnoted.batchwise.data.PlanGenerator.migrateLocalDislikes(store) }
         }.start()
+        io.github.wellnoted.batchwise.data.ThawWorker.schedule(app)
         if (syncConfigured()) {
             SyncWorker.schedulePeriodic(app)
             SyncWorker.soon(app, 0)

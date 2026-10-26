@@ -13,6 +13,9 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.core.inventory.ThawPlan
+import java.time.LocalTime
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -57,14 +60,16 @@ object Cook {
     /**
      * [plan]'s changes with [people] eating a portion now, in the same batch so
      * one undo covers both. Someone with the meal planned on [on] has it marked
-     * eaten (it was never boxed up); anyone else's comes out of their new
+     * eaten (it was never boxed up), the one nearest [nowMinute] (minutes after
+     * midnight) when there are several; anyone else's comes out of their new
      * container, fridge first.
      */
-    fun withEatingNow(plan: CookPlan, people: Set<String>, entries: List<PlanEntry>, on: IsoDate): CookPlan {
+    fun withEatingNow(plan: CookPlan, people: Set<String>, entries: List<PlanEntry>, on: IsoDate, nowMinute: Int = LocalTime.now().let { it.hour * 60 + it.minute }): CookPlan {
         var changes = plan.changes
         var leftovers = plan.leftovers
         for (pid in people) {
-            val today = entries.firstOrNull { it.date == on && it.attendees.any { a -> a.personId == pid } }
+            val today = entries.filter { it.date == on && it.attendees.any { a -> a.personId == pid } }
+                .minByOrNull { abs(ThawPlan.mealMinute(it.occasionId) - nowMinute) }
             if (today != null) {
                 changes = changes + Change.SetEaten(today.id, pid, on, true)
                 continue

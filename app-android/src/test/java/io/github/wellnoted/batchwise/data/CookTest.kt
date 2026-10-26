@@ -94,10 +94,10 @@ class CookTest {
         val entries = store.planEntries(monday, tuesday)
         val mon = entries.first { it.date == monday }
         // Cooked on Sunday: both days go in containers, so A's "eating now" comes out of A's; on Monday B's is today's meal.
-        val sunday = Cook.withEatingNow(Cook.plan(store, catalog, entries.map { it.id }, "2026-10-25"), setOf("a"), entries, "2026-10-25")
+        val sunday = Cook.withEatingNow(Cook.plan(store, catalog, entries.map { it.id }, "2026-10-25"), setOf("a"), entries, "2026-10-25", nowMinute = 18 * 60)
         assertEquals(1.0, sunday.leftovers.single { it.personId == "a" }.quantity!!.amount, "two of A's meals were boxed, one is eaten now")
 
-        val plan = Cook.withEatingNow(Cook.plan(store, catalog, entries.map { it.id }, monday), setOf("a", "b"), entries, monday)
+        val plan = Cook.withEatingNow(Cook.plan(store, catalog, entries.map { it.id }, monday), setOf("a", "b"), entries, monday, nowMinute = 18 * 60)
         Cook.commit(store, plan, "Cooked")
         assertEquals(setOf(mon.id to "a", mon.id to "b"), store.eaten(monday, monday))
         assertEquals(2, store.inventory().count { it.isLeftover }, "Tuesday's containers are untouched")
@@ -112,5 +112,16 @@ class CookTest {
         assertNull(box.personId, "anyone's")
         assertEquals(1.0, box.quantity!!.amount, "2 servings, one eaten now")
         assertEquals("1 container in the fridge", Cook.madeText(plan))
+    }
+
+    @Test
+    fun eatingNowPicksTodaysMealNearestTheTime() {
+        val (store, catalog) = setUp()
+        Planning.saveAll(store, listOf(Planning.entry(monday, "lunch", "stew", listOf(Attendee("a")))), "Lunch too")
+        val entries = store.planEntries(monday, tuesday)
+        val lunch = entries.first { it.occasionId == "lunch" }
+        val plan = Cook.withEatingNow(Cook.plan(store, catalog, entries.map { it.id }, monday), setOf("a"), entries, monday, nowMinute = 12 * 60 + 30)
+        Cook.commit(store, plan, "Cooked")
+        assertEquals(setOf(lunch.id to "a"), store.eaten(monday, monday), "eating at half past twelve is lunch, not dinner")
     }
 }
