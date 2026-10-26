@@ -92,5 +92,6 @@ object InventoryStock {
             )
         }
 
-    internal fun fmt(x: Double): String = if (x % 1.0 == 0.0) x.toLong().toString() else (kotlin.math.round(x * 100) / 100).toString()
+    /** 2, 0.5, 1.33: amounts the way people write them. */
+    fun fmt(x: Double): String = if (x % 1.0 == 0.0) x.toLong().toString() else (kotlin.math.round(x * 100) / 100).toString()
 }

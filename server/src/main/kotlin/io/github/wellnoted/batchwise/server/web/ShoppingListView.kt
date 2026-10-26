@@ -12,6 +12,8 @@ data class ShoppingListView(
     val problems: List<String>,
     /** Staples kept at home, never bought. */
     val onHand: List<String> = emptyList(),
+    /** About the list as a whole, e.g. meals left out because they're already cooked. */
+    val notes: List<String> = emptyList(),
 ) {
     @Serializable
     data class Line(
@@ -26,6 +28,8 @@ data class ShoppingListView(
         val notes: List<String> = emptyList(),
         /** Ids of the hand-added items in this line, for removing them. */
         val extraIds: List<String> = emptyList(),
+        /** What's at home that didn't cover it: "1 opened at home", "running low at home". */
+        val atHome: List<String> = emptyList(),
     )
 
     companion object {
@@ -42,6 +46,7 @@ data class ShoppingListView(
                             pantryCheck = i.pantryCheck,
                             notes = i.notes,
                             extraIds = i.sources.filter { it.startsWith("extra:") }.map { it.removePrefix("extra:") },
+                            atHome = i.atHome,
                         )
                     }
                 }
@@ -49,6 +54,7 @@ data class ShoppingListView(
             coveredByInventory = result.list.coveredByInventory,
             problems = result.problems.map { it.describe() },
             onHand = result.list.onHand,
+            notes = result.notes,
         )
     }
 }

@@ -15,10 +15,15 @@ import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.matching.RecipeMatching
 import io.github.wellnoted.batchwise.server.foods.CompositeCatalog
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
+import io.github.wellnoted.batchwise.server.foods.ProductLookup
 import io.github.wellnoted.batchwise.core.household.EntryPortions
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDates
+import io.github.wellnoted.batchwise.core.inventory.InventoryMigration
+import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
+import io.github.wellnoted.batchwise.core.planning.PlanPantry
+import io.github.wellnoted.batchwise.core.planning.PlannedLeftover
 import io.github.wellnoted.batchwise.core.planning.PlanGenerator
 import io.github.wellnoted.batchwise.core.planning.PlanRequest
 import io.github.wellnoted.batchwise.core.planning.RecipeCandidate
@@ -38,7 +43,6 @@ import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.shopping.ShoppingList
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
-import io.github.wellnoted.batchwise.core.shopping.Stock
 import io.github.wellnoted.batchwise.server.auth.Access
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.core.state.SyncBatch
@@ -170,7 +174,12 @@ data class MatchReport(
     val proposalId: String? = null,
 )
 
-data class PlanShoppingList(val list: ShoppingList, val problems: List<PlanProblem>)
+data class PlanShoppingList(
+    val list: ShoppingList,
+    val problems: List<PlanProblem>,
+    /** About the list as a whole, e.g. meals left out because they're already cooked. */
+    val notes: List<String> = emptyList(),
+)
 
 /** The body of create_plan and `POST /api/plan/generate`. Give [days], or [from] and [to]. */
 @Serializable
@@ -186,6 +195,10 @@ data class CreatePlanBody(
     @SerialName("favorites_first") val favoritesFirst: Boolean = true,
     @SerialName("max_prep_minutes") val maxPrepMinutes: Int? = null,
     val seed: Long = 0,
+    /** Prefer recipes that use what's at home, most of all what goes off soon. */
+    @SerialName("use_inventory") val useInventory: Boolean = true,
+    /** Fill meals from leftover containers nobody has planned yet before cooking anything new. */
+    @SerialName("use_leftovers") val useLeftovers: Boolean = true,
     /** Recipe ids to prefer. Favourites live on each phone, so the caller passes them. */
     val favorites: List<String> = emptyList(),
     /** Save the plan; false (the default) only previews it. */
@@ -202,7 +215,7 @@ data class CreatePlanBody(
         require(occasions.isNotEmpty()) { "occasions is empty" }
         require(people.isNotEmpty()) { "people is empty: give each person's occasions, e.g. {\"thomas\": [\"lunch\", \"dinner\"]}" }
         require(portionsPerCook in 1..7) { "portions_per_cook is 1 to 7" }
-        return PlanRequest(range, occasions, people, portionsPerCook, keepExisting, favoritesFirst, maxPrepMinutes, seed)
+        return PlanRequest(range, occasions, people, portionsPerCook, keepExisting, favoritesFirst, maxPrepMinutes, seed, useInventory, useLeftovers)
     }
 
     companion object {
@@ -222,6 +235,8 @@ data class PlanChunkView(
     val title: String,
     /** Other recipes that fit the same people, best first. */
     val alternatives: List<RecipeChoice>,
+    /** Things at home it uses up before they go off. */
+    val usesUp: List<String> = emptyList(),
 )
 
 /** A generated plan as agents and other clients see it, and what saving it did. */
@@ -229,6 +244,8 @@ data class PlanChunkView(
 data class PlanPreview(
     val request: PlanRequest,
     val chunks: List<PlanChunkView>,
+    /** Meals eaten from leftover containers already cooked. */
+    val leftovers: List<PlannedLeftover> = emptyList(),
     val notes: List<String>,
     /** How many plan entries saving it writes. */
     val entries: Int,
@@ -250,11 +267,16 @@ class BatchWiseService(
     private val clock: Clock = Clock.systemUTC(),
     /** Where [usda] was expected, for the warning when it's missing. */
     private val foodsDbPath: java.nio.file.Path? = null,
+    /** Barcode lookups (Open Food Facts), or null when they're off. */
+    val products: ProductLookup? = null,
 ) {
 
     val snapshot: Snapshot get() = store.snapshot
 
     private fun now() = clock.instant().toString()
+
+    /** Today on the server's clock, for stamping inventory dates. */
+    fun today(): IsoDate = java.time.LocalDate.now(clock).toString()
 
     // ---- Writes ----
 
@@ -327,6 +349,23 @@ class BatchWiseService(
         return SubmitResult("applied", changes = e.changes, auditId = e.id, seq = e.seq)
     }
 
+    /**
+     * Brings inventory saved by earlier versions up to date (core
+     * InventoryMigration): items get the date of their first recorded change,
+     * and counts at zero become out. Committed as an ordinary audited event,
+     * so phones get it through sync and it can be undone. Null when nothing
+     * needs it, so it runs at every start.
+     */
+    suspend fun migrateInventory(): io.github.wellnoted.batchwise.server.store.AuditEvent? {
+        val firstSeen = HashMap<String, String>()
+        for (e in store.auditIndex) for (k in e.keys) if (k.startsWith("inventory:")) firstSeen.putIfAbsent(k.removePrefix("inventory:"), e.at.take(10))
+        val changes = InventoryMigration.changes(snapshot.data.inventory, { id -> firstSeen[id]?.takeIf { ISO_DAY.matches(it) } })
+        if (changes.isEmpty()) return null
+        return store.commit("server", "BatchWise server", "Date inventory items from their history", changes, now())
+    }
+
+    private val ISO_DAY = Regex("""\d{4}-\d{2}-\d{2}""")
+
     // ---- Sync (see docs/SYNC.md) ----
 
     suspend fun syncSnapshot(principal: Principal): SyncSnapshot {
@@ -358,7 +397,8 @@ class BatchWiseService(
         val now = snapshot
         push.batches.forEachIndexed { i, batch ->
             require(batch.changes.isNotEmpty()) { "batch $i is empty" }
-            val keys = batch.changes.flatMap { it.keys(now) }.toSet()
+            // Mergeable changes (one can used, a level set) apply on top of whatever else happened.
+            val keys = batch.changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
             val touching = others.filter { it.keys.any(keys::contains) }
             val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
             val newest = touching.maxByOrNull { it.at }
@@ -698,7 +738,7 @@ class BatchWiseService(
         val changes = pairs.map { (name, foodId) ->
             val food = catalog.food(foodId) ?: throw NotFoundException("food $foodId (for '$name')")
             Change.RememberMatch(name, food.id, food.name, food.defaultRole)
-        }
+        } + inventoryLinks(principal, pairs)
         val summary = if (pairs.size == 1) "Match '${pairs[0].first}'" else "Match ${pairs.size} ingredient names"
         return submit(principal, summary, changes)
     }
@@ -749,9 +789,10 @@ class BatchWiseService(
         val days = req.days.toSet()
         val recent = PlanGenerator.recentWindow(req.days)?.let { (from, to) -> s.data.plan.filter { it.date in from..to } }.orEmpty()
         val byId = s.library.recipes.associateBy { it.id }
+        val catalog = catalog(s)
         return PlanGenerator.generate(
-            s.library.recipes.map(RecipeCandidate::of), byId::get, catalog(s), s.data.household,
-            favorites, s.data.plan.filter { it.date in days }, recent, req,
+            s.library.recipes.map(RecipeCandidate::of), byId::get, catalog, s.data.household,
+            favorites, s.data.plan.filter { it.date in days }, recent, req, PlanPantry.of(s, catalog, today()),
         )
     }
 
@@ -761,17 +802,19 @@ class BatchWiseService(
      */
     suspend fun createPlan(principal: Principal, body: CreatePlanBody): PlanPreview {
         listOf(Domain.PLAN, Domain.RECIPES, Domain.HOUSEHOLD).forEach { requireRead(principal, it) }
-        val req = body.request()
+        // Planning around the inventory needs to see it; without access, plan as if the kitchen were bare.
+        val req = body.request().let { r -> if (principal.can(Domain.INVENTORY, Access.READ)) r else r.copy(useInventory = false, useLeftovers = false) }
         val household = snapshot.data.household
         req.people.keys.forEach { id -> require(household.person(id) != null) { "no person '$id'; get_household lists the household" } }
         val plan = generatePlan(req, body.favorites.toSet())
         val titles = snapshot.library.recipes.associate { it.id to it.title }
-        val result = if (body.apply && plan.chunks.isNotEmpty()) submit(principal, plan.summary(), plan.changes()) else null
+        val result = if (body.apply && plan.entries().isNotEmpty()) submit(principal, plan.summary(), plan.changes()) else null
         return PlanPreview(
             request = req,
             chunks = plan.chunks.map { c ->
-                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) })
+                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) }, c.usesUp)
             },
+            leftovers = plan.leftovers,
             notes = plan.notes,
             entries = plan.entries().size,
             status = result?.status ?: if (body.apply) "nothing to apply" else "preview",
@@ -813,20 +856,28 @@ class BatchWiseService(
         return snapshot.data.plan.filter { it.date in from..to }.sortedWith(compareBy({ it.date }, { it.occasionId }))
     }
 
+    /**
+     * The list for meals planned from [from] to [to], plus hand-added items
+     * and regulars running low. With [subtractInventory], what's at home
+     * offsets recipe needs (see core InventoryStock) and meals already cooked
+     * are left out, since their ingredients are used.
+     */
     fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true): PlanShoppingList {
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
-        val demands = calculator(s).demands(plan(from, to), problems) +
-            s.data.extras.filter { it.appliesTo(from, to) }.map { it.toDemand() }
+        val planned = plan(from, to)
+        val entries = if (subtractInventory) planned.filter { it.cookedOn == null } else planned
+        val demands = calculator(s).demands(entries, problems) +
+            s.data.extras.filter { it.appliesTo(from, to) }.map { it.toDemand() } +
+            InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches)
         val catalog = catalog(s)
-        val stock = s.data.inventory.mapNotNull { item ->
-            val food = item.foodId?.let(catalog::food) ?: return@mapNotNull null
-            item.quantity?.let(food::grams)?.let { Stock(food.id, it) }
-        }
+        val stock = InventoryStock.of(s.data.inventory, catalog, s.data.ingredientMatches)
         val list = ShoppingListBuilder(catalog).build(
             demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
         )
-        return PlanShoppingList(list, problems)
+        val cooked = planned.size - entries.size
+        val notes = if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()
+        return PlanShoppingList(list, problems, notes)
     }
 
     /**

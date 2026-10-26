@@ -28,6 +28,8 @@ data class Config(
     val walmart: WalmartIoConfig? = null,
     /** Local agent CLIs the phone can chat with. Both are off unless a path is set. */
     val assistant: AssistantConfig = AssistantConfig(),
+    /** Look barcodes up on Open Food Facts (only the barcode is sent). */
+    val barcodeLookups: Boolean = true,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -46,6 +48,7 @@ data class Config(
             serverName = env["BATCHWISE_NAME"]?.takeIf { it.isNotBlank() } ?: "BatchWise",
             walmart = WalmartIoConfig.fromEnv(env),
             assistant = AssistantConfig.fromEnv(env),
+            barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
         )
     }
 }

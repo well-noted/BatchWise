@@ -2,6 +2,30 @@ package io.github.wellnoted.batchwise.server.web
 
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
+import io.github.wellnoted.batchwise.core.inventory.Cookable
+import io.github.wellnoted.batchwise.core.inventory.Purchase
+import io.github.wellnoted.batchwise.server.CookBody
+import io.github.wellnoted.batchwise.server.DecisionAnswer
+import io.github.wellnoted.batchwise.server.addPurchases
+import io.github.wellnoted.batchwise.server.adjustInventory
+import io.github.wellnoted.batchwise.server.answerDecisions
+import io.github.wellnoted.batchwise.server.cook
+import io.github.wellnoted.batchwise.server.cookable
+import io.github.wellnoted.batchwise.server.expiringSoon
+import io.github.wellnoted.batchwise.server.inventoryCheck
+import io.github.wellnoted.batchwise.server.inventoryView
+import io.github.wellnoted.batchwise.server.linkInventory
+import io.github.wellnoted.batchwise.server.lookupBarcode
+import io.github.wellnoted.batchwise.server.markChecked
+import io.github.wellnoted.batchwise.server.markEaten
+import io.github.wellnoted.batchwise.server.moveInventory
+import io.github.wellnoted.batchwise.server.pendingDecisions
+import io.github.wellnoted.batchwise.server.saveInventoryItems
+import io.github.wellnoted.batchwise.server.setInventoryLevels
+import io.github.wellnoted.batchwise.server.setUseBy
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.importing.appexport.AppExportOptions
 import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
@@ -73,6 +97,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -118,6 +143,40 @@ data class PairRequest(
 
 @Serializable
 data class RenameDevice(val name: String)
+
+@Serializable
+data class AdjustRequest(val by: Double)
+
+/** [level]: in_stock, opened, low or out. */
+@Serializable
+data class LevelRequest(val level: String)
+
+/** [to]: fridge, freezer, pantry or other. Without [count] the whole item moves. */
+@Serializable
+data class MoveRequest(val to: String, val count: Double? = null)
+
+/** Null [expires] goes back to the estimate. */
+@Serializable
+data class ExpiryRequest(val expires: String? = null, val estimated: Boolean = false)
+
+@Serializable
+data class IdsRequest(val ids: List<String>)
+
+@Serializable
+data class PurchasesRequest(val items: List<Purchase>)
+
+/** Without [people], everyone at the meal. */
+@Serializable
+data class EatenRequest(val people: List<String> = emptyList(), val eaten: Boolean = true)
+
+@Serializable
+data class AnswersRequest(val answers: List<DecisionAnswer>)
+
+fun parseLevel(s: String): StockLevel = runCatching { StockLevel.valueOf(s.trim().uppercase().replace(' ', '_').replace('-', '_')) }
+    .getOrElse { throw IllegalArgumentException("level is in_stock, opened, low or out") }
+
+fun parseLocation(s: String): StorageLocation = runCatching { StorageLocation.valueOf(s.trim().uppercase()) }
+    .getOrElse { throw IllegalArgumentException("location is fridge, freezer, pantry or other") }
 
 private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
 
@@ -427,17 +486,88 @@ fun Application.batchWiseModule(
             delete("/plan/{id}") {
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove plan entry", listOf(Change.DeletePlanEntry(call.parameters["id"]!!))))
             }
+            // Marks a meal eaten, taking each person's container when it was cooked ahead or is a leftover.
+            post("/plan/{id}/eaten") {
+                val req = call.receiveJson(EatenRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.markEaten(call.principal, call.parameters["id"]!!, req.people, req.eaten))
+            }
 
             get("/inventory") {
                 service.requireRead(call.principal, Domain.INVENTORY)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.inventory, ListSerializer(InventoryItem.serializer()))
             }
+            // Items with their use-by estimates, soonest first.
+            get("/inventory/view") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                val q = call.request.queryParameters
+                val items = service.inventoryView(q["location"]?.let(::parseLocation), q["within"]?.toIntOrNull(), q["includeOut"] != "false")
+                call.respondJson(HttpStatusCode.OK, items, ListSerializer(JsonObject.serializer()))
+            }
             put("/inventory/{id}") {
                 val item = call.receiveJson(InventoryItem.serializer()).copy(id = call.parameters["id"]!!)
-                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Update inventory", listOf(Change.UpsertInventoryItem(item))))
+                call.respondJson(HttpStatusCode.OK, service.saveInventoryItems(call.principal, listOf(item)))
             }
             delete("/inventory/{id}") {
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove inventory item", listOf(Change.DeleteInventoryItem(call.parameters["id"]!!))))
+            }
+            post("/inventory/{id}/adjust") {
+                val req = call.receiveJson(AdjustRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.adjustInventory(call.principal, listOf(call.parameters["id"]!! to req.by)))
+            }
+            post("/inventory/{id}/level") {
+                val req = call.receiveJson(LevelRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.setInventoryLevels(call.principal, listOf(call.parameters["id"]!! to parseLevel(req.level))))
+            }
+            post("/inventory/{id}/move") {
+                val req = call.receiveJson(MoveRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.moveInventory(call.principal, call.parameters["id"]!!, parseLocation(req.to), req.count))
+            }
+            post("/inventory/{id}/expiry") {
+                val req = call.receiveJson(ExpiryRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.setUseBy(call.principal, call.parameters["id"]!!, req.expires, req.estimated))
+            }
+            post("/inventory/checked") {
+                call.respondJson(HttpStatusCode.OK, service.markChecked(call.principal, call.receiveJson(IdsRequest.serializer()).ids))
+            }
+            post("/inventory/purchases") {
+                call.respondJson(HttpStatusCode.OK, service.addPurchases(call.principal, call.receiveJson(PurchasesRequest.serializer()).items))
+            }
+            // Link unlinked items to foods. ?apply=false previews.
+            post("/inventory/link") {
+                call.respondJson(HttpStatusCode.OK, service.linkInventory(call.principal, apply = call.request.queryParameters["apply"] != "false"))
+            }
+            get("/inventory/check") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 8
+                call.respondJson(HttpStatusCode.OK, service.inventoryCheck(limit), ListSerializer(CheckQuestion.serializer()))
+            }
+            get("/inventory/expiring") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                service.requireRead(call.principal, Domain.RECIPES)
+                call.respondJson(HttpStatusCode.OK, service.expiringSoon(call.request.queryParameters["days"]?.toIntOrNull() ?: 5))
+            }
+            get("/cookable") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                service.requireRead(call.principal, Domain.RECIPES)
+                val q = call.request.queryParameters
+                val people = q["people"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val found = service.cookable(people, q["servings"]?.toDoubleOrNull(), q["limit"]?.toIntOrNull() ?: 20, q["all"] == "true")
+                call.respondJson(HttpStatusCode.OK, found, ListSerializer(Cookable.serializer()))
+            }
+            post("/cook") {
+                call.respondJson(HttpStatusCode.OK, service.cook(call.principal, call.receiveJson(CookBody.serializer())))
+            }
+            get("/barcode/{code}") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                call.respondJson(HttpStatusCode.OK, service.lookupBarcode(call.parameters["code"]!!.trim()))
+            }
+            // Names the matcher couldn't settle, across recipes and the inventory, each with candidates.
+            get("/decisions") {
+                val q = call.request.queryParameters
+                call.respondJson(HttpStatusCode.OK, service.pendingDecisions(call.principal, q["limit"]?.toIntOrNull() ?: 50, q["offset"]?.toIntOrNull() ?: 0))
+            }
+            post("/decisions") {
+                call.respondJson(HttpStatusCode.OK, service.answerDecisions(call.principal, call.receiveJson(AnswersRequest.serializer()).answers))
             }
 
             get("/shopping-list") {

@@ -1,0 +1,546 @@
+package io.github.wellnoted.batchwise.server
+
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.IsoDate
+import io.github.wellnoted.batchwise.core.household.IsoDates
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.inventory.BarcodeProduct
+import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
+import io.github.wellnoted.batchwise.core.inventory.Cookability
+import io.github.wellnoted.batchwise.core.inventory.Cookable
+import io.github.wellnoted.batchwise.core.inventory.CookPlan
+import io.github.wellnoted.batchwise.core.inventory.Cooking
+import io.github.wellnoted.batchwise.core.inventory.InventoryCheck
+import io.github.wellnoted.batchwise.core.inventory.InventoryMatching
+import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.inventory.Leftovers
+import io.github.wellnoted.batchwise.core.inventory.Purchase
+import io.github.wellnoted.batchwise.core.inventory.Purchases
+import io.github.wellnoted.batchwise.core.inventory.ShelfLife
+import io.github.wellnoted.batchwise.core.inventory.UsedLine
+import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.matching.MatchSource
+import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
+import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.Domain
+import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.server.auth.Access
+import io.github.wellnoted.batchwise.server.auth.Principal
+import io.github.wellnoted.batchwise.server.foods.CompositeCatalog
+import io.github.wellnoted.batchwise.server.web.ApiJson
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import java.util.UUID
+
+// The inventory as the server offers it to agents and clients. The rules live
+// in core (core/inventory); this file looks things up, checks them and submits.
+
+/** Items within this many days of their use-by are "soon". */
+const val SOON_DAYS = 3
+
+/** An item's use-by and how it was worked out, worked out fresh on every read. */
+@Serializable
+data class ItemStatus(
+    val useBy: String?,
+    val daysLeft: Int?,
+    /** False only for a date a person gave or that was printed on the pack. */
+    val estimated: Boolean,
+    /** "given", "estimate", "opened", where it's kept ("fridge", "freezer", "pantry"), or "unknown". */
+    val basis: String,
+    /** The kind of food its keeping time comes from, e.g. "leafy greens". */
+    val kind: String,
+    /** "past", "soon" (within [SOON_DAYS]), "ok" or "unknown". */
+    val freshness: String,
+    val hint: String? = null,
+    val foodName: String? = null,
+    /** For leftovers, the recipe's title. */
+    val recipeTitle: String? = null,
+    /** It would keep longer frozen, and it's not frozen yet. */
+    val canFreeze: Boolean = false,
+)
+
+private fun freshness(daysLeft: Int?) = when {
+    daysLeft == null -> "unknown"
+    daysLeft < 0 -> "past"
+    daysLeft <= SOON_DAYS -> "soon"
+    else -> "ok"
+}
+
+fun BatchWiseService.inventoryItem(id: String, s: Snapshot = snapshot): InventoryItem =
+    s.data.inventory.firstOrNull { it.id == id } ?: throw NotFoundException("inventory item $id; get_inventory lists the ids")
+
+fun BatchWiseService.newInventoryId() = "inv-" + UUID.randomUUID().toString().take(8)
+
+fun BatchWiseService.itemStatus(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): ItemStatus {
+    val catalog = catalog(s)
+    val food = InventoryStock.foodIdOf(item, s.data.ingredientMatches)?.let(catalog::food)
+    val recipe = item.recipeId?.let { id -> s.library.recipes.firstOrNull { it.id == id } }
+    val u = ShelfLife.useBy(item, food, recipe)
+    val days = u.daysLeft(today)
+    val freezes = item.location != StorageLocation.FREEZER && ShelfLife.keepDays(u.category, food, recipe).freezer != null &&
+        (recipe == null || recipe.storage.freezable)
+    return ItemStatus(u.date, days, u.estimated, u.basis, u.category.label, freshness(days), u.hint, food?.name, recipe?.title, freezes)
+}
+
+/** The item's own fields plus its [ItemStatus], flat, the way agents read it best. */
+fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
+    val fields = ApiJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject
+    val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject
+    return JsonObject(fields + status)
+}
+
+/**
+ * Inventory with use-by estimates, soonest first. [withinDays] keeps what
+ * should be used within that many days (or is past it); out-of-stock items
+ * are left out unless [includeOut].
+ */
+fun BatchWiseService.inventoryView(location: StorageLocation? = null, withinDays: Int? = null, includeOut: Boolean = true): List<JsonObject> {
+    val s = snapshot
+    val today = today()
+    return s.data.inventory
+        .filter { location == null || it.location == location }
+        .filter { includeOut && withinDays == null || it.level != StockLevel.OUT }
+        .map { it to itemStatus(it, s, today) }
+        .filter { (_, st) -> withinDays == null || st.daysLeft != null && st.daysLeft <= withinDays }
+        .sortedWith(compareBy<Pair<InventoryItem, ItemStatus>, Int?>(nullsLast()) { it.second.daysLeft }.thenBy { it.first.name.lowercase() })
+        .map { (item, _) -> itemJson(item, s, today) }
+}
+
+// ---- Edits: each a targeted change, so a proposal approved later only touches what it says ----
+
+suspend fun BatchWiseService.adjustInventory(p: Principal, by: List<Pair<String, Double>>): SubmitResult {
+    require(by.isNotEmpty()) { "nothing to adjust" }
+    val changes = by.map { (id, n) ->
+        val item = inventoryItem(id)
+        require(n != 0.0) { "by must not be 0 for ${item.name}" }
+        require(item.quantity != null || n > 0) { "${item.name} isn't counted: give it a count with update_inventory, or set its level (opened, low, out)" }
+        Change.AdjustInventory(id, n, item.name)
+    }
+    return submit(p, if (changes.size == 1) changes[0].describe() else "Adjust ${changes.size} inventory items", changes)
+}
+
+suspend fun BatchWiseService.setInventoryLevels(p: Principal, levels: List<Pair<String, StockLevel>>): SubmitResult {
+    require(levels.isNotEmpty()) { "no levels given" }
+    val on = today()
+    val changes = levels.map { (id, level) -> Change.SetInventoryLevel(id, level, on, inventoryItem(id).name) }
+    return submit(p, if (changes.size == 1) changes[0].describe() else "Update ${changes.size} inventory levels", changes)
+}
+
+/**
+ * Moves an item, or [count] of its units, to [to]. Units moved into a place
+ * that already holds the same thing (same food or leftover batch, counted the
+ * same way) join it.
+ */
+suspend fun BatchWiseService.moveInventory(p: Principal, id: String, to: StorageLocation, count: Double? = null): SubmitResult {
+    val s = snapshot
+    val item = inventoryItem(id, s)
+    val amount = item.quantity?.amount
+    val partial = count != null && amount != null && count < amount - 1e-9
+    if (count != null) {
+        require(count > 0) { "count must be positive" }
+        require(amount != null) { "${item.name} isn't counted, so it moves as a whole: leave count out" }
+        require(count <= amount + 1e-9) { "there ${if (amount == 1.0) "is" else "are"} only ${InventoryStock.fmt(amount)} of ${item.name}" }
+    }
+    require(partial || item.location != to) { "${item.name} is already in the ${to.name.lowercase()}" }
+    val newId = if (!partial) null else {
+        val same = s.data.inventory.firstOrNull { other ->
+            other.id != item.id && other.location == to && other.quantity?.unit == item.quantity?.unit &&
+                (item.isLeftover && other.recipeId == item.recipeId && other.personId == item.personId ||
+                    !item.isLeftover && !other.isLeftover && other.foodId != null && other.foodId == item.foodId)
+        }
+        same?.id ?: generateSequence(1) { it + 1 }.map { n -> "${item.id}-${to.name.lowercase()}" + if (n == 1) "" else "-$n" }
+            .first { candidate -> s.data.inventory.none { it.id == candidate } }
+    }
+    val change = Change.MoveInventory(id, to, today(), count?.takeIf { partial }, newId, item.name)
+    return submit(p, change.describe(), listOf(change))
+}
+
+suspend fun BatchWiseService.setUseBy(p: Principal, id: String, date: IsoDate?, estimated: Boolean): SubmitResult {
+    date?.let(::requireIsoDate)
+    val item = inventoryItem(id)
+    val change = Change.SetInventoryExpiry(id, date, estimated, item.name)
+    return submit(p, change.describe(), listOf(change))
+}
+
+suspend fun BatchWiseService.markChecked(p: Principal, ids: List<String>): SubmitResult {
+    require(ids.isNotEmpty()) { "no items given" }
+    val items = ids.distinct().map { inventoryItem(it) }
+    val change = Change.MarkInventoryChecked(items.map { it.id }, today(), items.map { it.name })
+    return submit(p, change.describe(), listOf(change))
+}
+
+/**
+ * Saves whole items (update_inventory, PUT /api/inventory/{id}) and removes
+ * others. New items are dated today, items without a food get one when the
+ * name has a remembered or confident match, and food ids must exist.
+ */
+suspend fun BatchWiseService.saveInventoryItems(p: Principal, items: List<InventoryItem>, removeIds: List<String> = emptyList()): SubmitResult {
+    val s = snapshot
+    val catalog = catalog(s)
+    val matcher = matcher(s)
+    val today = today()
+    val existing = s.data.inventory.associateBy { it.id }
+    val upserts = items.map { raw ->
+        require(raw.name.isNotBlank()) { "every item needs a name" }
+        listOfNotNull(raw.expires, raw.added, raw.opened, raw.storedOn, raw.checked).forEach(::requireIsoDate)
+        raw.foodId?.let { require(catalog.food(it) != null) { "no food '$it' for '${raw.name}'; search_foods or add_food first" } }
+        val dated = if (raw.id !in existing && raw.added == null) raw.copy(added = today) else raw
+        Change.UpsertInventoryItem(InventoryMatching.linked(dated.copy(name = dated.name.trim()), matcher))
+    }
+    val removals = removeIds.distinct().map { id -> inventoryItem(id, s); Change.DeleteInventoryItem(id) }
+    val all = upserts + removals
+    require(all.isNotEmpty()) { "nothing to update" }
+    val summary = when {
+        removals.isEmpty() && upserts.size == 1 -> "Inventory: ${upserts[0].item.name}"
+        upserts.isEmpty() && removals.size == 1 -> "Remove ${existing[removals[0].id]?.name ?: removals[0].id} from the inventory"
+        else -> "Update inventory (${all.size} changes)"
+    }
+    return submit(p, summary, all)
+}
+
+/** What [addPurchases] put away. */
+@Serializable
+data class PurchaseResult(
+    /** Items as they are after the purchase, joined or new. */
+    val items: List<InventoryItem>,
+    /** Household foods made from barcode lookups. */
+    val newFoods: List<String>,
+    val notes: List<String>,
+    val result: SubmitResult,
+)
+
+/**
+ * Puts purchases away as one change ("I just bought…", a scanned barcode, a
+ * shopping trip). A barcode finds the household food made for it before, or
+ * looks the product up and makes one; names get a food when they have a
+ * remembered or confident match. See core [Purchases] for joining and dates.
+ */
+suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase>): PurchaseResult {
+    require(purchases.isNotEmpty()) { "no purchases given" }
+    val s = snapshot
+    val today = today()
+    val matcher = matcher(s)
+    val notes = mutableListOf<String>()
+    val newFoods = linkedMapOf<String, Food>()
+    val resolved = purchases.map { raw ->
+        var pur = raw
+        pur.barcode?.let { code ->
+            require(io.github.wellnoted.batchwise.core.inventory.OpenFoodFacts.isBarcode(code)) { "'$code' isn't a barcode (8 to 14 digits)" }
+            val known = (s.library.foods + newFoods.values).firstOrNull { it.source?.barcode == code }
+            val product = if (known == null && pur.foodId == null) runCatching { products?.lookup(code) }.getOrElse {
+                notes += "Couldn't look up $code: ${it.message}"; null
+            } else null
+            val food = known ?: product?.let { pr ->
+                newFoods.getOrPut(code) {
+                    val base = newFoodId(pr.displayName)
+                    val id = generateSequence(1) { it + 1 }.map { n -> if (n == 1) base else "$base-$n" }.first { c -> newFoods.values.none { it.id == c } }
+                    pr.toFood(id)
+                }
+            }
+            if (known == null && product == null && pur.foodId == null) notes += "No product found for $code" + if (products == null) " (barcode lookups are off)" else ""
+            pur = pur.copy(
+                name = pur.name.ifBlank { product?.displayName ?: known?.name ?: "" },
+                foodId = pur.foodId ?: food?.id,
+                unitSize = pur.unitSize ?: product?.unitSize,
+                quantity = pur.quantity ?: product?.packCount?.takeIf { it > 1 }?.let { Quantity(it.toDouble(), MeasureUnit.ITEM) },
+            )
+        }
+        require(pur.name.isNotBlank()) { "every purchase needs a name (or a barcode that's found)" }
+        if (pur.foodId == null) pur = pur.copy(foodId = matcher.match(pur.name).foodId?.takeIf { it != IngredientMatcher.NOT_FOOD })
+        pur.foodId?.let { id -> require(newFoods.values.any { it.id == id } || catalog(s).food(id) != null) { "no food '$id' for '${pur.name}'" } }
+        pur.expires?.let(::requireIsoDate)
+        pur
+    }
+    val catalog = CompositeCatalog(listOf(MapFoodCatalog(newFoods.values), catalog(s)))
+    val changes = newFoods.values.map { Change.UpsertFood(it) } +
+        Purchases.changes(resolved, s.data.inventory, catalog, today, { newInventoryId() }, s.data.ingredientMatches)
+    val after = changes.fold(s) { acc, c -> c.apply(acc) }
+    val touched = changes.mapNotNull {
+        when (it) {
+            is Change.UpsertInventoryItem -> it.item.id
+            is Change.AdjustInventory -> it.id
+            is Change.SetInventoryLevel -> it.id
+            else -> null
+        }
+    }.distinct()
+    val summary = if (resolved.size == 1) "Bought ${resolved[0].name}" else "Bought ${resolved.size} things"
+    val result = submit(p, summary, changes)
+    return PurchaseResult(touched.mapNotNull { id -> after.data.inventory.firstOrNull { it.id == id } }, newFoods.values.map { it.id }, notes, result)
+}
+
+fun BatchWiseService.inventoryCheck(limit: Int = 8): List<CheckQuestion> {
+    val s = snapshot
+    val recipes = s.library.recipes.associateBy { it.id }
+    return InventoryCheck.questions(s.data.inventory, catalog(s), recipes::get, today(), limit.coerceIn(1, 50))
+}
+
+/** Recipes cooked or eaten in the last [Cookability.RECENT_DAYS] days, for variety. */
+fun BatchWiseService.recentRecipes(s: Snapshot = snapshot, today: IsoDate = today()): Set<String> {
+    val from = IsoDates.plusDays(today, -Cookability.RECENT_DAYS)
+    return s.data.plan.filter { e -> e.date in from..today && e.date < today || e.cookedOn.let { it != null && it >= from } }
+        .mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.toSet()
+}
+
+/**
+ * "What can I cook?": ready and almost-ready recipes, one per dish, best
+ * first (see core [Cookability.rank]). With [people], only recipes everyone
+ * can eat (diets and allergies), sized for that many servings.
+ */
+fun BatchWiseService.cookable(people: List<String> = emptyList(), servings: Double? = null, limit: Int = 20, includeNotReady: Boolean = false): List<Cookable> {
+    val s = snapshot
+    val catalog = catalog(s)
+    val household = s.data.household
+    people.forEach { id -> require(household.person(id) != null) { "no person '$id'; get_household lists the household" } }
+    val rules = people.mapNotNull { household.person(it) }.flatMap { it.restrictions }.map { it.rule }
+    val recipes = s.library.recipes.filter { r ->
+        rules.isEmpty() || ResolvedRecipe.resolve(r, catalog).lines.none { l -> l.food?.let { f -> rules.any { !it.allows(f) } } == true }
+    }
+    val dishOf = RecipeGroups.of(recipes).flatMap { g -> g.members.map { it.id to g.canonical.id } }.toMap()
+    val pantry = Cookability.Pantry(s.data.inventory, catalog, household, s.data.ingredientMatches, today())
+    return Cookability.rank(recipes, pantry, recentRecipes(s), servings ?: people.size.takeIf { it > 0 }?.toDouble(), includeNotReady, limit = Int.MAX_VALUE)
+        .distinctBy { dishOf[it.recipeId] ?: it.recipeId }
+        .take(limit.coerceIn(1, 200))
+}
+
+@Serializable
+data class ExpiringSoon(
+    /** Items to use within the window, soonest first, with their status. */
+    val items: List<JsonObject>,
+    /** Recipes that use them, ready ones first. */
+    val recipes: List<Cookable>,
+    /** Things to do before they're lost, e.g. freezing. */
+    val suggestions: List<String>,
+)
+
+/** What should be used within [days] days, recipes that use it, and what to freeze. */
+fun BatchWiseService.expiringSoon(days: Int = 5, limit: Int = 10): ExpiringSoon {
+    val s = snapshot
+    val today = today()
+    val soon = s.data.inventory.filter { it.level != StockLevel.OUT }.map { it to itemStatus(it, s, today) }
+        .filter { (_, st) -> st.daysLeft != null && st.daysLeft <= days }
+        .sortedBy { it.second.daysLeft }
+    val ids = soon.map { it.first.id }.toSet()
+    val recipes = if (ids.isEmpty()) emptyList()
+    else cookable(limit = Int.MAX_VALUE, includeNotReady = true).filter { c -> c.uses.any { it.itemId in ids } && c.readiness != io.github.wellnoted.batchwise.core.inventory.Readiness.NOT_READY }.take(limit)
+    val suggestions = soon.filter { (_, st) -> st.canFreeze && (st.daysLeft ?: 0) >= 0 }.map { (item, st) ->
+        "Freeze the ${item.name.lowercase()} if it won't be used by ${st.useBy}."
+    } + soon.filter { (_, st) -> (st.daysLeft ?: 0) < 0 }.map { (item, _) -> "Check the ${item.name.lowercase()}: it's past its use-by." }
+    return ExpiringSoon(soon.map { (item, _) -> itemJson(item, s, today) }, recipes, suggestions)
+}
+
+/** The body of record_cooking and `POST /api/cook`. Give [entryIds], or [recipeIds] with [from]/[to], or one [recipeId]. */
+@Serializable
+data class CookBody(
+    /** Planned meals cooked. */
+    @SerialName("entry_ids") val entryIds: List<String> = emptyList(),
+    /** Or: every uncooked planned meal of these recipes between [from] and [to], like prep_session. */
+    @SerialName("recipe_ids") val recipeIds: List<String> = emptyList(),
+    val from: String? = null,
+    val to: String? = null,
+    /** Or: a recipe cooked without a plan, [servings] of it. */
+    @SerialName("recipe_id") val recipeId: String? = null,
+    val servings: Double? = null,
+    /** For an unplanned recipe: portions boxed for later. */
+    val leftovers: Int = 0,
+    @SerialName("leftover_location") val leftoverLocation: String? = null,
+    /** When it was cooked (default today). */
+    val date: String? = null,
+    /** Recipe id → weight of the finished batch in grams, to size each container. */
+    @SerialName("cooked_grams") val cookedGrams: Map<String, Double> = emptyMap(),
+    /** Save it (default); false only previews. */
+    val apply: Boolean = true,
+)
+
+@Serializable
+data class CookResult(
+    val used: List<UsedLine>,
+    val notTracked: List<String>,
+    val leftovers: List<InventoryItem>,
+    val notes: List<String>,
+    /** "applied", "proposed", "preview" or "nothing to do". */
+    val status: String,
+    val changes: List<String>,
+    val result: SubmitResult? = null,
+)
+
+/** Records cooking: what came out of the inventory, the cooked marks, and leftovers (see core [Cooking]). */
+suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
+    requireRead(p, Domain.RECIPES)
+    val s = snapshot
+    val on = body.date?.let(::requireIsoDate) ?: today()
+    val catalog = catalog(s)
+    val (plan: CookPlan, summary) = when {
+        body.recipeId != null -> {
+            val recipe = recipe(body.recipeId)
+            val where = body.leftoverLocation?.let { StorageLocation.valueOf(it.uppercase()) } ?: StorageLocation.FRIDGE
+            Cooking.cookRecipe(recipe, body.servings ?: recipe.servings, on, s, catalog, body.leftovers.coerceAtLeast(0), where) to "Cooked ${recipe.title}"
+        }
+        body.entryIds.isNotEmpty() || body.recipeIds.isNotEmpty() -> {
+            val ids = body.entryIds.ifEmpty {
+                val from = body.from?.let(::requireIsoDate) ?: on
+                val to = body.to?.let(::requireIsoDate) ?: IsoDates.plusDays(from, 6)
+                body.recipeIds.forEach { recipe(it) }
+                plan(from, to).filter { (it.source as? MealSource.FromRecipe)?.recipeId in body.recipeIds && it.cookedOn == null }.map { it.id }
+            }
+            require(ids.isNotEmpty()) { "no uncooked planned meals of those recipes in that range" }
+            val titles = ids.mapNotNull { id -> s.data.plan.firstOrNull { it.id == id }?.source as? MealSource.FromRecipe }
+                .map { src -> s.library.recipes.firstOrNull { it.id == src.recipeId }?.title ?: src.recipeId }.distinct()
+            Cooking.cookEntries(ids, on, s, catalog, body.cookedGrams) to "Cooked ${titles.joinToString()}"
+        }
+        else -> throw IllegalArgumentException("give entry_ids (planned meals), recipe_ids with from/to, or recipe_id")
+    }
+    val result = if (body.apply && plan.changes.isNotEmpty()) submit(p, summary, plan.changes) else null
+    return CookResult(
+        plan.used, plan.notTracked, plan.leftovers, plan.notes,
+        status = result?.status ?: if (plan.changes.isEmpty()) "nothing to do" else "preview",
+        changes = plan.changes.map { it.describe() }, result = result,
+    )
+}
+
+/**
+ * Marks a planned meal eaten (or not) by [people] (default everyone at it),
+ * taking each person's container out of the fridge when it was cooked ahead
+ * or is a leftover, as one change.
+ */
+suspend fun BatchWiseService.markEaten(p: Principal, entryId: String, people: List<String>, eaten: Boolean): SubmitResult {
+    val s = snapshot
+    val entry = s.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("plan entry $entryId; get_plan lists them")
+    val who = people.ifEmpty { entry.attendees.map { it.personId } }.distinct()
+    who.forEach { pid -> require(entry.attendees.any { it.personId == pid }) { "$pid isn't at $entryId" } }
+    var state = s
+    val changes = who.flatMap { pid -> Leftovers.eatenChanges(entry, pid, eaten, state).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } } }
+    val summary = (if (eaten) "Ate " else "Didn't eat ") + "${entry.occasionId} on ${entry.date}"
+    return submit(p, summary, changes)
+}
+
+@Serializable
+data class BarcodeLookupView(
+    val barcode: String,
+    val found: Boolean,
+    val product: BarcodeProduct? = null,
+    /** The household food made for this barcode before, if any. */
+    val foodId: String? = null,
+    /** Inventory items with this barcode: adding one more joins them. */
+    val itemIds: List<String> = emptyList(),
+    val note: String? = null,
+)
+
+/** What a barcode is: the household's own record of it first, then Open Food Facts. */
+suspend fun BatchWiseService.lookupBarcode(code: String): BarcodeLookupView {
+    require(io.github.wellnoted.batchwise.core.inventory.OpenFoodFacts.isBarcode(code)) { "a barcode is 8 to 14 digits" }
+    val s = snapshot
+    val food = s.library.foods.firstOrNull { it.source?.barcode == code }
+    val items = s.data.inventory.filter { it.barcode == code }.map { it.id }
+    val product = products?.lookup(code)
+    return BarcodeLookupView(
+        code, product != null || food != null, product, food?.id, items,
+        note = when {
+            product == null && food == null && products == null -> "Barcode lookups are off on this server; add it by name."
+            product == null && food == null -> "Open Food Facts doesn't know this product; add it by name."
+            else -> null
+        },
+    )
+}
+
+// ---- Decisions: names that need a person (or an agent) to say which food they are ----
+
+@Serializable
+data class Decision(
+    /** Only "food_match" so far. */
+    val kind: String,
+    val name: String,
+    /** Recipe lines with this name. */
+    val recipeLines: Int,
+    /** Inventory items with this name. */
+    val inventoryItems: Int,
+    val candidates: List<FoodChoice>,
+)
+
+@Serializable
+data class Decisions(val total: Int, val decisions: List<Decision>)
+
+@Serializable
+data class DecisionAnswer(
+    val name: String,
+    /** The chosen food, or "none" when it isn't food. */
+    val foodId: String,
+)
+
+/**
+ * Names neither the matcher nor anyone has settled, across recipes and the
+ * inventory, most used first. The matcher's ranked candidates make most of
+ * them one tap for a person; an agent can work through them too.
+ */
+suspend fun BatchWiseService.pendingDecisions(p: Principal, limit: Int = 50, offset: Int = 0): Decisions {
+    requireRead(p, Domain.RECIPES)
+    val s = snapshot
+    val catalog = catalog(s)
+    val recipeReview = matchRecipes(p, null, apply = false).needsReview
+    val inventoryReview = if (p.can(Domain.INVENTORY, Access.READ)) InventoryMatching.link(s.data.inventory, matcher(s)).review else emptyList()
+    val items = s.data.inventory.filter { it.foodId == null && !it.isLeftover }.groupingBy { IngredientMatcher.normalizeName(it.name) }.eachCount()
+    val byName = linkedMapOf<String, Decision>()
+    recipeReview.forEach { r ->
+        val key = IngredientMatcher.normalizeName(r.name)
+        byName[key] = Decision("food_match", r.name, r.occurrences, items[key] ?: 0, r.candidates)
+    }
+    inventoryReview.forEach { m ->
+        val key = IngredientMatcher.normalizeName(m.name)
+        if (key !in byName) byName[key] = Decision("food_match", m.name, 0, items[key] ?: 1, m.candidates.map { foodChoice(it.foodId, it.name, catalog) })
+    }
+    val all = byName.values.sortedByDescending { it.recipeLines + it.inventoryItems }
+    return Decisions(all.size, all.drop(offset.coerceAtLeast(0)).take(limit.coerceIn(1, 200)))
+}
+
+/** Settles decisions as one change: each name is remembered, and its recipe lines and inventory items get the food. */
+suspend fun BatchWiseService.answerDecisions(p: Principal, answers: List<DecisionAnswer>): SubmitResult {
+    require(answers.isNotEmpty()) { "no answers given" }
+    val (notFood, foods) = answers.partition { it.foodId == IngredientMatcher.NOT_FOOD }
+    val catalog = catalog()
+    foods.forEach { a -> catalog.food(a.foodId) ?: throw NotFoundException("food ${a.foodId} (for '${a.name}')") }
+    val changes = foods.map { a -> catalog.food(a.foodId)!!.let { f -> Change.RememberMatch(a.name, f.id, f.name, f.defaultRole) } } +
+        notFood.map { Change.SetMatchMemory(it.name, IngredientMatcher.NOT_FOOD) } +
+        inventoryLinks(p, foods.map { it.name to it.foodId })
+    val summary = if (answers.size == 1) "Settle '${answers[0].name}'" else "Settle ${answers.size} names"
+    return submit(p, summary, changes)
+}
+
+/**
+ * Inventory items named like confirmed matches, linked to their food. Only
+ * when the caller may change the inventory at least as freely as recipes, so
+ * confirming a match never turns a direct edit into a proposal.
+ */
+internal fun BatchWiseService.inventoryLinks(p: Principal, pairs: List<Pair<String, String>>): List<Change> {
+    val allowed = p.can(Domain.INVENTORY, Access.DIRECT) || p.can(Domain.INVENTORY, Access.PROPOSE) && !p.can(Domain.RECIPES, Access.DIRECT)
+    if (!allowed) return emptyList()
+    val byName = pairs.associate { (name, foodId) -> IngredientMatcher.normalizeName(name) to foodId }
+    return snapshot.data.inventory.filter { it.foodId == null && !it.isLeftover }.mapNotNull { item ->
+        byName[IngredientMatcher.normalizeName(item.name)]?.let { Change.UpsertInventoryItem(item.copy(foodId = it)) }
+    }
+}
+
+@Serializable
+data class LinkReport(val linked: Int, val needsReview: List<Decision>, val status: String, val result: SubmitResult? = null)
+
+/** Links unlinked inventory items to foods (see core [InventoryMatching]); ambiguous names come back as decisions. */
+suspend fun BatchWiseService.linkInventory(p: Principal, apply: Boolean): LinkReport {
+    requireRead(p, Domain.INVENTORY)
+    val s = snapshot
+    val catalog = catalog(s)
+    val r = InventoryMatching.link(s.data.inventory, matcher(s))
+    val counts = s.data.inventory.filter { it.foodId == null && !it.isLeftover }.groupingBy { IngredientMatcher.normalizeName(it.name) }.eachCount()
+    val review = r.review.filter { it.source != MatchSource.NOT_FOOD }.map { m ->
+        Decision("food_match", m.name, 0, counts[IngredientMatcher.normalizeName(m.name)] ?: 1, m.candidates.map { foodChoice(it.foodId, it.name, catalog) })
+    }
+    val result = if (apply && r.changes.isNotEmpty()) submit(p, "Link ${r.linked} inventory item${if (r.linked == 1) "" else "s"} to foods", r.changes) else null
+    return LinkReport(r.linked, review, result?.status ?: if (apply) "nothing to apply" else "preview", result)
+}

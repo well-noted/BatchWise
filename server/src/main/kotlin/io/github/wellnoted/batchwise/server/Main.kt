@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.server.auth.QrText
 import io.github.wellnoted.batchwise.server.auth.Tokens
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import io.github.wellnoted.batchwise.core.cart.PriceProvider
+import io.github.wellnoted.batchwise.server.foods.OpenFoodFactsLookup
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
 import io.github.wellnoted.batchwise.server.prices.WalmartIoProvider
 import io.github.wellnoted.batchwise.server.store.FileStore
@@ -79,7 +80,10 @@ private fun serve(config: Config) {
             }
         } ?: println("Walmart.io product search: off (set BATCHWISE_WALMART_CONSUMER_ID, _KEY_VERSION and _PRIVATE_KEY to enable)")
     }
-    val service = BatchWiseService(store, usda, providers, foodsDbPath = config.foodsDb)
+    val lookups = if (config.barcodeLookups) OpenFoodFactsLookup() else null
+    println("Barcode lookups: " + if (lookups != null) "Open Food Facts" else "off")
+    val service = BatchWiseService(store, usda, providers, foodsDbPath = config.foodsDb, products = lookups)
+    kotlinx.coroutines.runBlocking { service.migrateInventory() }?.let { println("Inventory: ${it.changes.size} items brought up to date (undoable: ${it.id})") }
     val fetcher = PageFetcher(allowPrivate = config.allowPrivateFetch)
     if (store.tokens.isEmpty() && config.adminToken == null) {
         println("No devices yet. Pair your phone with:  batchwise-server pair --url <how your phone reaches this server>")
