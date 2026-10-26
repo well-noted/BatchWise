@@ -74,4 +74,16 @@ class BatchesTest {
         assertNull(Batches.item(store, id)!!.process!!.next)
         assertTrue(call("start_process", """{"recipe_id":"nope"}""").isError)
     }
+
+    @Test
+    fun theDailyReminderTellsOnceAndAgainOnlyForSomethingNew() {
+        val store = memoryStore()
+        var told = 0
+        assertFalse(ThawWorker.remind(store, "t", today, emptyList()) { told++ }, "nothing due, nothing said")
+        assertTrue(ThawWorker.remind(store, "t", today, listOf("kimchi")) { told++ })
+        assertFalse(ThawWorker.remind(store, "t", today, listOf("kimchi")) { told++ }, "the next hour stays quiet")
+        assertTrue(ThawWorker.remind(store, "t", today, listOf("kimchi", "starter")) { told++ }, "the starter joined")
+        assertTrue(ThawWorker.remind(store, "t", "2026-10-27", listOf("kimchi")) { told++ }, "a new day")
+        assertEquals(3, told)
+    }
 }

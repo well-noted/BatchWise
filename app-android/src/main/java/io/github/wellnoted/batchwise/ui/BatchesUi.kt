@@ -121,6 +121,7 @@ internal fun AttentionCard(due: List<ProcessStatus>, onOpen: (String) -> Unit, m
                     }
                 }
             }
+            RemindMe("Remind me each day")
         }
     }
 }

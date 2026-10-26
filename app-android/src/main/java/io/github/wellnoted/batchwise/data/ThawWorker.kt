@@ -25,58 +25,83 @@ import java.time.LocalTime
 import java.util.concurrent.TimeUnit
 
 /**
- * The evening reminder: from [FROM_HOUR], once a day, a notification when
- * something has to come out of the freezer tonight. Runs hourly; it only
- * notifies again the same evening when the list grows.
+ * The daily reminders, run hourly:
+ * - **Take out tonight:** from [FROM_HOUR], when something has to come out of the freezer tonight.
+ * - **Needs attention:** from [BATCH_FROM_HOUR], when a ferment or starter is due a taste, a feed or a move.
+ *
+ * Each notifies once a day, and again that day only when its list grows.
  */
 class ThawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        if (LocalTime.now().hour !in FROM_HOUR until UNTIL_HOUR) return@withContext Result.success()
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return@withContext Result.success()
         val c = applicationContext.container
         val today = LocalDate.now()
-        val steps = runCatching { Thaw.tonight(Thaw.load(c.store, c.catalog, today.toString(), today.plusDays(7).toString()), today.toString()) }
-            .getOrElse { return@withContext Result.success() }
-        val told = c.store.meta(META_TOLD)?.split('|')
-        val key = steps.map { it.itemId }.sorted()
-        val already = told?.firstOrNull() == today.toString() && told.drop(1).containsAll(key)
-        if (steps.isEmpty() || already) return@withContext Result.success()
-        notify(steps.map { it.name + if (it.amount != "all of it") " (${it.amount})" else "" })
-        c.store.setMeta(META_TOLD, (listOf(today.toString()) + key).joinToString("|"))
+        val hour = LocalTime.now().hour
+        if (hour in FROM_HOUR until UNTIL_HOUR) runCatching {
+            val steps = Thaw.tonight(Thaw.load(c.store, c.catalog, today.toString(), today.plusDays(7).toString()), today.toString())
+            val names = steps.map { it.name + if (it.amount != "all of it") " (${it.amount})" else "" }
+            remind(c.store, META_TOLD, today.toString(), steps.map { it.itemId }) {
+                notify(THAW_CHANNEL, "Thawing", NOTIFICATION_ID, "Take out tonight", names.joinToString(), "Move to the fridge so it's thawed in time: ${names.joinToString()}")
+            }
+        }
+        if (hour in BATCH_FROM_HOUR until UNTIL_HOUR) runCatching {
+            val due = Batches.attention(c.store, today.toString())
+            val lines = due.map { s -> s.name + ": " + (s.next?.action?.replaceFirstChar { it.lowercase() } ?: "past its longest time") }
+            remind(c.store, META_BATCHES_TOLD, today.toString(), due.map { it.itemId }) {
+                notify(BATCH_CHANNEL, "Ferments and starters", BATCH_NOTIFICATION_ID, "Needs attention", due.joinToString { it.name }, lines.joinToString("\n"))
+            }
+        }
         Result.success()
     }
 
-    private fun notify(names: List<String>) {
+    private fun notify(channel: String, channelName: String, id: Int, title: String, text: String, long: String) {
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Thawing", NotificationManager.IMPORTANCE_DEFAULT))
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(channel) == null) {
+            nm.createNotificationChannel(NotificationChannel(channel, channelName, NotificationManager.IMPORTANCE_DEFAULT))
         }
         val open = PendingIntent.getActivity(
             applicationContext, 0,
             Intent(applicationContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = names.joinToString()
-        val n = NotificationCompat.Builder(applicationContext, CHANNEL)
+        val n = NotificationCompat.Builder(applicationContext, channel)
             .setSmallIcon(R.drawable.ic_stat_thaw)
-            .setContentTitle("Take out tonight")
+            .setContentTitle(title)
             .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Move to the fridge so it's thawed in time: $text"))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(long))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        nm.notify(NOTIFICATION_ID, n)
+        nm.notify(id, n)
     }
 
     companion object {
         private const val UNIQUE = "thaw-reminder"
-        private const val CHANNEL = "thawing"
+        private const val THAW_CHANNEL = "thawing"
+        private const val BATCH_CHANNEL = "batches"
         private const val NOTIFICATION_ID = 2
+        private const val BATCH_NOTIFICATION_ID = 3
+        private const val BATCH_FROM_HOUR = 9
+        private const val META_BATCHES_TOLD = "batches_told"
         private const val FROM_HOUR = 16
         private const val UNTIL_HOUR = 22
         private const val META_TOLD = "thaw_told"
+
+        /**
+         * Calls [notify] when [ids] has something not yet told today (by [metaKey]), and records it.
+         * Nothing to tell, or nothing new since the last notice today, does nothing.
+         */
+        fun remind(store: Store, metaKey: String, today: String, ids: List<String>, notify: () -> Unit): Boolean {
+            if (ids.isEmpty()) return false
+            val told = store.meta(metaKey)?.split('|')
+            val key = ids.distinct().sorted()
+            if (told?.firstOrNull() == today && told.drop(1).containsAll(key)) return false
+            notify()
+            store.setMeta(metaKey, (listOf(today) + key).joinToString("|"))
+            return true
+        }
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<ThawWorker>(1, TimeUnit.HOURS).build()

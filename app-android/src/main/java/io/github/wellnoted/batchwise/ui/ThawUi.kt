@@ -63,7 +63,7 @@ internal fun ThawCard(tonight: List<ThawStep>, later: Map<IsoDate, List<ThawStep
                     steps.forEach { ThawRow(it, household, compact = true) }
                 }
             }
-            RemindMe()
+            RemindMe("Remind me in the evening")
         }
     }
 }
@@ -93,14 +93,14 @@ internal fun ThawRow(step: ThawStep, household: Household, compact: Boolean = fa
     }
 }
 
-/** Asks once for notification permission so the evening reminder can show. */
+/** Asks once for notification permission so the daily reminders can show. */
 @Composable
-private fun RemindMe() {
+internal fun RemindMe(label: String) {
     if (Build.VERSION.SDK_INT < 33) return
     val context = LocalContext.current
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-    if (!granted) TextButton(onClick = { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Remind me in the evening") }
+    if (!granted) TextButton(onClick = { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(label) }
 }
 
 private fun mealText(m: ThawMeal, household: Household): String {
