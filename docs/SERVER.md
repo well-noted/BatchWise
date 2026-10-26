@@ -287,7 +287,11 @@ batchwise-server token revoke <id>
 | `direct` | Writes apply immediately |
 
 Every write, direct or approved, is recorded in `audit.jsonl` with its exact
-inverse, so it can be **undone** (`POST /api/audit/{id}/undo`). An undo is
+inverse, so it can be **undone** (`POST /api/audit/{id}/undo`). When the log
+passes 64 MB, the server moves older changes to a gzip file in
+`audit-archive/` at start-up and keeps the newest 16 MB in `audit.jsonl`.
+Archived changes can still be undone and synced, just a little more slowly.
+Back up `audit-archive/` along with the rest of the data folder. An undo is
 refused if a later change touched the same records, since it would silently
 overwrite that later work. Undo the later change first, or pass `force=true`.
 Undos are audited too, so they can be redone.
