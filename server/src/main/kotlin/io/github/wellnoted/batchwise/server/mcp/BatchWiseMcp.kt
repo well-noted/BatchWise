@@ -144,6 +144,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending.
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
+- Recipe steps say what to do, never how much: "toast the bread", "crack the eggs", not "toast 2 slices". Amounts live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make the steps fit. Keep steps short, one action each.
 - Inventory is kept the way people talk about it: whole units ("2 cans", "1 box") plus a level for partly used things (opened, low, out). Don't ask anyone to weigh anything, and never ask for expiry dates: use-by dates are estimated from the kind of food and when it was added, opened or frozen (get_inventory shows useBy, daysLeft, freshness and how it was worked out). Use set_use_by only when the user reads a date off a pack or corrects one, or with estimated=true when you know a food keeps differently.
 - Never assume anything was eaten, used up or thrown out. Change the inventory only when the user says so: adjust_inventory for counts ("used 2 eggs" is by -2), set_inventory_level for opened, low or out, move_inventory to freeze or thaw something.
 - "I just bought…", a receipt or a scanned barcode: add_purchase, one call for the whole trip. lookup_barcode says what a barcode is.
@@ -399,7 +400,7 @@ object BatchWiseMcp {
                 "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
-                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}], tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
+                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}] (one short action each, no amounts), tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
                     prop("variant_of", "string", "Id of the recipe this is a variation of (dairy-free, higher protein…). It then shows as a version of that dish. Give the variation its own id.")
                     prop("variant_label", "string", "Short name for the variation, e.g. 'Dairy-free'")
                     prop("category", "string", "breakfast, main (lunch/dinner) or snack. A variation defaults to its original's.")
@@ -420,7 +421,7 @@ object BatchWiseMcp {
                     prop("id", "string", "Recipe to fork")
                     prop("title", "string", "Title of the fork, e.g. 'Chili (lower carb)'")
                     putJsonObject("ingredients") { put("type", "array"); put("description", "Replacement ingredient list in BatchWise format"); putJsonObject("items") { put("type", "object") } }
-                    stringArray("steps", "Replacement steps as plain text")
+                    stringArray("steps", "Replacement steps as plain text: one short action each, with no amounts (those stay in the ingredients)")
                     prop("intro", "string", "Replacement intro or a note on what changed")
                 },
                 required = listOf("id", "title"),
