@@ -1,8 +1,5 @@
 package io.github.wellnoted.batchwise.data
 
-import io.github.wellnoted.batchwise.core.food.Food
-import io.github.wellnoted.batchwise.core.food.FoodTrait
-import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
@@ -26,12 +23,10 @@ object Drinks {
 
     fun setAlcohol(store: Store, on: Boolean) = store.setMeta(META_ALCOHOL, if (on) "1" else "")
 
-    /** Whether this phone's person avoids alcohol (a restriction that rules it out). */
+    /** Whether this phone's person avoids alcohol: a child, or a restriction that rules it out (core's [io.github.wellnoted.batchwise.core.people.Person.avoidsAlcohol]). */
     fun personAvoidsAlcohol(store: Store): Boolean {
         val h = store.household() ?: return false
-        val me = ThisPhone.personId(store, h)?.let(h::person) ?: return false
-        val drink = Food("alcohol-check", "alcohol", Nutrients.of(null, null, null, null), traits = setOf(FoodTrait.ALCOHOL))
-        return me.restrictions.any { !it.rule.allows(drink) }
+        return ThisPhone.personId(store, h)?.let(h::person)?.avoidsAlcohol == true
     }
 
     /** Alcohol is suggested only with pairings on, the setting on, and nothing ruling it out. */
@@ -49,6 +44,7 @@ object Drinks {
             MealCategory.BREAKFAST -> "breakfast"
             MealCategory.SNACK -> "a snack"
             MealCategory.MAIN -> "lunch or dinner"
+            MealCategory.DRINK -> "a drink on its own"
         }
         val kinds = if (alcohol) "Any drink that suits it: coffee, tea, juice, a mocktail, or wine, beer or a cocktail where they fit the meal."
         else "Non-alcoholic drinks only: coffee, tea, juice, sparkling drinks, mocktails. No alcohol at all."

@@ -205,6 +205,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val recipes = linkedMapOf<String, Recipe>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
+            is Change.SetRecipePairings -> recipeIds += c.recipeId
             is Change.DeleteRecipe -> recipeIds += c.id
             is Change.UpsertFood -> foodIds += c.food.id
             is Change.DeleteFood -> foodIds += c.id
