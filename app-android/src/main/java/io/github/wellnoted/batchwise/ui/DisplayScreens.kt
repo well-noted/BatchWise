@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.data.Accent
+import io.github.wellnoted.batchwise.data.Background
 import io.github.wellnoted.batchwise.data.ColorRole
 import io.github.wellnoted.batchwise.data.DisplaySettings
 import io.github.wellnoted.batchwise.data.ThemeMode
@@ -85,6 +86,7 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
     val (s, update) = displaySettings()
     val hasWallpaper = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     var pickingCustom by remember { mutableStateOf(false) }
+    var pickingBackground by remember { mutableStateOf(false) }
     ScreenScaffold("Appearance", onBack) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
@@ -121,9 +123,32 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val dark = showingDark()
+                HorizontalDivider(Modifier.padding(top = 8.dp))
+                SettingHeading("Background")
+                Text(
+                    "The page behind everything, with cards and bars a shade apart so they stand out.",
+                    Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Background.Presets.forEach { b ->
+                        val shown = remember(b, dark) { Schemes.background(Schemes.build(DisplaySettings(), dark), DisplaySettings(background = b), dark) }
+                        AccentSwatch(b.label, shown.background, s.background == b, inner = shown.surfaceContainerHigh) { update { it.copy(background = b) } }
+                    }
+                    val custom = s.customBackground?.let { c ->
+                        Schemes.background(Schemes.build(DisplaySettings(), dark), DisplaySettings(background = Background.CUSTOM, customBackground = c), dark)
+                    }
+                    AccentSwatch(Background.CUSTOM.label, custom?.background, s.background == Background.CUSTOM, Icons.Default.Palette, inner = custom?.surfaceContainerHigh) { pickingBackground = true }
+                }
+                val handSet = s.colors(dark).keys.count { it in BackgroundRoles }
+                if (handSet > 0) {
+                    Text(
+                        "$handSet of these colours ${if (handSet == 1) "is" else "are"} set by hand in Advanced colours for the ${if (dark) "dark" else "light"} theme, and stay as you set them.",
+                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 SamplePanel(Modifier.padding(16.dp))
                 HorizontalDivider()
-                val dark = showingDark()
                 val changed = s.colors(dark).size
                 ListItem(
                     headlineContent = { Text("Advanced colours") },
@@ -139,6 +164,49 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
         }
     }
     if (pickingCustom) CustomAccentDialog(s, update) { pickingCustom = false }
+    if (pickingBackground) CustomBackgroundDialog(s, update) { pickingBackground = false }
+}
+
+/** The hand-set colours that the background choice would otherwise set. */
+private val BackgroundRoles = setOf(
+    ColorRole.BACKGROUND, ColorRole.ON_BACKGROUND, ColorRole.SURFACE, ColorRole.ON_SURFACE,
+    ColorRole.SURFACE_VARIANT, ColorRole.ON_SURFACE_VARIANT, ColorRole.SURFACE_CONTAINER, ColorRole.SURFACE_CONTAINER_HIGH,
+    ColorRole.OUTLINE, ColorRole.OUTLINE_VARIANT,
+).mapTo(HashSet()) { it.name }
+
+/**
+ * Any background colour, from the colour wheel, taken at once like the
+ * custom accent; Cancel puts back the background there was. It starts from
+ * the page showing now.
+ */
+@Composable
+private fun CustomBackgroundDialog(s: DisplaySettings, update: ((DisplaySettings) -> DisplaySettings) -> Unit, onDone: () -> Unit) {
+    val before = remember { s }
+    val page = MaterialTheme.colorScheme.background
+    val start = remember { s.customBackground?.let { Color(it.toInt()) } ?: page }
+    fun pick(c: Color) = update { it.copy(background = Background.CUSTOM, customBackground = c.toArgb().toLong() and 0xFFFFFFFFL) }
+    fun cancel() { update { it.copy(background = before.background, customBackground = before.customBackground) }; onDone() }
+    AlertDialog(
+        onDismissRequest = ::cancel,
+        title = { Text("Custom background") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "The page, cards and bars are made from this colour. A dark colour is used as it is in the dark theme, " +
+                        "a pale one in the light theme; otherwise its shade is made darker or lighter to suit.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ColorWheelPicker(start, ::pick, Modifier.padding(top = 12.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (s.customBackground == null) pick(start) else update { it.copy(background = Background.CUSTOM) }
+                onDone()
+            }) { Text("Done") }
+        },
+        dismissButton = { TextButton(onClick = ::cancel) { Text("Cancel") } },
+    )
 }
 
 /**
@@ -181,9 +249,20 @@ private fun CustomAccentDialog(s: DisplaySettings, update: ((DisplaySettings) ->
 private fun SettingHeading(text: String) =
     Text(text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium)
 
-/** A round swatch with its name under it; a null [color] shows a rainbow with [icon] on it. */
+/**
+ * A round swatch with its name under it; a null [color] shows a rainbow with
+ * [icon] on it. An [inner] colour shows as a smaller circle in the middle,
+ * the way a card sits on a background.
+ */
 @Composable
-private fun AccentSwatch(label: String, color: Color?, selected: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
+private fun AccentSwatch(
+    label: String,
+    color: Color?,
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    inner: Color? = null,
+    onClick: () -> Unit,
+) {
     Column(Modifier.clickable(onClick = onClick).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         val ring = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant
         Box(
@@ -195,7 +274,8 @@ private fun AccentSwatch(label: String, color: Color?, selected: Boolean, icon: 
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) Icon(Icons.Default.Check, "Chosen", tint = color?.let(Schemes::onColor) ?: Color.Black)
+            if (color != null && inner != null) Box(Modifier.size(22.dp).background(inner, CircleShape))
+            if (selected) Icon(Icons.Default.Check, "Chosen", tint = (inner ?: color)?.let(Schemes::onColor) ?: Color.Black)
             else if (color == null && icon != null) Icon(icon, null, Modifier.size(20.dp), tint = Color.Black)
         }
         Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall)
@@ -281,7 +361,7 @@ fun AdvancedColorsScreen(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("Reset all colours?") },
-            text = { Text("Every colour you set by hand for the ${if (dark) "dark" else "light"} theme goes back to the accent's.") },
+            text = { Text("Every colour you set by hand for the ${if (dark) "dark" else "light"} theme goes back to the accent's and background's.") },
             confirmButton = { TextButton(onClick = { update { it.resetColors(dark) }; confirmReset = false }) { Text("Reset all") } },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
         )
