@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.LocalBar
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -53,8 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.data.DrinkCounts
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +71,7 @@ import kotlin.math.roundToInt
 
 /**
  * One person's day: what they've eaten against their target, and each
- * planned meal with Eaten and Swap.
+ * planned meal with Eaten and Swap, and the drinks that go with it.
  */
 @Composable
 fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}) {
@@ -77,6 +82,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
     var personId by rememberSaveable { mutableStateOf<String?>(null) }
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }
+    val drinks by rememberQuery(dateText) { PlannedDrinks.day(store, catalog, dateText) }
 
     ScreenScaffold(
         dayTitle(date),
@@ -96,6 +102,18 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         // This phone's person unless someone else was picked.
         val who = members.firstOrNull { it.id == personId } ?: members.firstOrNull()
         val meals = v.on(dateText).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
+        // A drink shows to the people it's for, under the meal it goes with: its own entry, else the first meal at its occasion.
+        val day = drinks ?: PlannedDrinks.Day.EMPTY
+        val shown = day.drinks.filter { d -> who == null || who.id in d.people }
+        fun mealFor(d: PlannedDrink) = meals.firstOrNull { it.entry.id == d.entryId } ?: meals.firstOrNull { it.entry.occasionId == d.occasionId }
+        val onDrinkCount: (PlannedDrink, Double) -> Unit = { d, n ->
+            who?.let { p ->
+                scope.launch {
+                    val id = withContext(Dispatchers.IO) { c.store.setDrinkCount(d, p.id, n) }
+                    UndoBus.offer("${p.name} had ${DrinkCounts.text(n)} ${d.drink.name}", id)
+                }
+            }
+        }
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp)) {
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -122,8 +140,10 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     }
                 }
                 val target = v.dayTarget(who.id, dateText)
-                val eaten = v.eatenOn(who.id, dateText)
-                val planned = v.plannedOn(who.id, dateText)
+                // What they had to drink counts as had and as planned.
+                val drunk = day.intake(who.id)
+                val eaten = v.eatenOn(who.id, dateText) + drunk
+                val planned = v.plannedOn(who.id, dateText) + drunk
                 if (target != null) Summary(eaten.kcal, planned.kcal, target.kcal, listOf(
                     Triple("Protein", eaten.proteinG, target.proteinG),
                     Triple("Fat", eaten.fatG, target.fatG),
@@ -164,7 +184,9 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     },
                 )
+                shown.filter { mealFor(it) == e }.forEach { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
             }
+            items(shown.filter { mealFor(it) == null }, key = { it.id }) { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
         }
     }
 }
@@ -268,6 +290,28 @@ private fun MealCard(
     }
 }
 
+/** A drink on the day: what it is, who it's for, and how many this person had. */
+@Composable
+private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: PlannedDrinks.Day, onCount: (PlannedDrink, Double) -> Unit) {
+    val label = v.household.occasionsOn(d.date).firstOrNull { it.first == d.occasionId }?.second ?: d.occasionId
+    val had = day.count(d.id, personId)
+    val each = day.kcalEach[d.id]?.takeIf { it > 0 }?.let { "${it.roundToInt()} calories each" }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.LocalBar, null)
+            Column(Modifier.weight(1f)) {
+                Text(d.drink.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull("with ${label.lowercase()}", each, d.drink.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            AvatarStack(d.people.map { v.avatar(it) })
+            if (personId != null && personId in d.people) {
+                IconButton(onClick = { onCount(d, (had - 1).coerceAtLeast(0.0)) }, enabled = had > 0) { Icon(Icons.Outlined.Remove, "One less") }
+                Text(DrinkCounts.text(had), style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = { onCount(d, had + 1) }, enabled = had + 1 <= 100) { Icon(Icons.Outlined.Add, "One more") }
+            }
+        }
+    }
+}
 
 /**
  * How much of a meal someone actually had, as a multiple of their portion.
