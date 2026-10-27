@@ -614,12 +614,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 eaten = listOfNotNull(q.eatenMark(current.id, personId).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) }),
             ),
         )
-        // A recipe meal eaten without being cooked through the app was still made that day: marking it
-        // cooked keeps its ingredients off the shopping list and it out of prep sessions and thawing.
-        val madeThatDay = on && current.source is io.github.wellnoted.batchwise.core.household.MealSource.FromRecipe && current.cookedOn == null
-        val changes = Leftovers.eatenChanges(current, personId, on, snapshot) +
-            listOfNotNull(if (madeThatDay) Change.SetCooked(listOf(current.id), current.date) else null)
-        val container = if (changes.size > 1) if (on) " from a container" else ", container back" else ""
+        // Core also marks a never-cooked recipe meal cooked that day, so its ingredients leave the shopping list.
+        val changes = Leftovers.eatenChanges(current, personId, on, snapshot)
+        val fromContainer = changes.any { it is Change.AdjustInventory || it is Change.DeleteInventoryItem }
+        val container = if (fromContainer) if (on) " from a container" else ", container back" else ""
         return commit((if (on) "Ate ${current.occasionId} on ${current.date}" else "Hadn't eaten ${current.occasionId} on ${current.date}") + container, changes)
     }
 

@@ -71,4 +71,25 @@ class AgentKitchenToolsTest {
         assertTrue(tools.execute("move_inventory", obj("""{"id":"nope","to":"fridge"}""")).isError)
         assertTrue(tools.execute("set_inventory_level", obj("""{"items":[{"id":"${store.inventory().first().id}","level":"melted"}]}""")).isError)
     }
+
+    @Test
+    fun aMealLoggedAsEatenIsMadeThatDayInOneStep() {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, testFoods())
+        val tools = AgentTools(store, catalog, Matching(store, catalog))
+        store.commit("People", listOf(Change.UpsertPerson(Person("a", "A", kcalOverride = 2200.0))))
+        store.commit("Recipe", listOf(Change.UpsertRecipe(Recipe("toast", "Vellum toast", 1.0, listOf(RecipeIngredient("Chicken breast", "usda:1", 100.0, MeasureUnit.G, role = Role.PROTEIN))))))
+        val logged = tools.execute("set_meal", obj("""{"date":"$today","occasion":"lunch","people":["a"],"recipe_id":"toast","eaten":true}"""))
+        assertFalse(logged.isError)
+        val entry = store.planEntries(today, today).single()
+        assertEquals(today, entry.cookedOn)
+        assertEquals(setOf(entry.id to "a"), store.eaten(today, today))
+        // One step: undo takes the meal, the mark and the cook date away together.
+        store.undo(logged.undoId!!)
+        assertTrue(store.planEntries(today, today).isEmpty() && store.eaten(today, today).isEmpty())
+
+        // Without eaten it's only planned.
+        tools.execute("set_meal", obj("""{"date":"$tomorrow","occasion":"lunch","people":["a"],"recipe_id":"toast"}"""))
+        assertEquals(null, store.planEntries(tomorrow, tomorrow).single().cookedOn)
+    }
 }

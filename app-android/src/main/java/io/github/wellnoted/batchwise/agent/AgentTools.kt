@@ -52,6 +52,9 @@ import io.github.wellnoted.batchwise.data.Stores
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.booleanOrNull
+import io.github.wellnoted.batchwise.core.inventory.Leftovers
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -127,6 +130,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("recipe_id", "Cook this recipe"); str("external_name", "Or: what was eaten")
             num("kcal", "kcal per person per serving, for external_name"); num("protein_g", "Protein g"); num("carbs_g", "Carbs g"); num("fat_g", "Fat g")
             num("servings", "Portions per person (default 1)"); str("note", "Optional note, e.g. the recipe id a logged meal came from")
+            bool("eaten", "They've already had it (default false): marks it eaten, and a recipe meal counts as made that day")
         },
         spec("get_plan", "Planned and logged meals between two dates (inclusive), past days allowed.") {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
@@ -564,7 +568,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val occasion = a.str("occasion")
         val entry = PlanEntry("$date:$occasion:${people.joinToString("+")}", date, occasion, source, people.map { Attendee(it, a.num("servings") ?: 1.0) }, a.strOrNull("note"))
         val label = external ?: store.recipe(recipeId!!)?.title ?: recipeId
-        val id = store.commit("Assistant set $occasion on $date: $label", listOf(Change.UpsertPlanEntry(entry)))
+        // Logged after the fact: the eaten marks (and, for a recipe, cooked that day) go in the same undoable step.
+        val eaten = if ((a["eaten"] as? JsonPrimitive)?.booleanOrNull == true) {
+            val snapshot = Snapshot(data = HouseholdData(household = h, plan = listOf(entry)))
+            people.flatMap { pid -> Leftovers.eatenChanges(entry, pid, true, snapshot) }.distinct()
+        } else emptyList()
+        val id = store.commit((if (eaten.isEmpty()) "Assistant set" else "Assistant logged") + " $occasion on $date: $label", listOf(Change.UpsertPlanEntry(entry)) + eaten)
         return ToolOutcome(buildJsonObject { put("entryId", entry.id); put("status", "applied") }, "Set $occasion on $date: $label", id)
     }
 
