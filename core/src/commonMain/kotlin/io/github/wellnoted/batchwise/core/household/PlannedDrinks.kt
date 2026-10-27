@@ -1,0 +1,94 @@
+package io.github.wellnoted.batchwise.core.household
+
+import io.github.wellnoted.batchwise.core.food.FoodCatalog
+import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
+import io.github.wellnoted.batchwise.core.recipe.Drinks
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import kotlinx.serialization.Serializable
+
+/**
+ * A drink on a day's plan, shown as its own card next to the meals: a
+ * pairing added from the meal it goes with ([entryId]), or any drink added to
+ * the day, a drink recipe or not. Each person records how many they had
+ * ([DrinkCount]); the drink itself holds no counts, so editing it never
+ * touches what anyone had.
+ *
+ * [people] are who it's for, and who the card shows to. Nobody who avoids
+ * alcohol is ever among them for a drink with alcohol: applying a change
+ * leaves them out (see [forPeople]).
+ */
+@Serializable
+data class PlannedDrink(
+    val id: String,
+    val date: IsoDate,
+    /** The occasion it's had at, usually its meal's. */
+    val occasionId: String,
+    val drink: DrinkPairing,
+    val people: List<String>,
+    /** The plan entry of the meal it goes with, when it was added from one. */
+    val entryId: String? = null,
+) {
+    init {
+        requireIsoDate(date)
+    }
+
+    /**
+     * This drink as it's stored: marked alcoholic when it [seems so][DrinkPairing.seemsAlcoholic],
+     * and then without anyone in [household] who avoids alcohol.
+     */
+    fun forPeople(household: Household): PlannedDrink {
+        if (!drink.seemsAlcoholic) return this
+        return copy(drink = drink.copy(alcoholic = true), people = people.filter { id -> household.person(id)?.avoidsAlcohol != true })
+    }
+
+    companion object {
+        /** Same meal, same drink: the same id, so adding it twice doesn't make two cards. */
+        fun idFor(date: IsoDate, occasionId: String, name: String) =
+            "$date:$occasionId:drink:" + name.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+    }
+}
+
+/** How many of drink [drinkId] [personId] had. One record per person, so each phone shows and changes only its own. */
+@Serializable
+data class DrinkCount(val drinkId: String, val personId: String, val count: Double) {
+    init {
+        require(count > 0 && count.isFinite() && count <= 100) { "a drink count is more than 0 and at most 100" }
+    }
+
+    val key: String get() = "$drinkId:$personId"
+}
+
+/** What a person had to drink on a day: how many drinks, their nutrition, and grams of alcohol. */
+data class DrinkIntake(val drinks: Double, val nutrients: Nutrients, val alcoholG: Double) {
+    /** [alcoholG] in US standard drinks. */
+    val standardDrinks: Double get() = alcoholG / DrinkPairing.STANDARD_DRINK_G
+
+    companion object {
+        val NONE = DrinkIntake(0.0, Nutrients.ZERO, 0.0)
+
+        /**
+         * [personId]'s drinks on [date], from [drinks] and their [counts].
+         * A drink with no alcohol estimate counts no alcohol.
+         */
+        fun of(
+            personId: String,
+            date: IsoDate,
+            drinks: List<PlannedDrink>,
+            counts: List<DrinkCount>,
+            recipes: (String) -> Recipe?,
+            catalog: FoodCatalog,
+        ): DrinkIntake {
+            val byId = drinks.filter { it.date == date }.associateBy { it.id }
+            return counts.filter { it.personId == personId && it.drinkId in byId }.fold(NONE) { acc, c ->
+                val d = byId.getValue(c.drinkId).drink
+                val per = Drinks.perDrink(d, d.recipeId?.let(recipes), catalog)
+                DrinkIntake(acc.drinks + c.count, acc.nutrients + per * c.count, acc.alcoholG + (d.alcoholG ?: 0.0) * c.count)
+            }
+        }
+    }
+}
+
+/** Whether [person] may be counted for [drink]: anyone, unless it has alcohol and they avoid it. */
+fun Person.mayHave(drink: DrinkPairing): Boolean = !drink.seemsAlcoholic || !avoidsAlcohol

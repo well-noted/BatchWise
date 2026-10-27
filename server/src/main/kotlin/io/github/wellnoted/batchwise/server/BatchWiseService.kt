@@ -36,9 +36,14 @@ import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.household.DrinkIntake
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.core.household.mayHave
+import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroup
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
@@ -104,9 +109,42 @@ data class DishView(
     val category: String,
     /** True when no version is tagged, so [category] comes from the title. */
     val categoryGuessed: Boolean,
+    /** "bulk" (cooked once, eaten over several days) or "fresh" (made each time it's eaten). */
+    val prep: String = "bulk",
     /** Every version of the dish, this one included, when there's more than one. */
     val versions: List<DishVersion> = emptyList(),
 )
+
+/** A drink on the plan, as agents and clients read it: per drink, then what each person had. */
+@Serializable
+data class DrinkView(
+    val id: String,
+    val date: String,
+    val occasionId: String,
+    val entryId: String? = null,
+    val name: String,
+    val note: String? = null,
+    val alcoholic: Boolean,
+    val recipeId: String? = null,
+    val servingMl: Double? = null,
+    val abv: Double? = null,
+    val kcalPerDrink: Double,
+    /** From its drink recipe; 0 for a drink counted by calories alone. */
+    val proteinGPerDrink: Double,
+    val alcoholGPerDrink: Double? = null,
+    val standardDrinksPerDrink: Double? = null,
+    /** Who it's for: the card shows to them. */
+    val people: List<String>,
+    /** Person id → how many they had. */
+    val counts: Map<String, Double> = emptyMap(),
+)
+
+/** What one person had to drink on one day. */
+@Serializable
+data class DrinkTotalView(val date: String, val personId: String, val drinks: Double, val kcal: Double, val proteinG: Double, val alcoholG: Double, val standardDrinks: Double)
+
+@Serializable
+data class DrinksView(val drinks: List<DrinkView>, val totals: List<DrinkTotalView>)
 
 @Serializable
 data class UncategorizedDish(val id: String, val title: String, val guess: String)
@@ -260,6 +298,8 @@ data class PlanChunkView(
     val alternatives: List<RecipeChoice>,
     /** Things at home it uses up before they go off. */
     val usesUp: List<String> = emptyList(),
+    /** The recipe is made fresh: this is one day, cooked on the day, not a batch. */
+    val fresh: Boolean = false,
 )
 
 /** A generated plan as agents and other clients see it, and what saving it did. */
@@ -450,11 +490,26 @@ class BatchWiseService(
                 return@forEachIndexed
             }
             if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
-            // Older apps write whole items without the process field; keep the batch's process.
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepProcesses(batch.changes, now), batch.at, push.deviceId)
+            // Older apps write whole items without the process field, and whole recipes without prep; keep both.
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(batch.changes, now), now), batch.at, push.deviceId)
         }
         val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
         return SyncPushResult(applied, conflicts, store.lastSeq)
+    }
+
+    /**
+     * Whole-recipe writes from a device that would turn a fresh recipe back
+     * to bulk keep it fresh. App versions from before [PrepStyle] read recipes
+     * without the field, so an edit made there comes back as bulk; prep only
+     * changes through [Change.SetRecipePrep], so nothing else means to.
+     */
+    private fun keepRecipePrep(changes: List<Change>, s: Snapshot): List<Change> {
+        val fresh = s.library.recipes.filter { it.prep != PrepStyle.BULK }.associateBy { it.id }
+        if (fresh.isEmpty()) return changes
+        return changes.map { c ->
+            val had = (c as? Change.UpsertRecipe)?.takeIf { it.recipe.prep == PrepStyle.BULK }?.let { fresh[it.recipe.id] }
+            if (had != null) c.copy(recipe = c.recipe.copy(prep = had.prep)) else c
+        }
     }
 
     private fun requireDevice(p: Principal) {
@@ -500,7 +555,7 @@ class BatchWiseService(
         val labels = if (g.size > 1) RecipeGroups.labels(g, load) else emptyMap()
         return DishView(
             id = hit.id, title = hit.title, servings = hit.servings, tags = hit.tags.sorted(), prepMinutes = hit.prepMinutes,
-            category = g.category.name.lowercase(), categoryGuessed = g.categorySet == null,
+            category = g.category.name.lowercase(), categoryGuessed = g.categorySet == null, prep = hit.prep.name.lowercase(),
             versions = g.members.takeIf { g.size > 1 }?.map { DishVersion(it.id, labels[it.id] ?: it.title) }.orEmpty(),
         )
     }
@@ -528,9 +583,10 @@ class BatchWiseService(
      * Saves a recipe. With [variantOf] it becomes a version of that dish
      * ([Recipe.parentId] and a `variant:` tag), filed in the original's
      * category unless [category] says otherwise. A recipe saved without
-     * pairings keeps the ones it had: those change with [setPairings].
+     * pairings keeps the ones it had: those change with [setPairings]. With
+     * [prep] null it keeps how it was prepped too (bulk for a new recipe).
      */
-    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?): SubmitResult {
+    suspend fun saveRecipe(principal: Principal, recipe: Recipe, variantOf: String?, variantLabel: String?, category: MealCategory?, prep: PrepStyle? = null): SubmitResult {
         val parent = variantOf?.let { recipe(it) }
         require(parent == null || parent.id != recipe.id) { "a variation needs its own id, not the original's" }
         val filed = category ?: parent?.let { MealCategory.tagged(it.tags) }
@@ -540,33 +596,144 @@ class BatchWiseService(
             .let { if (filed != null) MealCategory.retag(it, filed) else it } +
             listOfNotNull(label?.let { RecipeGroups.VARIANT_TAG + it })
         val pairings = recipe.pairings.ifEmpty { snapshot.library.recipes.firstOrNull { it.id == recipe.id }?.pairings.orEmpty() }
-        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags, pairings = pairings)
+        val keptPrep = prep ?: snapshot.library.recipes.firstOrNull { it.id == recipe.id }?.prep ?: PrepStyle.BULK
+        val saved = recipe.copy(parentId = parent?.id ?: recipe.parentId, tags = tags, pairings = pairings, prep = keptPrep)
         val summary = if (parent != null) "Save ${label ?: "a variation"} of ${parent.title}" else "Save recipe ${saved.title}"
         return submit(principal, summary, listOf(Change.UpsertRecipe(saved)))
     }
 
     /**
      * Saves the drinks that go with recipe [recipeId]: replaces them, or with
-     * [add], adds to them (see [Change.SetRecipePairings]). A pairing that
-     * points at a drink recipe must name one that exists, and is marked
-     * alcoholic when that recipe has alcohol in it. Null when nothing would change.
+     * [add], adds to them (see [Change.SetRecipePairings]). Pairings are for
+     * drinks with alcohol: one that has none (by its label, abv, name or
+     * drink recipe) is refused, and one that does is marked alcoholic. A
+     * pairing that points at a drink recipe must name one that exists or one
+     * of [newRecipes], which are saved with it as one change. Null when
+     * nothing would change.
      */
-    suspend fun setPairings(principal: Principal, recipeId: String, pairings: List<DrinkPairing>, add: Boolean): SubmitResult? {
+    suspend fun setPairings(
+        principal: Principal,
+        recipeId: String,
+        pairings: List<DrinkPairing>,
+        add: Boolean,
+        newRecipes: List<Recipe> = emptyList(),
+    ): SubmitResult? {
         val r = recipe(recipeId)
         val catalog = catalog()
+        val known = snapshot.library.recipes.associateBy { it.id } + newRecipes.associateBy { it.id }
         val checked = pairings.map { d ->
-            val drink = d.recipeId?.let { id -> snapshot.library.recipes.firstOrNull { it.id == id } ?: throw IllegalArgumentException("there's no recipe $id to pair with") }
+            val drink = d.recipeId?.let { id -> known[id] ?: throw IllegalArgumentException("there's no recipe $id to pair with") }
             require(drink?.id != r.id) { "a recipe can't be paired with itself" }
-            if (drink != null && !d.alcoholic && Drinks.isAlcoholic(drink, catalog)) d.copy(alcoholic = true) else d
+            require(Drinks.hasAlcohol(d, drink, catalog)) {
+                "${d.name} has no alcohol in it. Pairings are for drinks with alcohol; add other drinks to the day with add_drink"
+            }
+            d.copy(alcoholic = true)
         }
         val change = Change.SetRecipePairings(r.id, checked, add)
         val before = snapshot
-        if (change.apply(before) == before) return null
+        if (newRecipes.isEmpty() && change.apply(before) == before) return null
         val summary = when {
             checked.isEmpty() && !add -> "Remove the drinks paired with ${r.title}"
             else -> "Pair ${r.title} with ${checked.joinToString { it.name }}"
         }
-        return submit(principal, summary, listOf(change))
+        return submit(principal, summary, newRecipes.map { Change.UpsertRecipe(it) } + change)
+    }
+
+    // ---- Drinks on the plan: each its own card, with what each person had (see PlannedDrink) ----
+
+    /**
+     * Puts [drink] on the plan. With [entryId] it goes with that meal: its
+     * day and occasion, and by default its people. Otherwise it goes on
+     * [date] at [occasionId], for [people] or by default every household
+     * member. Anyone who avoids alcohol is left off a drink with alcohol;
+     * when that leaves nobody, it's refused. Adding the same drink to the
+     * same meal again changes it, keeping what people had.
+     */
+    suspend fun addDrink(
+        principal: Principal,
+        drink: DrinkPairing,
+        entryId: String? = null,
+        date: IsoDate? = null,
+        occasionId: String? = null,
+        people: List<String> = emptyList(),
+    ): Pair<PlannedDrink, SubmitResult> {
+        val s = snapshot
+        val entry = entryId?.let { id -> s.data.plan.firstOrNull { it.id == id } ?: throw NotFoundException("plan entry $id") }
+        val day = requireIsoDate(entry?.date ?: date ?: throw IllegalArgumentException("say which meal (entry_id) or which day (date)"))
+        val occasion = entry?.occasionId ?: occasionId?.trim()?.ifEmpty { null } ?: throw IllegalArgumentException("say which occasion, e.g. dinner")
+        val household = s.data.household
+        val ids = people.ifEmpty { entry?.attendees?.map { it.personId } ?: household.people.filter { it.kind == PersonKind.MEMBER }.map { it.id } }.distinct()
+        val who = ids.map { id -> household.person(id) ?: throw IllegalArgumentException("there's no person $id") }
+        val linked = drink.recipeId?.let { id -> s.library.recipes.firstOrNull { it.id == id } ?: throw IllegalArgumentException("there's no drink recipe $id") }
+        val marked = if (Drinks.hasAlcohol(drink, linked, catalog(s))) drink.copy(alcoholic = true) else drink
+        val allowed = who.filter { it.mayHave(marked) }.map { it.id }
+        require(allowed.isNotEmpty()) { "nobody here can have ${marked.name}: it has alcohol, and everyone it's for avoids alcohol" }
+        val planned = PlannedDrink(PlannedDrink.idFor(day, occasion, marked.name), day, occasion, marked, allowed, entry?.id)
+        return planned to submit(principal, "Add ${marked.name} to $day $occasion", listOf(Change.UpsertPlannedDrink(planned)))
+    }
+
+    /** Puts the pairing named [name] from the recipe of the meal [entryId] on the plan with that meal (see [addDrink]). */
+    suspend fun addPairingToMeal(principal: Principal, entryId: String, name: String, people: List<String> = emptyList()): Pair<PlannedDrink, SubmitResult> {
+        val entry = snapshot.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("plan entry $entryId")
+        val recipeId = (entry.source as? MealSource.FromRecipe)?.recipeId ?: throw IllegalArgumentException("that meal isn't from a recipe, so it has no pairings")
+        val pairings = recipe(recipeId).pairings
+        val pairing = pairings.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
+            ?: throw IllegalArgumentException("${recipe(recipeId).title} has no pairing called $name" + if (pairings.isEmpty()) "" else "; it has ${pairings.joinToString { it.name }}")
+        return addDrink(principal, pairing, entryId = entryId, people = people)
+    }
+
+    /** Records how many of planned drink [drinkId] [personId] had (0 clears it). Refused for someone who may not have it. */
+    suspend fun setDrinkCount(principal: Principal, drinkId: String, personId: String, count: Double): SubmitResult? {
+        val s = snapshot
+        val drink = s.data.drinks.firstOrNull { it.id == drinkId } ?: throw NotFoundException("drink $drinkId")
+        val person = s.data.household.person(personId) ?: throw IllegalArgumentException("there's no person $personId")
+        require(person.mayHave(drink.drink)) { "${person.name} doesn't have alcohol, so they can't have ${drink.drink.name}" }
+        val change = Change.SetDrinkCount(drinkId, personId, count)
+        if (change.apply(s) == s) return null
+        return submit(principal, if (count == 0.0) "${person.name} had no ${drink.drink.name}" else "${person.name} had ${fmtCount(count)} ${drink.drink.name}", listOf(change))
+    }
+
+    /** Drinks planned between [from] and [to], with each person's count and their day's totals. */
+    fun drinks(from: IsoDate, to: IsoDate): DrinksView {
+        val s = snapshot
+        val catalog = catalog(s)
+        val load = { id: String -> s.library.recipes.firstOrNull { it.id == id } }
+        val inRange = s.data.drinks.filter { it.date in from..to }.sortedBy { it.date }
+        val views = inRange.map { d ->
+            val per = Drinks.perDrink(d.drink, d.drink.recipeId?.let(load), catalog)
+            DrinkView(
+                id = d.id, date = d.date, occasionId = d.occasionId, entryId = d.entryId, name = d.drink.name, note = d.drink.note,
+                alcoholic = d.drink.alcoholic, recipeId = d.drink.recipeId, servingMl = d.drink.servingMl, abv = d.drink.abv,
+                kcalPerDrink = per.kcal.round1(), proteinGPerDrink = per.proteinG.round1(), alcoholGPerDrink = d.drink.alcoholG?.round1(),
+                standardDrinksPerDrink = d.drink.standardDrinks?.round2(), people = d.people,
+                counts = s.data.drinkCounts.filter { it.drinkId == d.id }.associate { it.personId to it.count },
+            )
+        }
+        val totals = inRange.map { it.date }.distinct().flatMap { day ->
+            s.data.drinkCounts.filter { c -> inRange.any { it.id == c.drinkId && it.date == day } }.map { it.personId }.distinct().map { pid ->
+                val t = DrinkIntake.of(pid, day, s.data.drinks, s.data.drinkCounts, load, catalog)
+                DrinkTotalView(day, pid, t.drinks, t.nutrients.kcal.round1(), t.nutrients.proteinG.round1(), t.alcoholG.round1(), t.standardDrinks.round2())
+            }
+        }
+        return DrinksView(views, totals)
+    }
+
+    private fun Double.round1() = kotlin.math.round(this * 10) / 10
+    private fun Double.round2() = kotlin.math.round(this * 100) / 100
+    private fun fmtCount(x: Double) = if (x % 1.0 == 0.0) x.toLong().toString() else x.toString()
+
+    /**
+     * Marks recipe [recipeId] prepped in bulk or made fresh each time (see
+     * [Change.SetRecipePrep]). Null when it already is.
+     */
+    suspend fun setPrep(principal: Principal, recipeId: String, prep: PrepStyle): SubmitResult? {
+        val r = recipe(recipeId)
+        if (r.prep == prep) return null
+        val summary = when (prep) {
+            PrepStyle.FRESH -> "Make ${r.title} fresh each time"
+            PrepStyle.BULK -> "Prep ${r.title} in bulk"
+        }
+        return submit(principal, summary, listOf(Change.SetRecipePrep(r.id, prep)))
     }
 
     fun searchRecipes(query: String?, tag: String?, limit: Int): List<Recipe> {
@@ -935,7 +1102,7 @@ class BatchWiseService(
         return PlanPreview(
             request = req,
             chunks = plan.chunks.map { c ->
-                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) }, c.usesUp)
+                PlanChunkView(c.occasionId, c.days, c.people, c.recipeId, c.title, c.alternatives.map { RecipeChoice(it, titles[it] ?: it) }, c.usesUp, c.fresh)
             },
             leftovers = plan.leftovers,
             notes = plan.notes,

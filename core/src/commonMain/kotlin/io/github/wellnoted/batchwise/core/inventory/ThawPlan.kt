@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.Dimension
@@ -228,15 +229,18 @@ object ThawPlan {
         }
 
         // Raw ingredients: meals still to be cooked, one batch per run of days with the same recipe, cooked on the first.
+        // A recipe made fresh is cooked on each day it's eaten, so each day is a batch of its own.
         val calc = PlanCalculator(s.data.household, recipes::get, catalog)
         val stock = inventory.filter { !it.isLeftover && it.level != StockLevel.OUT }
         val fridgeLeft = mutableMapOf<String, Double>()
         val frozenLeft = mutableMapOf<String, Double>()
         val toCook = entries.filter { e -> e.cookedOn == null && e.source is MealSource.FromRecipe && e.attendees.any { (e.id to it.personId) !in eaten } }
-        val batches = toCook.groupBy { (it.source as MealSource.FromRecipe).recipeId }.flatMap { (_, list) ->
+        val batches = toCook.groupBy { (it.source as MealSource.FromRecipe).recipeId }.flatMap { (id, list) ->
+            val fresh = recipes[id]?.prep == PrepStyle.FRESH
             list.fold(mutableListOf<MutableList<PlanEntry>>()) { acc, e ->
                 val last = acc.lastOrNull()?.last()
-                if (last != null && IsoDates.daysBetween(last.date, e.date) <= 1) acc.last() += e else acc += mutableListOf(e)
+                val joins = last != null && if (fresh) last.date == e.date else IsoDates.daysBetween(last.date, e.date) <= 1
+                if (joins) acc.last() += e else acc += mutableListOf(e)
                 acc
             }
         }.sortedWith(compareBy({ it.first().date }, { mealMinute(it.first().occasionId) }))

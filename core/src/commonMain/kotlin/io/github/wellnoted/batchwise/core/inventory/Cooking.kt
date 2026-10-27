@@ -14,6 +14,7 @@ import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.shopping.Demand
@@ -74,6 +75,10 @@ object Cooking {
      * when the recipe freezes. [cookedGrams] (recipe id → weight of the
      * finished batch) gives each container's weight. Meals already cooked are
      * skipped, so nothing is taken out twice.
+     *
+     * A recipe made fresh ([PrepStyle.FRESH]) is never boxed for later days:
+     * only its meals up to [on] are cooked, and later ones are left to be
+     * cooked on their own day, with a note.
      */
     fun cookEntries(
         entryIds: List<String>,
@@ -90,7 +95,13 @@ object Cooking {
         val wanted = entryIds.distinct().mapNotNull(byId::get)
         wanted.filter { it.cookedOn != null }.forEach { notes += "${titleOf(it, recipes)} on ${it.date} was already cooked on ${it.cookedOn}." }
         wanted.filter { it.cookedOn == null && it.source !is MealSource.FromRecipe }.forEach { notes += "${it.date} ${it.occasionId} isn't cooked from a recipe." }
-        val entries = wanted.filter { it.cookedOn == null && it.source is MealSource.FromRecipe }
+        val cookable = wanted.filter { it.cookedOn == null && it.source is MealSource.FromRecipe }
+        val freshLater = cookable.filter { e -> e.date > on && recipes[(e.source as MealSource.FromRecipe).recipeId]?.prep == PrepStyle.FRESH }
+        freshLater.groupBy { (it.source as MealSource.FromRecipe).recipeId }.forEach { (id, later) ->
+            val days = later.map { it.date }.distinct()
+            notes += "${recipes[id]?.title ?: id} is made fresh, so the meal${if (later.size == 1) "" else "s"} on ${days.joinToString()} ${if (later.size == 1) "is" else "are"} cooked on the day, not boxed now."
+        }
+        val entries = cookable - freshLater.toSet()
         if (entries.isEmpty()) return CookPlan(emptyList(), emptyList(), emptyList(), emptyList(), notes.distinct())
 
         val calc = PlanCalculator(s.data.household, recipes::get, catalog)

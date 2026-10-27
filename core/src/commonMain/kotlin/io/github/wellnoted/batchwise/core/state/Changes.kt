@@ -1,16 +1,19 @@
 package io.github.wellnoted.batchwise.core.state
 
 import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.household.DrinkCount
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.mayHave
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.ProcessLog
 import io.github.wellnoted.batchwise.core.inventory.ProcessLogKind
@@ -21,6 +24,7 @@ import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Drinks
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
@@ -137,6 +141,35 @@ sealed interface Change {
         override fun inverse(before: Snapshot): List<Change> {
             val was = before.library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
             return listOf(SetRecipePairings(recipeId, was.pairings))
+        }
+        override fun wholeRecords(before: Snapshot): List<Change> {
+            val now = apply(before).library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
+            return if (now == before.library.recipes.firstOrNull { it.id == recipeId }) emptyList() else listOf(UpsertRecipe(now))
+        }
+    }
+
+    /**
+     * Marks a recipe prepped in bulk or made fresh each time it's eaten (see
+     * [PrepStyle]). A missing recipe is left alone. Undo puts back the one it had.
+     */
+    @Serializable @SerialName("set_recipe_prep")
+    data class SetRecipePrep(val recipeId: String, val prep: PrepStyle) : Change {
+        override val domain get() = Domain.RECIPES
+        override fun describe() = when (prep) {
+            PrepStyle.BULK -> "Prep recipe $recipeId in bulk"
+            PrepStyle.FRESH -> "Make recipe $recipeId fresh each time"
+        }
+        override fun apply(s: Snapshot): Snapshot {
+            val i = s.library.recipes.indexOfFirst { it.id == recipeId }
+            if (i < 0) return s
+            val r = s.library.recipes[i]
+            if (r.prep == prep) return s
+            return s.copy(library = s.library.copy(recipes = s.library.recipes.toMutableList().also { it[i] = r.copy(prep = prep) }))
+        }
+        override fun keys(before: Snapshot) = setOf("recipe:$recipeId")
+        override fun inverse(before: Snapshot): List<Change> {
+            val was = before.library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
+            return listOf(SetRecipePrep(recipeId, was.prep))
         }
         override fun wholeRecords(before: Snapshot): List<Change> {
             val now = apply(before).library.recipes.firstOrNull { it.id == recipeId } ?: return emptyList()
@@ -261,6 +294,64 @@ sealed interface Change {
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.filterNot { it.id == id }))
         override fun keys(before: Snapshot) = setOf("plan:$id")
         override fun inverse(before: Snapshot) = before.data.plan.restore { it.id == id }.map { (e, i) -> UpsertPlanEntry(e, i) }
+    }
+
+    /**
+     * Puts a drink on a day's plan as its own card, or changes one. A drink
+     * that [seems alcoholic][DrinkPairing.seemsAlcoholic] is stored marked
+     * alcoholic and without anyone who avoids alcohol (see [PlannedDrink.forPeople]).
+     * What people had is kept apart ([SetDrinkCount]) and isn't touched.
+     */
+    @Serializable @SerialName("upsert_planned_drink")
+    data class UpsertPlannedDrink(val drink: PlannedDrink, val position: Int? = null) : Change {
+        override val domain get() = Domain.PLAN
+        override fun describe() = "Add ${drink.drink.name} to ${drink.date} ${drink.occasionId}"
+        override fun apply(s: Snapshot) =
+            s.copy(data = s.data.copy(drinks = s.data.drinks.upsert(drink.forPeople(s.data.household), position) { it.id }))
+        override fun keys(before: Snapshot) = setOf("drink:${drink.id}")
+        override fun inverse(before: Snapshot) =
+            listOf(before.data.drinks.firstOrNull { it.id == drink.id }?.let(::UpsertPlannedDrink) ?: DeletePlannedDrink(drink.id))
+    }
+
+    /** Takes a drink off the plan, with what everyone had of it. Undo brings both back. */
+    @Serializable @SerialName("delete_planned_drink")
+    data class DeletePlannedDrink(val id: String) : Change {
+        override val domain get() = Domain.PLAN
+        override fun describe() = "Remove drink $id from the plan"
+        override fun apply(s: Snapshot) = s.copy(
+            data = s.data.copy(drinks = s.data.drinks.filterNot { it.id == id }, drinkCounts = s.data.drinkCounts.filterNot { it.drinkId == id }),
+        )
+        override fun keys(before: Snapshot) = setOf("drink:$id") + before.data.drinkCounts.filter { it.drinkId == id }.map { "drink-count:${it.key}" }
+        override fun inverse(before: Snapshot) =
+            before.data.drinks.restore { it.id == id }.map { (d, i) -> UpsertPlannedDrink(d, i) } +
+                before.data.drinkCounts.filter { it.drinkId == id }.map { SetDrinkCount(it.drinkId, it.personId, it.count) }
+    }
+
+    /**
+     * How many of planned drink [drinkId] [personId] had; 0 clears it. Each
+     * person's count is its own record, so phones changing different people
+     * never clash. Nothing changes for a drink that isn't there, a person who
+     * isn't in the household, or a drink with alcohol and a person who avoids it.
+     */
+    @Serializable @SerialName("set_drink_count")
+    data class SetDrinkCount(val drinkId: String, val personId: String, val count: Double) : Change {
+        init {
+            require(count >= 0 && count.isFinite() && count <= 100) { "a drink count is between 0 and 100" }
+        }
+
+        override val domain get() = Domain.PLAN
+        override fun describe() = if (count == 0.0) "$personId had none of $drinkId" else "$personId had ${amount(count)} of $drinkId"
+        private val key get() = "$drinkId:$personId"
+        override fun apply(s: Snapshot): Snapshot {
+            val drink = s.data.drinks.firstOrNull { it.id == drinkId } ?: return s
+            val person = s.data.household.person(personId) ?: return s
+            if (!person.mayHave(drink.drink)) return s
+            val others = s.data.drinkCounts.filterNot { it.key == key }
+            val next = if (count == 0.0) others else others + DrinkCount(drinkId, personId, count)
+            return if (next == s.data.drinkCounts) s else s.copy(data = s.data.copy(drinkCounts = next))
+        }
+        override fun keys(before: Snapshot) = setOf("drink-count:$key")
+        override fun inverse(before: Snapshot) = listOf(SetDrinkCount(drinkId, personId, before.data.drinkCounts.firstOrNull { it.key == key }?.count ?: 0.0))
     }
 
     /** Marks a planned meal as eaten by one person, or unmarks it ([eaten] = false). */

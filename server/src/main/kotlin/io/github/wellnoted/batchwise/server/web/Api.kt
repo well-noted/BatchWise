@@ -62,6 +62,8 @@ import io.github.wellnoted.batchwise.server.assistant.AssistantService
 import io.github.wellnoted.batchwise.server.assistant.AssistantTurnRequest
 import io.github.wellnoted.batchwise.server.assistant.ClaudeCodeAgent
 import io.github.wellnoted.batchwise.server.assistant.CodexAgent
+import io.github.wellnoted.batchwise.server.assistant.DrinkSuggestions
+import io.github.wellnoted.batchwise.server.assistant.PairingSuggestRequest
 import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
@@ -372,6 +374,15 @@ fun Application.batchWiseModule(
                 requireAdmin(call.principal)
                 val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
                 call.respondJson(HttpStatusCode.OK, a.status(call.principal.id, call.parameters["id"]!!) ?: throw NotFoundException("turn"))
+            }
+
+            // Drinks for one recipe without a chat: the agent answers once and the server saves them on the recipe,
+            // where they stay until someone asks again. Saved on the server, so a dropped connection loses nothing.
+            post("/recipes/{id}/pairings/suggest") {
+                requireAdmin(call.principal)
+                val a = assistant ?: throw AssistantException("no assistant is configured on this server", status = 404)
+                val req = call.receiveJson(PairingSuggestRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, DrinkSuggestions(a, service).suggest(call.principal, call.parameters["id"]!!, req))
             }
 
             get("/devices") {

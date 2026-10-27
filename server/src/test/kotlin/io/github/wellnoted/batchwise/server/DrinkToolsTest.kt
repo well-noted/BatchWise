@@ -62,17 +62,20 @@ class DrinkToolsTest {
     fun pairingsAreSavedAddedToAndShownOnTheRecipe() {
         val h = harness()
         h.run { call, _, _ ->
-            val set = call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Gin and tonic","recipe_id":"gin-tonic"},{"name":"Cucumber soda","note":"Fresh next to the fish"}]}""")
+            val set = call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Gin and tonic","recipe_id":"gin-tonic"},{"name":"Albariño","note":"Fresh next to the fish","serving_ml":150,"abv":12.5,"kcal":120}]}""")
             assertFalse(set.isError, set.text)
             assertEquals("applied", set.obj["result"]!!.jsonObject.str("status"))
             assertEquals(
-                listOf(DrinkPairing("Gin and tonic", alcoholic = true, recipeId = "gin-tonic"), DrinkPairing("Cucumber soda", "Fresh next to the fish")),
-                pairings(h), "a pairing with a drink recipe that has gin in it is marked alcoholic",
+                listOf(
+                    DrinkPairing("Gin and tonic", alcoholic = true, recipeId = "gin-tonic"),
+                    DrinkPairing("Albariño", "Fresh next to the fish", alcoholic = true, servingMl = 150.0, abv = 12.5, kcal = 120.0),
+                ),
+                pairings(h), "a drink recipe with gin, or an abv, makes a pairing alcoholic",
             )
 
-            val added = call("set_recipe_pairings", """{"recipe_id":"salmon","add":true,"pairings":[{"name":"cucumber SODA"},{"name":"Dry white wine","alcoholic":true}]}""")
+            val added = call("set_recipe_pairings", """{"recipe_id":"salmon","add":true,"pairings":[{"name":"albariño"},{"name":"Dry white wine","alcoholic":true}]}""")
             assertFalse(added.isError, added.text)
-            assertEquals(listOf("Gin and tonic", "Cucumber soda", "Dry white wine"), pairings(h).map { it.name })
+            assertEquals(listOf("Gin and tonic", "Albariño", "Dry white wine"), pairings(h).map { it.name })
             assertEquals("unchanged", call("set_recipe_pairings", """{"recipe_id":"salmon","add":true,"pairings":[{"name":"Dry white wine"}]}""").obj.str("status"))
 
             val shown = call("get_recipe", """{"id":"salmon"}""").obj
@@ -80,6 +83,9 @@ class DrinkToolsTest {
             assertEquals("Test Gin and Tonic", first.str("recipeTitle"))
             assertTrue(first["alcoholic"]!!.jsonPrimitive.boolean)
             assertFalse(shown["alcoholic"]!!.jsonPrimitive.boolean)
+            val wine = shown["pairings"]!!.jsonArray[1].jsonObject
+            assertEquals(14.8, wine["alcoholG"]!!.jsonPrimitive.content.toDouble(), "150 ml at 12.5%")
+            assertEquals(120.0, wine["kcal"]!!.jsonPrimitive.content.toDouble())
             assertTrue(call("get_recipe", """{"id":"gin-tonic"}""").obj["alcoholic"]!!.jsonPrimitive.boolean)
 
             // Saving the recipe again without pairings keeps them.
@@ -103,6 +109,11 @@ class DrinkToolsTest {
             assertTrue(call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"note":"no name"}]}""").isError)
             assertTrue(call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Itself","recipe_id":"salmon"}]}""").isError)
             assertTrue(call("set_recipe_pairings", """{"recipe_id":"salmon"}""").isError)
+            // Pairings are drinks with alcohol: tea and soft drinks go on the day with add_drink instead.
+            val soda = call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Cucumber soda"}]}""")
+            assertTrue(soda.isError && "add_drink" in soda.text, soda.text)
+            assertTrue(call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Virgin mojito","abv":0}]}""").isError)
+            assertTrue(call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Moonshine","abv":150}]}""").isError)
         }
         assertEquals(emptyList(), pairings(h))
     }
@@ -111,24 +122,24 @@ class DrinkToolsTest {
     fun anAgentWithoutRecipeRightsProposesAndItCanBeUndone() = runBlocking<Unit> {
         val h = harness(listOf("all=propose"))
         h.run { call, _, _ ->
-            val reply = call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Sparkling water"}]}""")
+            val reply = call("set_recipe_pairings", """{"recipe_id":"salmon","pairings":[{"name":"Pilsner"}]}""")
             assertEquals("proposed", reply.obj["result"]!!.jsonObject.str("status"), reply.text)
             assertEquals(emptyList(), pairings(h))
             h.service.decide(admin, reply.obj["result"]!!.jsonObject.str("proposalId"), approve = true)
         }
-        assertEquals(listOf("Sparkling water"), pairings(h).map { it.name })
+        assertEquals(listOf("Pilsner"), pairings(h).map { it.name })
 
-        val more = h.service.setPairings(admin, "salmon", listOf(DrinkPairing("Pilsner", alcoholic = true)), add = true)!!
-        assertEquals(listOf("Sparkling water", "Pilsner"), pairings(h).map { it.name })
+        val more = h.service.setPairings(admin, "salmon", listOf(DrinkPairing("Dry cider", alcoholic = true)), add = true)!!
+        assertEquals(listOf("Pilsner", "Dry cider"), pairings(h).map { it.name })
         // The sync feed carries the whole recipe, so every app version understands it.
         val event = h.service.syncChanges(admin, 0, 500).events.last()
         assertEquals(listOf<Change>(Change.UpsertRecipe(h.service.recipe("salmon"))), event.changes)
         h.service.undo(admin, more.auditId!!)
-        assertEquals(listOf("Sparkling water"), pairings(h).map { it.name })
+        assertEquals(listOf("Pilsner"), pairings(h).map { it.name })
 
         // And it all survives a restart.
         val reopened = BatchWiseService(FileStore(h.dir))
-        assertEquals(listOf("Sparkling water"), reopened.recipe("salmon").pairings.map { it.name })
+        assertEquals(listOf("Pilsner"), reopened.recipe("salmon").pairings.map { it.name })
     }
 
     @Test

@@ -221,13 +221,28 @@ class AssistantService(
 
     private class Prepared(val agent: AssistantAgent, val input: TurnInput, val model: String?, val sessionId: String?)
 
+    private fun agentFor(id: String): AssistantAgent = agents[id]
+        ?: throw AssistantException(
+            if (agents.isEmpty()) "no assistant is configured on this server"
+            else "agent '$id' isn't available here; this server offers ${agents.keys.joinToString()}",
+            status = 404,
+        )
+
+    /**
+     * One question with no chat around it, answered once, e.g. which drinks go
+     * with a recipe. Nothing is kept: each call starts a new session. Returns
+     * the answer's text.
+     */
+    suspend fun ask(agentId: String, model: String?, text: String, systemPrompt: String): String {
+        val agent = agentFor(agentId)
+        require(model == null || MODEL.matches(model)) { "invalid model name" }
+        require(text.length <= MAX_TEXT) { "message is longer than $MAX_TEXT characters" }
+        val input = TurnInput(null, model ?: agent.defaultModel, text, emptyList(), systemPrompt, mcpUrl, token)
+        return scrub(slots.withPermit { agent.turn(input) }.text)
+    }
+
     private fun prepare(req: AssistantTurnRequest): Prepared {
-        val agent = agents[req.agent]
-            ?: throw AssistantException(
-                if (agents.isEmpty()) "no assistant is configured on this server"
-                else "agent '${req.agent}' isn't available here; this server offers ${agents.keys.joinToString()}",
-                status = 404,
-            )
+        val agent = agentFor(req.agent)
         val text = req.text.trim()
         require(text.isNotEmpty() || req.images.isNotEmpty()) { "say something or attach a photo" }
         require(text.length <= MAX_TEXT) { "message is longer than $MAX_TEXT characters" }
@@ -330,10 +345,15 @@ class AssistantService(
             - Save every price from one photo with a single record_prices call (price per package, with the package size when shown). It goes to the household to confirm, so say it's waiting for approval.
 
             Drinks:
-            - Suggest drinks only when the user asks for them.
-            - Never suggest alcohol for anyone eating who avoids it (get_household shows avoidsAlcohol; it's always true for a child). Always include at least one drink without alcohol.
-            - When the user picks drinks for a recipe, save them with set_recipe_pairings (add=true keeps the ones already there), marking the ones with alcohol.
-            - A mixed drink can be saved as its own recipe with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
+            - Suggest drinks only when the user asks for them, and never alcohol for anyone who avoids it (get_household shows avoidsAlcohol; it's always true for a child).
+            - Drink pairings are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Save the ones the user picks with set_recipe_pairings (add=true keeps the ones already there), each with serving_ml, abv and kcal for one drink: drinks are counted by calories and alcohol, not macros.
+            - A mixed drink is tied to a drink recipe so its nutrition counts (a bloody mary with bacon has protein). Look for a close one first (search_recipes, category drink); if there's none, save one with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
+            - To put a drink on the day: add_drink, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not. When someone says how many they had, record it with set_drink_count for that person only. get_drinks shows the day's drinks and totals.
+
+            Bulk or fresh:
+            - A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep.
+            - When the user says a recipe is made to order, cooked on the day, or not something they prep ahead, mark it with set_recipe_prep prep=fresh.
+            - Don't batch a fresh recipe when planning: create_plan gives it one day per cook, so don't stretch it over several days yourself. Prep sessions leave fresh recipes out, and record_cooking never boxes them for later days.
 
             Sorting the library into breakfast, main (lunch/dinner), snack and drink:
             - Page through list_uncategorized (limit 50, then offset 50, 100, … until total is reached) and file each page with categorize_recipes, one call per category. Its guesses come from the title; check them against the title.

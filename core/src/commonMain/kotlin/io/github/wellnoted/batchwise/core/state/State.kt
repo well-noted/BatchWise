@@ -1,11 +1,15 @@
 package io.github.wellnoted.batchwise.core.state
 
 import io.github.wellnoted.batchwise.core.cart.CartPush
+import io.github.wellnoted.batchwise.core.household.DrinkCount
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /** The areas of data a change belongs to. Server tokens are scoped per domain. */
@@ -13,6 +17,7 @@ import kotlinx.serialization.Serializable
 enum class Domain { RECIPES, PLAN, INVENTORY, HOUSEHOLD, LISTS }
 
 /** Household-private state. The shareable library lives in [Snapshot.library]. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class HouseholdData(
     val household: Household = Household(),
@@ -31,6 +36,12 @@ data class HouseholdData(
      * in the server's image store and each phone's cache, never in the snapshot.
      */
     val recipeImages: Map<String, String> = emptyMap(),
+    /** Drinks on the plan, each its own card on its day (see [PlannedDrink]). Left out of the JSON when there are none. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val drinks: List<PlannedDrink> = emptyList(),
+    /** How many of each planned drink each person had: one record per person and drink. Left out when there are none. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val drinkCounts: List<DrinkCount> = emptyList(),
 )
 
 /** [personId] ate plan entry [entryId], planned for [date] (kept so a day's marks can be found without the entry). */

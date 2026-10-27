@@ -106,6 +106,15 @@ data class Recipe(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val pairings: List<DrinkPairing> = emptyList(),
+    /**
+     * Prepped in bulk (the default) or made fresh each time it's eaten (see
+     * [PrepStyle], changed with
+     * [Change.SetRecipePrep][io.github.wellnoted.batchwise.core.state.Change.SetRecipePrep]).
+     * Left out of the JSON when [PrepStyle.BULK], so other recipes look the
+     * same to apps that don't know about it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val prep: PrepStyle = PrepStyle.BULK,
 ) : RecipeRef {
     init {
         require(servings > 0) { "servings must be positive" }

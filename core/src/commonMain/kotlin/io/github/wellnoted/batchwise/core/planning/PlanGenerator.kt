@@ -15,6 +15,7 @@ import io.github.wellnoted.batchwise.core.inventory.ShelfLife
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Drinks
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.core.recipe.RecipeRef
@@ -22,6 +23,8 @@ import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.scaling.PortionSolver
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlin.random.Random
 
@@ -86,7 +89,12 @@ data class PlanRequest(
     val useLeftovers: Boolean = false,
 )
 
-/** One recipe cooked once and eaten over [days] at one occasion. */
+/**
+ * One recipe cooked once and eaten over [days] at one occasion. A recipe made
+ * fresh ([PrepStyle.FRESH]) is never spread over days: each day it's planned
+ * is a chunk of its own, marked [fresh].
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PlannedChunk(
     val occasionId: String,
@@ -98,6 +106,9 @@ data class PlannedChunk(
     val alternatives: List<String>,
     /** Things at home it uses up that go off within [PlanPantry.SOON_DAYS] days. */
     val usesUp: List<String> = emptyList(),
+    /** The recipe is made fresh on the day, so this chunk is one day and one cook. Left out of the JSON when false. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fresh: Boolean = false,
 )
 
 /** A meal eaten from a leftover container. */
@@ -126,10 +137,15 @@ data class GeneratedPlan(
     /** Saving the plan: one change per entry, to submit or commit as one undoable batch. */
     fun changes(): List<Change> = entries().map { Change.UpsertPlanEntry(it) }
 
-    /** The batch's description, e.g. "Create plan: 4 recipes over 6 days". */
-    fun summary(): String =
-        "Create plan: ${chunks.size} recipe${if (chunks.size == 1) "" else "s"} over ${entries().map { it.date }.distinct().size} days" +
+    /**
+     * The batch's description, e.g. "Create plan: 4 recipes over 6 days". A
+     * recipe made fresh on several days at one occasion counts once.
+     */
+    fun summary(): String {
+        val recipes = chunks.map { c -> if (c.fresh) Triple(c.occasionId, c.recipeId, "") else Triple(c.occasionId, c.recipeId, c.days.first()) }.distinct().size
+        return "Create plan: $recipes recipe${if (recipes == 1) "" else "s"} over ${entries().map { it.date }.distinct().size} days" +
             if (leftovers.isEmpty()) "" else ", ${leftovers.size} from leftovers"
+    }
 }
 
 /**
@@ -182,6 +198,11 @@ data class PlanPantry(
  * off soon), avoids repeats (including last week's meals), and keeps what's
  * already planned. The same inputs and [PlanRequest.seed] always give the
  * same plan.
+ *
+ * A recipe made fresh ([PrepStyle.FRESH]) still fills the days a pick covers,
+ * so the week keeps the shape [PlanRequest.portionsPerCook] asked for, but it
+ * comes out as one chunk per day, each its own cook and marked
+ * [PlannedChunk.fresh]. Nothing about it is cooked ahead.
  */
 object PlanGenerator {
     /** The category planned at an occasion. Never [MealCategory.DRINK]: drinks go with meals as pairings, not in their place. */
@@ -315,7 +336,14 @@ object PlanGenerator {
                 used += pick.id
                 val usesUp = usesOf(pick).filter { it.itemId !in claimed && it.daysLeft != null && it.daysLeft <= PlanPantry.SOON_DAYS }.map { it.name }
                 usesOf(pick).forEach { claimed += it.itemId }
-                chunks += PlannedChunk(occasion, ds, people, pick.id, pick.title, ranked.map { it.id }.filter { it != pick.id }, usesUp)
+                val alternatives = ranked.map { it.id }.filter { it != pick.id }
+                if (load(pick.id)?.prep == PrepStyle.FRESH) {
+                    // Made fresh each time: a cook on each day, never a batch eaten over several.
+                    ds.forEachIndexed { j, d -> chunks += PlannedChunk(occasion, listOf(d), people, pick.id, pick.title, alternatives, if (j == 0) usesUp else emptyList(), fresh = true) }
+                    if (ds.size > 1) notes += "${pick.title} is made fresh, so it's cooked on each day it's planned, not ahead."
+                } else {
+                    chunks += PlannedChunk(occasion, ds, people, pick.id, pick.title, alternatives, usesUp)
+                }
             }
             if (fitting.count { it.id !in usedBefore } < chunkDays.size) notes += "Not enough different ${category.label.lowercase()} recipes fit everyone, so some repeat."
         }

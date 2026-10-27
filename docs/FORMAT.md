@@ -51,9 +51,12 @@ personal data and move through sync, not shared files.
   "declaredNutritionPerServing": { "kcal": 310, "proteinG": 18, … },  // reference only, never used for scaling
   "process": null,               // optional: making it starts a batch that takes days, e.g. { "template": "sauerkraut" }
                                  // or { "kind": "hot sauce", "stages": [{ "name": "Ferment", "minDays": 7, "maxDays": 21 }] }
-  "pairings": [                  // optional, left out when empty: drinks that go with it
-    { "name": "Dry riesling", "note": "Cuts the richness", "alcoholic": true, "recipeId": null },
-    { "name": "Ginger lime spritz", "alcoholic": false, "recipeId": "ginger-spritz" }  // recipeId: a drink recipe
+  "prep": "FRESH",               // optional, left out when BULK (the default): FRESH is made each time it's eaten, never ahead
+  "pairings": [                  // optional, left out when empty: drinks with alcohol that go with it
+    { "name": "Dry riesling", "note": "Cuts the richness", "alcoholic": true,
+      "servingMl": 150, "abv": 12, "kcal": 120 },                       // one drink: counted by calories and alcohol
+    { "name": "Bloody Mary", "alcoholic": true, "recipeId": "bloody-mary",  // a drink recipe: its own nutrition counts
+      "servingMl": 250, "abv": 8 }
   ],
   "ingredients": [
     {
