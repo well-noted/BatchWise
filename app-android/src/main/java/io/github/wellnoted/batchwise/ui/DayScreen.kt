@@ -302,7 +302,7 @@ private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: Plan
             Column(Modifier.weight(1f)) {
                 Text(d.drink.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // A drink added on its own has no meal: say how big one is instead.
-                val with = if (d.occasionId == PlannedDrinks.DRINKS) day.sizeEach[d.id]?.let { "$it each" } else "with ${label.lowercase()}"
+                val with = if (d.onItsOwn) day.sizeEach[d.id]?.let { "$it each" } else "with ${label.lowercase()}"
                 Text(listOfNotNull(with, each, d.drink.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             AvatarStack(d.people.map { v.avatar(it) })

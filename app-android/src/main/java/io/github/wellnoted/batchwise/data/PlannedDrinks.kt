@@ -50,7 +50,7 @@ object PlannedDrinks {
     }
 
     /** The occasion a drink added on its own goes on: not a meal, so the Day screen shows it after the meals. */
-    const val DRINKS = "drinks"
+    const val DRINKS = PlannedDrink.ON_ITS_OWN
 
     /** One drink of [recipe]: one serving of its main ingredient, e.g. "330 ml". Null when the recipe doesn't say. */
     fun size(recipe: Recipe): String? {
