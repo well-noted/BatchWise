@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         openInboxIf(intent)
+        if (savedInstanceState == null) openRecipeFileIf(intent)
         val crash = CrashLog.last(this)
         setContent(motionRecomposer()) {
             BatchWiseTheme {
@@ -87,6 +88,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         openInboxIf(intent)
+        openRecipeFileIf(intent)
+    }
+
+    /** A recipe file opened with BatchWise, or shared to it, is shown before it's imported. */
+    private fun openRecipeFileIf(intent: Intent?) {
+        val uri = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+            else -> null
+        } ?: return
+        io.github.wellnoted.batchwise.ui.RecipeFileBus.incoming.value = uri
     }
 
     /** A tap on one of the app's phone notifications opens the notifications panel. */

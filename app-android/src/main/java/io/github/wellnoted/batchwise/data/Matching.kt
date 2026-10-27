@@ -111,6 +111,35 @@ class Matching(private val store: Store, private val catalog: AppCatalog) {
     }
 
     /**
+     * Matches the unlinked lines of [recipes] that aren't saved yet, the way
+     * [runFullPass] does, without going through the library. Returns the
+     * recipes with what was matched, and the names a person has to decide,
+     * for [addToReview] once they're saved.
+     */
+    fun matchNew(recipes: List<Recipe>): Pair<List<Recipe>, List<ReviewItem>> {
+        if (recipes.none { r -> r.ingredients.any { it.foodId == null } }) return recipes to emptyList()
+        val results = RecipeMatching.applyAll(recipes, matcher(), catalog)
+        val review = linkedMapOf<String, ReviewItem>()
+        results.forEach { res ->
+            res.review.forEach { m ->
+                val key = IngredientMatcher.normalizeName(m.name)
+                val prev = review[key]
+                review[key] = prev?.copy(occurrences = prev.occurrences + 1)
+                    ?: ReviewItem(key, m.name.trim(), 1, m.source.name, Store.candidates(m.candidates), false)
+            }
+        }
+        return results.map { it.recipe } to review.values.toList()
+    }
+
+    /** Adds [items] to the review queue, counting names already in it once more. Unit problems stay. */
+    fun addToReview(items: List<ReviewItem>) {
+        if (items.isEmpty()) return
+        val queue = store.reviewQueue().associateByTo(LinkedHashMap()) { it.name }
+        items.forEach { i -> queue[i.name] = queue[i.name]?.let { it.copy(occurrences = it.occurrences + i.occurrences) } ?: i }
+        store.replaceReview(queue.values.toList(), store.unitProblems())
+    }
+
+    /**
      * Confirms what a name means: saved to `ingredient_match` and applied to
      * every line with that name that has no food yet, as one logged change.
      */

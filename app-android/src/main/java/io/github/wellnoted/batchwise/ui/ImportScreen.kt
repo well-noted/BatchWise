@@ -21,6 +21,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,11 +53,24 @@ fun ImportScreen(onBack: () -> Unit, onReview: () -> Unit, onBrowse: () -> Unit)
         }
     }
 
+    var recipeFile by remember { mutableStateOf<android.net.Uri?>(null) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> recipeFile = uri }
+    recipeFile?.let { ImportRecipesDialog(it, onDone = { recipeFile = null }, onReview = onReview) }
+
     ScreenScaffold("Import", onBack) { pad ->
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            Text("Recipes from a BatchWise file", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "A .batchwise.json file someone shared from BatchWise, or that you saved. You'll see what's in it before anything is added.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(enabled = hasHousehold == true, onClick = { pickFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Import recipes")
+            }
+            androidx.compose.material3.HorizontalDivider()
             Text("another app's export", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Pick the export folder (the one with recipes.json and images/). Recipes and photos are copied into this app's private storage and never leave the phone. " +

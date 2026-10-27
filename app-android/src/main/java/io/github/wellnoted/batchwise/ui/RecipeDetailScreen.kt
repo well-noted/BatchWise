@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Scale
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WineBar
 import androidx.compose.material.icons.outlined.LocalCafe
 import androidx.compose.material.icons.outlined.Science
@@ -263,6 +264,10 @@ fun RecipeDetailScreen(
                     IconButton(onClick = { onAsk(io.github.wellnoted.batchwise.data.Drinks.question(d.recipe, d.category, alcohol)) }) {
                         Icon(if (alcohol) Icons.Outlined.WineBar else Icons.Outlined.LocalCafe, "Suggest a drink")
                     }
+                }
+                // A recipe file another phone with BatchWise can open.
+                IconButton(onClick = { scope.launch { shareRecipes(context, c, listOf(d.recipe.id), photos = true)?.let(context::toast) } }) {
+                    Icon(Icons.Outlined.Share, "Share recipe")
                 }
             }
         },

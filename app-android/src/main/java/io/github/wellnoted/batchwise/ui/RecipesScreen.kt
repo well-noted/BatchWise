@@ -14,9 +14,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,11 +68,38 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
         mutableStateOf(pick?.let { p -> if (p.occasionId == PlannedDrinks.DRINKS) MealCategory.DRINK else MealCategory.entries.firstOrNull { p.occasionId in it.occasions } })
     }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
+    // Picking recipes to share as a file; only when browsing, not when filling a slot.
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var sharing by remember { mutableStateOf<List<String>?>(null) }
+    var sharingAll by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
 
     val list = all?.first
     val groups = all?.second.orEmpty()
     val title = if (pick != null) "Pick for ${Dates.day(Dates.parse(pick.date))}" else "Recipes"
-    ScreenScaffold(title, onBack) { pad ->
+    sharing?.let { ids -> ShareRecipesDialog(ids) { sharing = null; selecting = false; selected = emptyList() } }
+    if (sharingAll) ShareRecipesDialog(null) { sharingAll = false }
+    androidx.activity.compose.BackHandler(selecting) { selecting = false; selected = emptyList() }
+    ScreenScaffold(
+        if (selecting) "${selected.size} selected" else title,
+        if (selecting) ({ selecting = false; selected = emptyList() }) else onBack,
+        actions = {
+            if (pick == null && !list.isNullOrEmpty()) {
+                if (selecting) {
+                    TextButton(enabled = selected.isNotEmpty(), onClick = { sharing = selected }) { Text("Share") }
+                } else {
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Select recipes to share") }, onClick = { menu = false; selecting = true })
+                            DropdownMenuItem(text = { Text("Share all recipes") }, onClick = { menu = false; sharingAll = true })
+                        }
+                    }
+                }
+            }
+        },
+    ) { pad ->
         if (list == null) return@ScreenScaffold Loading(Modifier.padding(pad))
         if (list.isEmpty()) {
             return@ScreenScaffold EmptyState(
@@ -117,7 +150,10 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
             )
             LazyColumn(Modifier.fillMaxSize()) {
                 items(shown, key = { it.id }) { r ->
-                    RecipeRow(r, versions[r.id] ?: 0, showVariants && r.id !in versions) { onOpen(r.id) }
+                    val on = r.id in selected
+                    RecipeRow(r, versions[r.id] ?: 0, showVariants && r.id !in versions, if (selecting) on else null) {
+                        if (selecting) selected = if (on) selected - r.id else selected + r.id else onOpen(r.id)
+                    }
                     HorizontalDivider()
                 }
             }
@@ -126,12 +162,13 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
 }
 
 @Composable
-private fun RecipeRow(r: RecipeSummary, versions: Int, otherVersion: Boolean, onClick: () -> Unit) {
+private fun RecipeRow(r: RecipeSummary, versions: Int, otherVersion: Boolean, checked: Boolean?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (checked != null) Checkbox(checked, { onClick() })
         RecipeThumb(r.imagePath, 64)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(r.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
