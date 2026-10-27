@@ -327,7 +327,11 @@ object MealRecords {
     }
 
     private fun slot(household: Household, personId: String, date: IsoDate, occasionId: String) =
-        Slot(occasionId, household.templateFor(personId, date).occasions.firstOrNull { it.id == occasionId }?.label ?: occasionId)
+        Slot(
+            occasionId,
+            household.templateFor(personId, date).occasions.firstOrNull { it.id == occasionId }?.label
+                ?: if (occasionId == PlannedDrink.ON_ITS_OWN) PlannedDrink.ON_ITS_OWN_LABEL else occasionId,
+        )
 
     private fun slotOrder(household: Household, personId: String, date: IsoDate, occasionId: String): Int =
         household.templateFor(personId, date).occasions.indexOfFirst { it.id == occasionId }.let { if (it < 0) Int.MAX_VALUE else it }

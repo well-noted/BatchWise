@@ -305,7 +305,7 @@ sealed interface Change {
     @Serializable @SerialName("upsert_planned_drink")
     data class UpsertPlannedDrink(val drink: PlannedDrink, val position: Int? = null) : Change {
         override val domain get() = Domain.PLAN
-        override fun describe() = "Add ${drink.drink.name} to ${drink.date} ${drink.occasionId}"
+        override fun describe() = "Add ${drink.drink.name} to ${drink.date}" + if (drink.onItsOwn) "" else " ${drink.occasionId}"
         override fun apply(s: Snapshot) =
             s.copy(data = s.data.copy(drinks = s.data.drinks.upsert(drink.forPeople(s.data.household), position) { it.id }))
         override fun keys(before: Snapshot) = setOf("drink:${drink.id}")

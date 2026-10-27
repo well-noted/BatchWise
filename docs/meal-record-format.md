@@ -128,7 +128,8 @@ exactly. Items with no known nutrition (`nutrients` missing) add nothing.
 
 `slot.id` is the meal's id in the person's day template (`breakfast`,
 `lunch`, `dinner`, `snack1`, …, or an extra one someone added);
-`slot.label` is its name as the app shows it.
+`slot.label` is its name as the app shows it. A drink that isn't with a meal
+is in slot `{ "id": "drinks", "label": "On its own" }`, after the meals.
 
 `source`:
 

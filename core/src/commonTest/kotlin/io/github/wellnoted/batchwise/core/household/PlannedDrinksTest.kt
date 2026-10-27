@@ -117,6 +117,28 @@ class PlannedDrinksTest {
     }
 
     @Test
+    fun drinksOnTheirOwnCountLikeAnyOther() {
+        assertEquals("drinks", PlannedDrink.ON_ITS_OWN, "the phone already stores this value")
+        val mary = DrinkPairing("Bloody Mary with bacon", recipeId = "bloody-mary", servingMl = 200.0, abv = 9.0)
+        val own = PlannedDrink(PlannedDrink.idFor("2026-10-26", PlannedDrink.ON_ITS_OWN, mary.name), "2026-10-26", PlannedDrink.ON_ITS_OWN, mary, listOf("thomas"))
+        val wineOnItsOwn = PlannedDrink(PlannedDrink.idFor("2026-10-26", PlannedDrink.ON_ITS_OWN, pinot.name), "2026-10-26", PlannedDrink.ON_ITS_OWN, pinot, listOf("thomas"))
+        assertTrue(own.onItsOwn && !wine.onItsOwn)
+        assertEquals("Add Pinot Noir to 2026-10-26", Change.UpsertPlannedDrink(wineOnItsOwn).describe())
+        assertEquals("Add Pinot Noir to 2026-10-26 dinner", Change.UpsertPlannedDrink(wine).describe())
+
+        val s = listOf(
+            Change.UpsertPlannedDrink(own), Change.UpsertPlannedDrink(wineOnItsOwn),
+            Change.SetDrinkCount(own.id, "thomas", 1.0), Change.SetDrinkCount(wineOnItsOwn.id, "thomas", 2.0),
+        ).fold(seeded) { acc, c -> c.apply(acc) }
+        assertEquals(2, s.data.drinks.size)
+        val recipes = s.library.recipes.associateBy { it.id }
+        val day = DrinkIntake.of("thomas", "2026-10-26", s.data.drinks, s.data.drinkCounts, recipes::get, catalog)
+        assertEquals(3.0, day.drinks)
+        assertEquals(250.0 + Drinks.perDrink(mary, bloodyMary, catalog).kcal, day.nutrients.kcal, 1e-6)
+        assertEquals(2 * pinot.alcoholG!! + mary.alcoholG!!, day.alcoholG, 1e-6)
+    }
+
+    @Test
     fun drinksTravelAndOldDataDecodesWithout() {
         val wire = Json { classDiscriminator = "kind"; encodeDefaults = true }
         for (c in listOf<Change>(Change.UpsertPlannedDrink(wine), Change.DeletePlannedDrink("d1"), Change.SetDrinkCount("d1", "thomas", 1.5))) {

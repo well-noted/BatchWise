@@ -122,7 +122,10 @@ data class DishView(
 data class DrinkView(
     val id: String,
     val date: String,
-    val occasionId: String,
+    /** The meal occasion it's had at; missing for a drink on its own. */
+    val occasionId: String? = null,
+    /** Added to the day on its own, not with a meal (occasion [PlannedDrink.ON_ITS_OWN]). */
+    val onItsOwn: Boolean = false,
     val entryId: String? = null,
     val name: String,
     val note: String? = null,
@@ -646,10 +649,12 @@ class BatchWiseService(
     /**
      * Puts [drink] on the plan. With [entryId] it goes with that meal: its
      * day and occasion, and by default its people. Otherwise it goes on
-     * [date] at [occasionId], for [people] or by default every household
-     * member. Anyone who avoids alcohol is left off a drink with alcohol;
-     * when that leaves nobody, it's refused. Adding the same drink to the
-     * same meal again changes it, keeping what people had.
+     * [date], on its own ([PlannedDrink.ON_ITS_OWN]) unless [occasionId]
+     * ties it to a meal slot, for [people] or by default every household
+     * member. One drink is one serving of its recipe. Anyone who avoids
+     * alcohol is left off a drink with alcohol; when that leaves nobody, it's
+     * refused. Adding the same drink to the same meal, or on its own to the
+     * same day, again changes it, keeping what people had.
      */
     suspend fun addDrink(
         principal: Principal,
@@ -662,7 +667,7 @@ class BatchWiseService(
         val s = snapshot
         val entry = entryId?.let { id -> s.data.plan.firstOrNull { it.id == id } ?: throw NotFoundException("plan entry $id") }
         val day = requireIsoDate(entry?.date ?: date ?: throw IllegalArgumentException("say which meal (entry_id) or which day (date)"))
-        val occasion = entry?.occasionId ?: occasionId?.trim()?.ifEmpty { null } ?: throw IllegalArgumentException("say which occasion, e.g. dinner")
+        val occasion = entry?.occasionId ?: occasionId?.trim()?.ifEmpty { null } ?: PlannedDrink.ON_ITS_OWN
         val household = s.data.household
         val ids = people.ifEmpty { entry?.attendees?.map { it.personId } ?: household.people.filter { it.kind == PersonKind.MEMBER }.map { it.id } }.distinct()
         val who = ids.map { id -> household.person(id) ?: throw IllegalArgumentException("there's no person $id") }
@@ -671,7 +676,8 @@ class BatchWiseService(
         val allowed = who.filter { it.mayHave(marked) }.map { it.id }
         require(allowed.isNotEmpty()) { "nobody here can have ${marked.name}: it has alcohol, and everyone it's for avoids alcohol" }
         val planned = PlannedDrink(PlannedDrink.idFor(day, occasion, marked.name), day, occasion, marked, allowed, entry?.id)
-        return planned to submit(principal, "Add ${marked.name} to $day $occasion", listOf(Change.UpsertPlannedDrink(planned)))
+        val change = Change.UpsertPlannedDrink(planned)
+        return planned to submit(principal, change.describe(), listOf(change))
     }
 
     /** Puts the pairing named [name] from the recipe of the meal [entryId] on the plan with that meal (see [addDrink]). */
@@ -704,7 +710,7 @@ class BatchWiseService(
         val views = inRange.map { d ->
             val per = Drinks.perDrink(d.drink, d.drink.recipeId?.let(load), catalog)
             DrinkView(
-                id = d.id, date = d.date, occasionId = d.occasionId, entryId = d.entryId, name = d.drink.name, note = d.drink.note,
+                id = d.id, date = d.date, occasionId = d.occasionId.takeUnless { d.onItsOwn }, onItsOwn = d.onItsOwn, entryId = d.entryId, name = d.drink.name, note = d.drink.note,
                 alcoholic = d.drink.alcoholic, recipeId = d.drink.recipeId, servingMl = d.drink.servingMl, abv = d.drink.abv,
                 kcalPerDrink = per.kcal.round1(), proteinGPerDrink = per.proteinG.round1(), alcoholGPerDrink = d.drink.alcoholG?.round1(),
                 standardDrinksPerDrink = d.drink.standardDrinks?.round2(), people = d.people,
