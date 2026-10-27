@@ -555,11 +555,14 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun drinkCounts(from: IsoDate, to: IsoDate): List<DrinkCount> =
         q.drinkCountsBetween(from, to).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) }
 
-    /** Records how many of a planned drink [personId] had (0 clears it), as a logged change that syncs and can be undone. */
+    /**
+     * Records how many of a planned drink [personId] had, as a logged change that syncs and can be undone.
+     * None takes them off the drink, and the drink off the plan when nobody's left who had any.
+     */
     fun setDrinkCount(drink: PlannedDrink, personId: String, count: Double): Long? {
         val name = household()?.person(personId)?.name ?: personId
         val summary = if (count == 0.0) "$name had no ${drink.drink.name}" else "$name had ${DrinkCounts.text(count)} ${drink.drink.name}"
-        return commit(summary, listOf(Change.SetDrinkCount(drink.id, personId, count)))
+        return commit(summary, io.github.wellnoted.batchwise.core.state.DrinkChanges.setCount(drink, drinkCounts(drink.date, drink.date), personId, count))
     }
 
     // ---- Extra list items ----

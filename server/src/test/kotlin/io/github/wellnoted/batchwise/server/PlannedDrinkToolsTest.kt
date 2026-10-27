@@ -77,16 +77,18 @@ class PlannedDrinkToolsTest {
             assertEquals(Triple("2026-10-26", "dinner", dinner.id), Triple(planned.date, planned.occasionId, planned.entryId))
             assertEquals(pinot, planned.drink)
 
+            // Adding it counts one for each of them.
+            assertEquals(setOf(DrinkCount(id, "thomas", 1.0), DrinkCount(id, "ande", 1.0)), h.service.snapshot.data.drinkCounts.toSet())
             assertFalse(call("set_drink_count", """{"drink_id":"$id","person":"thomas","count":2}""").isError)
-            assertFalse(call("set_drink_count", """{"drink_id":"$id","person":"ande","count":1}""").isError)
             val kid = call("set_drink_count", """{"drink_id":"$id","person":"kid","count":1}""")
             assertTrue(kid.isError && "Kid" in kid.text, kid.text)
             assertEquals(setOf(DrinkCount(id, "thomas", 2.0), DrinkCount(id, "ande", 1.0)), h.service.snapshot.data.drinkCounts.toSet())
 
-            // Adding it again changes the card and keeps what people had.
+            // Adding it again is one more each, on the same card.
             assertFalse(call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Pinot Noir"}""").isError)
             assertEquals(1, h.service.snapshot.data.drinks.size)
-            assertEquals(2, h.service.snapshot.data.drinkCounts.size)
+            assertEquals(setOf(DrinkCount(id, "thomas", 3.0), DrinkCount(id, "ande", 2.0)), h.service.snapshot.data.drinkCounts.toSet())
+            assertFalse(call("set_drink_count", """{"drink_id":"$id","person":"thomas","count":2}""").isError)
 
             val day = call("get_drinks", """{"from":"2026-10-26"}""").obj
             val card = day["drinks"]!!.jsonArray.single().jsonObject
@@ -187,7 +189,7 @@ class PlannedDrinkToolsTest {
             assertTrue(h.service.snapshot.data.drinks.isEmpty() && h.service.snapshot.data.drinkCounts.isEmpty())
             h.service.undo(admin, removed.obj.str("auditId"))
         }
-        assertEquals(listOf(DrinkCount(planned.id, "thomas", 1.0)), h.service.snapshot.data.drinkCounts)
+        assertEquals(setOf(DrinkCount(planned.id, "thomas", 1.0), DrinkCount(planned.id, "ande", 1.0)), h.service.snapshot.data.drinkCounts.toSet())
         // Phones get the same changes in the sync feed.
         val kinds = h.service.syncChanges(admin, 0, 500).events.flatMap { it.changes }.map { it::class.simpleName }
         assertTrue("UpsertPlannedDrink" in kinds && "SetDrinkCount" in kinds && "DeletePlannedDrink" in kinds, kinds.toString())

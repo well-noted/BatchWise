@@ -78,7 +78,8 @@ class MealRecordTest {
         assertFalse(("2026-10-20" to "dinner") in names, "cooked but not eaten")
         assertFalse(("2026-10-23" to "dinner") in names, "an outside meal for a day still to come")
         assertFalse(("2026-10-23" to "breakfast") in names)
-        assertEquals(LeftOut(2, 1, 1, 1, r.leftOut.note), r.leftOut)
+        // Being on a drink is having one, so the spritz Sam never counted is in, as one.
+        assertEquals(LeftOut(2, 1, 0, 1, r.leftOut.note), r.leftOut)
         assertTrue(r.days.single { it.date == "2026-10-23" }.items.isEmpty())
         assertEquals(listOf("2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23"), r.days.map { it.date })
     }
@@ -122,7 +123,9 @@ class MealRecordTest {
 
     @Test
     fun drinksWithACountAreInAndCarryTheirAlcohol() {
-        val drink = record().items().single { it.kind == "drink" }
+        val drinks = record().items().filter { it.kind == "drink" }
+        assertEquals(Measure(1.0, "drinks"), drinks.single { it.name == "Test Spritz" }.quantity, "on the drink with no count: one")
+        val drink = drinks.single { it.name == "Test Cider" }
         assertEquals(Measure(2.0, "drinks"), drink.quantity)
         assertEquals(300.0, drink.nutrients!!.energy.value)
         assertTrue(drink.nutrients!!.protein.lowerBound, "only the calories are known")

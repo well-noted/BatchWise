@@ -36,6 +36,7 @@ import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.household.DrinkCount
 import io.github.wellnoted.batchwise.core.household.DrinkIntake
 import io.github.wellnoted.batchwise.core.record.MealRecord
 import io.github.wellnoted.batchwise.core.record.MealRecords
@@ -64,6 +65,7 @@ import io.github.wellnoted.batchwise.core.state.SyncSnapshot
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.DrinkChanges
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.store.Proposal
 import io.github.wellnoted.batchwise.server.store.ProposalStatus
@@ -653,8 +655,9 @@ class BatchWiseService(
      * ties it to a meal slot, for [people] or by default every household
      * member. One drink is one serving of its recipe. Anyone who avoids
      * alcohol is left off a drink with alcohol; when that leaves nobody, it's
-     * refused. Adding the same drink to the same meal, or on its own to the
-     * same day, again changes it, keeping what people had.
+     * refused. Each person it's for has one more of it: adding the same drink
+     * to the same meal, or on its own to the same day, again adds one to their
+     * count, keeping everyone already on it.
      */
     suspend fun addDrink(
         principal: Principal,
@@ -676,8 +679,9 @@ class BatchWiseService(
         val allowed = who.filter { it.mayHave(marked) }.map { it.id }
         require(allowed.isNotEmpty()) { "nobody here can have ${marked.name}: it has alcohol, and everyone it's for avoids alcohol" }
         val planned = PlannedDrink(PlannedDrink.idFor(day, occasion, marked.name), day, occasion, marked, allowed, entry?.id)
-        val change = Change.UpsertPlannedDrink(planned)
-        return planned to submit(principal, change.describe(), listOf(change))
+        val changes = DrinkChanges.add(planned, s.data.drinks.firstOrNull { it.id == planned.id }, s.data.drinkCounts)
+        val stored = (changes.first() as Change.UpsertPlannedDrink).drink
+        return stored to submit(principal, changes.first().describe(), changes)
     }
 
     /** Puts the pairing named [name] from the recipe of the meal [entryId] on the plan with that meal (see [addDrink]). */
@@ -690,15 +694,19 @@ class BatchWiseService(
         return addDrink(principal, pairing, entryId = entryId, people = people)
     }
 
-    /** Records how many of planned drink [drinkId] [personId] had (0 clears it). Refused for someone who may not have it. */
+    /**
+     * Records how many of planned drink [drinkId] [personId] had. 0 takes them off
+     * the drink, and the drink off the plan when nobody's left who had any.
+     * Refused for someone who may not have it.
+     */
     suspend fun setDrinkCount(principal: Principal, drinkId: String, personId: String, count: Double): SubmitResult? {
         val s = snapshot
         val drink = s.data.drinks.firstOrNull { it.id == drinkId } ?: throw NotFoundException("drink $drinkId")
         val person = s.data.household.person(personId) ?: throw IllegalArgumentException("there's no person $personId")
         require(person.mayHave(drink.drink)) { "${person.name} doesn't have alcohol, so they can't have ${drink.drink.name}" }
-        val change = Change.SetDrinkCount(drinkId, personId, count)
-        if (change.apply(s) == s) return null
-        return submit(principal, if (count == 0.0) "${person.name} had no ${drink.drink.name}" else "${person.name} had ${fmtCount(count)} ${drink.drink.name}", listOf(change))
+        val changes = DrinkChanges.setCount(drink, s.data.drinkCounts, personId, count)
+        if (changes.fold(s) { acc, c -> c.apply(acc) } == s) return null
+        return submit(principal, if (count == 0.0) "${person.name} had no ${drink.drink.name}" else "${person.name} had ${fmtCount(count)} ${drink.drink.name}", changes)
     }
 
     /** Drinks planned between [from] and [to], with each person's count and their day's totals. */
@@ -707,6 +715,8 @@ class BatchWiseService(
         val catalog = catalog(s)
         val load = { id: String -> s.library.recipes.firstOrNull { it.id == id } }
         val inRange = s.data.drinks.filter { it.date in from..to }.sortedBy { it.date }
+        // Anyone on a drink had at least one, also on drinks added before that was counted.
+        val counts = DrinkCount.withDefaults(inRange, s.data.drinkCounts)
         val views = inRange.map { d ->
             val per = Drinks.perDrink(d.drink, d.drink.recipeId?.let(load), catalog)
             DrinkView(
@@ -714,11 +724,11 @@ class BatchWiseService(
                 alcoholic = d.drink.alcoholic, recipeId = d.drink.recipeId, servingMl = d.drink.servingMl, abv = d.drink.abv,
                 kcalPerDrink = per.kcal.round1(), proteinGPerDrink = per.proteinG.round1(), alcoholGPerDrink = d.drink.alcoholG?.round1(),
                 standardDrinksPerDrink = d.drink.standardDrinks?.round2(), people = d.people,
-                counts = s.data.drinkCounts.filter { it.drinkId == d.id }.associate { it.personId to it.count },
+                counts = counts.filter { it.drinkId == d.id }.associate { it.personId to it.count },
             )
         }
         val totals = inRange.map { it.date }.distinct().flatMap { day ->
-            s.data.drinkCounts.filter { c -> inRange.any { it.id == c.drinkId && it.date == day } }.map { it.personId }.distinct().map { pid ->
+            counts.filter { c -> inRange.any { it.id == c.drinkId && it.date == day } }.map { it.personId }.distinct().map { pid ->
                 val t = DrinkIntake.of(pid, day, s.data.drinks, s.data.drinkCounts, load, catalog)
                 DrinkTotalView(day, pid, t.drinks, t.nutrients.kcal.round1(), t.nutrients.proteinG.round1(), t.alcoholG.round1(), t.standardDrinks.round2())
             }
