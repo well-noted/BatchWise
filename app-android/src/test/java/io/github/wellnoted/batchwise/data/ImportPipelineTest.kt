@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
@@ -14,7 +15,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** A hand-written file in the other app's export shape. Every recipe here is invented for the test. */
+private const val P = AppExportImporter.ID_PREFIX
+
+/** A hand-written file in the shape of another app's export. Every recipe here is invented for the test. */
 private val FIXTURE = """
 [
   {
@@ -77,9 +80,9 @@ class ImportPipelineTest {
         assertEquals(1020.0, summary.servingKcal, 1e-9)
         assertEquals(listOf("images/recipe_501.jpg", "images/recipe_502.jpg", "images/recipe_503.jpg"), photos.map { it.imageRef })
         assertEquals(1, summary.sizeVariants)
-        assertEquals("imp-501", store.summaries().first { it.id == "imp-502" }.variantOf)
-        assertTrue(store.recipe("imp-501")!!.servingsInferred)
-        assertTrue("smoked paprika" in store.summaries().first { it.id == "imp-501" }.searchText)
+        assertEquals("${P}501", store.summaries().first { it.id == "${P}502" }.variantOf)
+        assertTrue(store.recipe("${P}501")!!.servingsInferred)
+        assertTrue("smoked paprika" in store.summaries().first { it.id == "${P}501" }.searchText)
 
         val logged = store.recentChanges(100).size
         val (again, _) = AppExportImport(store).run(FIXTURE.reader(), store.household())
@@ -87,6 +90,22 @@ class ImportPipelineTest {
         assertEquals(0, again.changed, "re-import writes nothing new")
         assertEquals(logged, store.recentChanges(100).size)
         assertEquals(3, store.recipeCount())
+    }
+
+    @Test
+    fun reImportUpdatesCopiesSavedUnderAnEarlierId() {
+        val (store, _, _) = setup()
+        AppExportImport(store).run(FIXTURE.reader(), store.household())
+        // As an earlier version saved them: another prefix and source kind, same export ids.
+        val earlier = store.summaries().map { store.recipe(it.id)!! }.map { r ->
+            r.copy(id = r.id.replace(P, "old-"), source = r.source.copy(kind = "old"))
+        }
+        store.commit("seed", store.summaries().map { Change.DeleteRecipe(it.id) } + earlier.map { Change.UpsertRecipe(it) })
+
+        val (again, _) = AppExportImport(store).run(FIXTURE.reader(), store.household())
+        assertEquals(0, again.changed, "the earlier copies are the same recipes")
+        assertEquals(setOf("old-501", "old-502", "old-503"), store.summaries().map { it.id }.toSet())
+        assertEquals("old", store.recipe("old-501")!!.source.kind)
     }
 
     @Test
@@ -100,21 +119,21 @@ class ImportPipelineTest {
         assertTrue("greek yogurt" in queue, queue.toString())
         assertTrue(store.unitProblems().any { it.name == "Black beans" && it.unit == "can" }, store.unitProblems().toString())
         assertTrue(store.confirmedMatches().isEmpty(), "automatic picks aren't saved as confirmations")
-        assertTrue(matching.isPortionable(store.recipe("imp-501")!!))
+        assertTrue(matching.isPortionable(store.recipe("${P}501")!!))
 
         // Re-importing after matching keeps the matches.
         val (again, _) = AppExportImport(store).run(FIXTURE.reader(), store.household())
         assertEquals(0, again.changed)
-        assertEquals("usda:1", store.recipe("imp-501")!!.ingredients[0].foodId)
+        assertEquals("usda:1", store.recipe("${P}501")!!.ingredients[0].foodId)
 
         matching.confirm("Greek yogurt", "usda:5")
-        assertEquals("usda:5", store.recipe("imp-503")!!.ingredients[0].foodId)
+        assertEquals("usda:5", store.recipe("${P}503")!!.ingredients[0].foodId)
         assertTrue("greek yogurt" !in store.reviewQueue().map { it.name })
 
         val calc = PlanCalculator(store.household()!!, store::recipe, catalog)
         val problems = mutableListOf<PlanProblem>()
         val entry = PlanEntry(
-            "2026-10-20:dinner:ande+thomas", "2026-10-20", "dinner", MealSource.FromRecipe("imp-501"),
+            "2026-10-20:dinner:ande+thomas", "2026-10-20", "dinner", MealSource.FromRecipe("${P}501"),
             listOf(Attendee("thomas"), Attendee("ande")),
         )
         val ep = calc.portions(entry, problems)!!
@@ -130,9 +149,9 @@ class ImportPipelineTest {
         assertTrue(list.items.any { it.pantryCheck && it.name == "Salt" }, list.items.toString())
 
         // A wrong automatic match can be fixed everywhere: "Banana" re-pointed to rice in every recipe line.
-        assertEquals("usda:7", store.recipe("imp-503")!!.ingredients[1].foodId)
+        assertEquals("usda:7", store.recipe("${P}503")!!.ingredients[1].foodId)
         assertEquals(1, matching.rematch("Banana", "usda:2"))
-        assertEquals("usda:2", store.recipe("imp-503")!!.ingredients[1].foodId)
+        assertEquals("usda:2", store.recipe("${P}503")!!.ingredients[1].foodId)
         assertEquals("usda:2", store.confirmedMatches()["banana"])
         assertTrue(matching.matchedNames().any { it.name == "banana" && it.foodId == "usda:2" })
 

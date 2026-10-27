@@ -193,7 +193,7 @@ private fun bottle(s: Size) = Path().apply {
 }
 
 /**
- * "Water" in Profile, and the water card's gear: each member's switch,
+ * "Water" in Your preferences, and the water card's gear: each member's switch,
  * daily goal and the two container sizes, in the phone's Metric or Imperial.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -217,7 +217,7 @@ fun WaterScreen(personId: String?, onBack: () -> Unit) {
     ScreenScaffold("Water", onBack) { pad ->
         val ps = people ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val metricOrNot = imperial ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        if (ps.isEmpty()) return@ScreenScaffold EmptyState("No one yet", "Add a person in Profile first.", Modifier.padding(pad))
+        if (ps.isEmpty()) return@ScreenScaffold EmptyState("No one yet", "Add a person in Settings → Household first.", Modifier.padding(pad))
         val p = who!!
         val w = p.water.normalized()
         val suggested = WaterSettings.suggestedGoalMl(p.body?.weightKg)
@@ -257,7 +257,7 @@ fun WaterScreen(personId: String?, onBack: () -> Unit) {
                     }
                 }
                 Text(
-                    "Amounts are in ${if (metricOrNot) "fluid ounces" else "millilitres and litres"}, following Measurements in Profile.",
+                    "Amounts are in ${if (metricOrNot) "fluid ounces" else "millilitres and litres"}, following Measurements in Settings → Display.",
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

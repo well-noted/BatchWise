@@ -5,8 +5,8 @@ we're building and why. Decisions marked **[open]** still need an answer.
 
 ## 1. What BatchWise is
 
-An Android meal-prep planner in the spirit of another meal-prep app, rebuilt around
-three ideas the other app gets wrong:
+An Android meal-prep planner, built around three ideas that meal-prep apps
+usually get wrong:
 
 1. **Recipes are adaptable, not static.** Portions, macro balance and
    ingredients adapt per person, per diet, per day. The app doesn't keep
@@ -61,7 +61,7 @@ data ships with the app**. Users import their own.
 ### 3.2 Macro profiles
 
 - Presets: balanced, high-protein, lower-carb, keto, endurance and similar,
-  expressed as P/C/F energy percentages (the other app's export uses names like
+  expressed as P/C/F energy percentages (one app's export uses names like
   `p40-c30-f30`, and we can import those names as presets).
 - Custom profiles in **percent or grams**, with optional constraints:
   protein floor (g/kg bodyweight), fiber minimum, sodium cap, net vs total
@@ -131,7 +131,7 @@ different splits, since there's a single pot of chili. We handle it in tiers:
   container gets a different ratio of components where possible.
 - When neither is possible, we show each person's residual error honestly.
 
-The other app's own export confirms this approach is right. Its `macro_variants` keep
+Another app's export confirms this approach is right. Its `macro_variants` keep
 calories constant while shifting P/C/F, which is component-level balancing.
 
 ### 3.6 Diets, allergens & substitutions
@@ -186,7 +186,7 @@ calories constant while shifting P/C/F, which is component-level balancing.
    puts the containers into inventory as leftovers or freezer portions, with
    use-by dates.
 
-Steps imported from the other app or the web are plain text. Annotations come from a
+Steps imported from another app or the web are plain text. Annotations come from a
 heuristic parser (durations, in digits or words like "an hour" or "two to
 three minutes", "oven", "microwave", temperatures). Where that
 misses, an agent or LLM can annotate them. Annotated steps are saved on the
@@ -433,7 +433,7 @@ Resources: the household profile, macro targets, and the food database lookup.
   is configured, otherwise to manual cleanup.
 - **Another app's export**: a streaming, fault-tolerant importer (see
   `docs/APP_EXPORT_NOTES.md`). It runs on the user's device or server against
-  their own files. Nothing from the other app is ever committed to this repo.
+  their own files. Nothing from that app is ever committed to this repo.
 - Later: Paprika, Mealie, Tandoor, Cooklang, CSV.
 - The **ingredient matcher** maps free-text ingredients to Foods (USDA FDC plus
   Open Food Facts plus user foods). It asks the user only when unsure and
@@ -464,7 +464,7 @@ Resources: the household profile, macro targets, and the food database lookup.
 | Milestone | Scope |
 | --- | --- |
 | **M0 — Foundations** | Repo, Gradle multi-module, CI. `:core` models, unit conversion, USDA asset builder, scaling and balancing engine with thorough tests. |
-| **M1 — Standalone app MVP** | People, friends and guests. Macro profiles. Day templates and compensation. Recipe library and forks. Importers (app export, URL, BatchWise JSON). Planner. Scaled recipe view. Shopping lists (any range, multi-store, exports). **Walmart cart link and product mapping.** |
+| **M1 — Standalone app MVP** | People, friends and guests. Macro profiles. Day templates and compensation. Recipe library and forks. Importers (another app's export, URL, BatchWise JSON). Planner. Scaled recipe view. Shopping lists (any range, multi-store, exports). **Walmart cart link and product mapping.** |
 | **M2 — Kitchen** | Batch cook mode and scheduler. Inventory, leftovers and freezer. Substitutions and feedback. Notifications. |
 | **M3 — Server & agents** | Docker server, REST, MCP, scopes, proposals, audit, undo and the sync protocol (**server side done**; see docs/SYNC.md). QR pairing is done too. Still to come: the app's sync client. |
 | **M4 — Commerce** | Walmart.io product search and prices. Kroger cart, Instacart, deals, package rounding from live products. Receipt import. |
@@ -477,7 +477,7 @@ Resources: the household profile, macro targets, and the food database lookup.
 2. **Walmart link format.** It's documented only by community reports. Verify
    it on Thomas's phone: whether quantities are respected, whether the existing
    cart is kept, and the item limit per link.
-3. **Export yield inference.** The other app scales each batch to the user's calories
+3. **Yield inference for another app's export.** That app scales each batch to the user's calories
    (Thomas: 2,200 kcal/day), and the export reports servings as 1. The
    importer currently guesses servings as batch kcal ÷ (2,200 × 0.30) and flags
    the recipe for confirmation. Check this against a few recipes whose

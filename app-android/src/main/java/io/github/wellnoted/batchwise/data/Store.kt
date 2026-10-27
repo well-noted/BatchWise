@@ -450,7 +450,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         drop(index)
     }
 
-    /** Recipes from one source kind (e.g. "app-export"), by id. */
+    /** Recipes from one source kind (e.g. AppExportImporter.SOURCE_KIND), by id. */
     fun recipesBySource(kind: String): Map<String, Recipe> =
         q.recipesBySource(kind).executeAsList().associate { it.id to decodeRecipe(it.json) }
 

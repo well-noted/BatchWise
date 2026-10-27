@@ -28,7 +28,7 @@ class RecipeGroup<T : RecipeRef>(val canonical: T, val members: List<T>) {
 }
 
 /**
- * Groups a library so each dish shows once. Another meal-prep app ships every diet and
+ * Groups a library so each dish shows once. Some apps' exports ship every diet and
  * size version of a recipe as its own record with the same title; a variation
  * made in BatchWise links to its original through [Recipe.parentId] and may
  * have its own title.

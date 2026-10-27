@@ -311,8 +311,8 @@ class AgentSession(
     }
 
     private fun server(): Pair<String, String> {
-        val url = store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Profile → Server sync).")
-        val token = store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Profile → Server sync).")
+        val url = store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Settings → Sync and history → Server sync).")
+        val token = store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Settings → Sync and history → Server sync).")
         return url to token
     }
 

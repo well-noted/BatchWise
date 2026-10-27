@@ -111,7 +111,7 @@ class PortionSolverTest {
         assertEquals(null, plan.lines[5].total)
     }
 
-    // ---- Stated nutrition (e.g. the other app's per-serving numbers) ----
+    // ---- Stated nutrition (e.g. per-serving numbers from another app's export) ----
 
     private fun stated(kcal: Double, p: Double, c: Double, f: Double) =
         io.github.wellnoted.batchwise.core.nutrition.Nutrients(kcal = kcal, proteinG = p, carbsTotalG = c, fatG = f)

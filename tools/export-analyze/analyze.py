@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analyse another app's export without loading it into memory.
+"""Analyse another meal-prep app's recipe export without loading it into memory.
 
 Reads <export>/recipes.json as a stream (truncation tolerant) and writes
 private, per-user outputs to --out (default: data/private/app-export/):
@@ -299,7 +299,7 @@ def main(argv=None) -> int:
             add_names = [m_set[k].get("ingredient") for k in m_set if k not in base_set]
             swaps = []
             if len(rem_names) == len(add_names) and rem_names:
-                # Pair in recipe order, which is how the other app lists them.
+                # Pair in recipe order, which is how the export lists them.
                 swaps = [f"{a} -> {b}" for a, b in zip(rem_names, add_names)]
                 swap_counter.update(swaps)
             diffs.append({"id": m["id"], "kcal": m["kcal"], "removed": removed,

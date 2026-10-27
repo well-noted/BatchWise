@@ -113,20 +113,40 @@ fun ShareRecipesDialog(ids: List<String>?, onDone: () -> Unit) {
  */
 @Composable
 fun ImportRecipesDialog(uri: Uri, onDone: () -> Unit, onReview: () -> Unit = {}) {
-    val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
+    ImportPreviewDialog(uri, "Reading the file…", "This file couldn't be read.", onDone, onReview) { c ->
+        val text = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
+        RecipeTransfer.preview(c.store, text)
+    }
+}
+
+/** The same for a web page's recipe: [link] is what was typed or shared. */
+@Composable
+fun ImportWebRecipeDialog(link: String, onDone: () -> Unit, onReview: () -> Unit = {}) {
+    ImportPreviewDialog(link, "Opening the page…", "This page couldn't be opened.", onDone, onReview) { c ->
+        io.github.wellnoted.batchwise.data.WebRecipeImport.fetch(c.store, link)
+    }
+}
+
+/** Shows what [load] (run off the main thread) found and imports it. [key] restarts it. */
+@Composable
+private fun ImportPreviewDialog(
+    key: Any,
+    reading: String,
+    unreadable: String,
+    onDone: () -> Unit,
+    onReview: () -> Unit,
+    load: (AppContainer) -> RecipeTransfer.Preview,
+) {
+    val c = appContainer()
     val scope = rememberCoroutineScope()
-    var preview by remember(uri) { mutableStateOf<RecipeTransfer.Preview?>(null) }
-    var problem by remember(uri) { mutableStateOf<String?>(null) }
-    var replace by remember(uri) { mutableStateOf(false) }
+    var preview by remember(key) { mutableStateOf<RecipeTransfer.Preview?>(null) }
+    var problem by remember(key) { mutableStateOf<String?>(null) }
+    var replace by remember(key) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(uri) {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val text = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
-                RecipeTransfer.preview(c.store, text)
-            }
-        }.onSuccess { preview = it }.onFailure { problem = it.message ?: "This file couldn't be read." }
+    LaunchedEffect(key) {
+        withContext(Dispatchers.IO) { runCatching { load(c) } }
+            .onSuccess { preview = it }.onFailure { problem = it.message ?: unreadable }
     }
 
     fun import() {
@@ -153,7 +173,7 @@ fun ImportRecipesDialog(uri: Uri, onDone: () -> Unit, onReview: () -> Unit = {})
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     problem != null -> Text(problem!!, color = MaterialTheme.colorScheme.error)
-                    p == null -> Text("Reading the file…")
+                    p == null -> Text(reading)
                     else -> {
                         Text(p.summary)
                         if (p.conflicts.isNotEmpty()) {
@@ -162,8 +182,8 @@ fun ImportRecipesDialog(uri: Uri, onDone: () -> Unit, onReview: () -> Unit = {})
                                 if (n == 1) "\"${p.conflicts.single().existingTitle}\" is already here." else "$n of them are already here: ${p.conflicts.take(3).joinToString { it.existingTitle }}${if (n > 3) "…" else ""}",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            Choice("Keep both", "Add the file's copy beside yours.", !replace) { replace = false }
-                            Choice("Replace", "Use the file's copy instead of yours. Meals planned with it stay planned.", replace) { replace = true }
+                            Choice("Keep both", "Add the new copy beside yours.", !replace) { replace = false }
+                            Choice("Replace", "Use the new copy instead of yours. Meals planned with it stay planned.", replace) { replace = true }
                         }
                         Text("You can undo the import right after.", style = MaterialTheme.typography.bodySmall)
                     }

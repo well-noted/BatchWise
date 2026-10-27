@@ -54,7 +54,9 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
 
 private object Routes {
     const val SETUP = "setup"
-    const val PROFILE = "more"
+    const val SETTINGS = "settings"
+    const val PREFERENCES = "settings/preferences/{person}"
+    fun preferences(personId: String) = "settings/preferences/${Uri.encode(personId)}"
     const val PREPPED = "kitchen/prepped"
     const val WHAT_TO_COOK = "kitchen/cook"
     const val NAME_THIS = "kitchen/name"
@@ -142,6 +144,25 @@ fun BatchWiseApp() {
     val recipeFile by RecipeFileBus.incoming.collectAsState()
     recipeFile?.takeIf { ready }?.let { uri ->
         ImportRecipesDialog(uri, onDone = { RecipeFileBus.incoming.value = null }, onReview = { nav.navigate(Routes.REVIEW) { launchSingleTop = true } })
+    }
+
+    val settingsNav = remember(nav) {
+        SettingsNav(
+            category = { nav.navigate(it.route) },
+            preferences = { nav.navigate(Routes.preferences(it)) },
+            person = { nav.navigate(if (it == null) "person/new" else "person/${Uri.encode(it)}") },
+            import = { nav.navigate(Routes.IMPORT) },
+            review = { nav.navigate(Routes.REVIEW) },
+            products = { nav.navigate(Routes.PRODUCTS) },
+            assistant = { nav.navigate(Routes.ASSISTANT_SETTINGS) },
+            proposals = { nav.navigate(Routes.PROPOSALS) },
+            sync = { nav.navigate(Routes.SYNC) },
+            history = { nav.navigate(Routes.HISTORY) },
+            appearance = { nav.navigate(Routes.APPEARANCE) },
+            accessibility = { nav.navigate(Routes.ACCESSIBILITY) },
+            balancing = { nav.navigate(Routes.balancing(it)) },
+            water = { nav.navigate(Routes.water(it)) },
+        )
     }
 
     val showBar = Destination.entries.any { d -> current?.hierarchy?.any { it.route == d.route } == true }
@@ -256,7 +277,7 @@ fun BatchWiseApp() {
             }
             composable(Destination.Kitchen.route) {
                 KitchenScreen(
-                    onProfile = { nav.navigate(Routes.PROFILE) }, onPrepped = { nav.navigate(Routes.PREPPED) },
+                    onSettings = { nav.navigate(Routes.SETTINGS) }, onPrepped = { nav.navigate(Routes.PREPPED) },
                     onWhatToCook = { nav.navigate(Routes.WHAT_TO_COOK) },
                     onInProgress = { nav.navigate(Routes.IN_PROGRESS) }, onBatch = { nav.navigate(Routes.batch(it)) },
                 )
@@ -283,23 +304,14 @@ fun BatchWiseApp() {
             composable(Routes.PREPPED) {
                 PreppedMealsScreen(onBack = { nav.popBackStack() })
             }
-            composable(Routes.PROFILE) {
-                MoreScreen(
-                    onBack = { nav.popBackStack() },
-                    onPerson = { nav.navigate(if (it == null) "person/new" else "person/${Uri.encode(it)}") },
-                    onImport = { nav.navigate(Routes.IMPORT) },
-                    onReview = { nav.navigate(Routes.REVIEW) },
-                    onHistory = { nav.navigate(Routes.HISTORY) },
-                    onSync = { nav.navigate(Routes.SYNC) },
-                    onProposals = { nav.navigate(Routes.PROPOSALS) },
-                    onProducts = { nav.navigate(Routes.PRODUCTS) },
-                    onAssistant = { nav.navigate(Routes.ASSISTANT_SETTINGS) },
-                    onAppearance = { nav.navigate(Routes.APPEARANCE) },
-                    onAccessibility = { nav.navigate(Routes.ACCESSIBILITY) },
-                    onBalancing = { nav.navigate(Routes.BALANCING) },
-                    onWater = { nav.navigate(Routes.WATER) },
-                )
-            }
+            composable(Routes.SETTINGS) { SettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(Routes.PREFERENCES) { e -> PreferencesScreen(e.arg("person")!!, onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Household.route) { HouseholdSettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Recipes.route) { RecipesSettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Assistants.route) { AssistantsSettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Display.route) { DisplaySettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Sync.route) { SyncSettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Advanced.route) { AdvancedSettingsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.WATER) { e -> WaterScreen(e.arg("person"), onBack = { nav.popBackStack() }) }
             composable(Routes.BALANCING) { e ->
                 BalancingScreen(

@@ -503,7 +503,7 @@ fun Application.batchWiseModule(
                 }
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Import ${req.url}", result.recipes.map { Change.UpsertRecipe(it) }))
             }
-            // Streams another app's recipes.json in the request body, e.g.
+            // Streams another app's export recipes.json in the request body, e.g.
             //   curl -H "Authorization: Bearer …" --data-binary @recipes.json "…/api/import/app-export"
             post("/import/app-export") {
                 val q = call.request.queryParameters
@@ -524,7 +524,12 @@ fun Application.batchWiseModule(
                     }
                 }
                 val report = importer.finish()
-                val result = if (recipes.isEmpty()) null else service.submit(call.principal, "Import ${recipes.size} recipes from another app", recipes.map { Change.UpsertRecipe(it) })
+                val library = service.snapshot.library.recipes.associateBy { it.id }
+                val earlier = AppExportImporter.earlierCopies(library.keys, library::get)
+                val result = if (recipes.isEmpty()) null else service.submit(
+                    call.principal, "Import ${recipes.size} recipes from another app",
+                    recipes.map { Change.UpsertRecipe(AppExportImporter.underEarlierId(it, earlier)) },
+                )
                 call.respondJson(HttpStatusCode.OK, buildJsonObject {
                     put("imported", report.recipes)
                     put("failed", report.failed.size)

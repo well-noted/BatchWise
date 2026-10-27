@@ -79,7 +79,7 @@ fun AddPhoneDialog(onDismiss: () -> Unit) {
                     else -> {
                         val p = o.getOrThrow()
                         QrImage(p.uri, Modifier.fillMaxWidth())
-                        Text("On the other phone, scan this with the camera, or open BatchWise and tap Scan pairing code in Profile → Server sync.")
+                        Text("On the other phone, scan this with the camera, or open BatchWise and tap Scan pairing code in Settings → Sync and history → Server sync.")
                         Text(
                             "Works once, until ${runCatching { EXPIRES.format(Instant.parse(p.expiresAt)) }.getOrDefault(p.expiresAt)}. The new phone gets its own device token, so nobody copies a secret.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

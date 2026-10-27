@@ -30,7 +30,7 @@ data class SubstitutionCandidate(
 )
 
 /**
- * The other app ships each diet version of a recipe as its own record. This groups
+ * The other app's export ships each diet version of a recipe as its own record. This groups
  * them back into one recipe and mines the swaps, so diets can transform
  * recipes rather than gate them.
  */

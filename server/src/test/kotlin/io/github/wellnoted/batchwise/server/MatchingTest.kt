@@ -69,7 +69,7 @@ class MatchingTest {
                     Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
                     Change.UpsertRecipe(
                         Recipe(
-                            "imp-1", "Imported Bowl", 2.0,
+                            "r-1", "Imported Bowl", 2.0,
                             listOf(
                                 RecipeIngredient("Chicken breast", quantity = 400.0, unit = MeasureUnit.G),
                                 RecipeIngredient("White rice, cooked", quantity = 400.0, unit = MeasureUnit.G),
@@ -100,8 +100,8 @@ class MatchingTest {
     fun matchesConfirmsAndThenPortions() = runBlocking<Unit> {
         val s = service()
         // Before matching, the recipe has no resolvable energy.
-        assertTrue(runCatching { s.portions("imp-1", listOf("thomas"), "2026-10-19", "dinner") }.isFailure ||
-            s.portions("imp-1", listOf("thomas"), "2026-10-19", "dinner").first!!.portions.isEmpty())
+        assertTrue(runCatching { s.portions("r-1", listOf("thomas"), "2026-10-19", "dinner") }.isFailure ||
+            s.portions("r-1", listOf("thomas"), "2026-10-19", "dinner").first!!.portions.isEmpty())
 
         val report = s.matchRecipes(admin, null, apply = true)
         assertEquals("applied", report.status)
@@ -109,7 +109,7 @@ class MatchingTest {
         // USDA only has plain paprika, and plain "Greek yogurt" could be either fat level, so a person decides both.
         assertEquals(setOf("Smoked paprika", "Greek yogurt"), report.needsReview.map { it.name }.toSet())
         assertEquals("usda:4", report.needsReview.first { it.name == "Smoked paprika" }.candidates.first().foodId)
-        val recipe = s.recipe("imp-1")
+        val recipe = s.recipe("r-1")
         assertEquals("usda:1", recipe.ingredients[0].foodId)
         assertEquals(Role.PROTEIN, recipe.ingredients[0].role)
         assertEquals(Role.CARB, recipe.ingredients[1].role)
@@ -117,11 +117,11 @@ class MatchingTest {
         // Confirming applies everywhere and is remembered.
         assertEquals("applied", s.confirmMatch(admin, "Greek yogurt", "usda:5").status)
         s.confirmMatch(admin, "Smoked paprika", "usda:4")
-        assertEquals("usda:5", s.recipe("imp-1").ingredients[4].foodId)
+        assertEquals("usda:5", s.recipe("r-1").ingredients[4].foodId)
         assertEquals("usda:5", s.snapshot.data.ingredientMatches["greek yogurt"])
         assertTrue(s.matchRecipes(admin, null, apply = false).needsReview.isEmpty())
 
-        val (ep, problems) = s.portions("imp-1", listOf("thomas"), "2026-10-19", "dinner")
+        val (ep, problems) = s.portions("r-1", listOf("thomas"), "2026-10-19", "dinner")
         assertTrue(problems.isEmpty(), problems.toString())
         val portion = assertNotNull(ep).portions.single()
         assertEquals(660.0, portion.solution.nutrients.kcal, 660 * 0.03)

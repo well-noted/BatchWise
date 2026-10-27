@@ -105,7 +105,7 @@ fun WeekScreen(
         },
         inbox = true,
         floating = {
-            // As in another meal-prep app: + opens Create plan and Add meal.
+            // As in other meal-prep apps: + opens Create plan and Add meal.
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (fabOpen) {
                     androidx.compose.material3.ExtendedFloatingActionButton(
@@ -243,7 +243,7 @@ private fun DaySection(
 private fun WeekMealRow(e: EntryView, v: PlanView, occasions: List<Pair<String, String>>, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onRemove: (EntryView) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val label = occasions.firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
-    // The first member's portion, as another meal-prep app shows it; the detail screen has everyone's.
+    // The first member's portion, as meal-prep apps usually show it; the detail screen has everyone's.
     val kcal = e.entry.attendees.firstNotNullOfOrNull { e.kcalFor(it.personId) }
     Row(Modifier.fillMaxWidth().clickable { onOpenEntry(e) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(64.dp)) { RecipeThumb(e.imagePath, 64) }

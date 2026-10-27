@@ -72,7 +72,7 @@ as written × servings ÷ its servings), so shopping lists stay complete.
 **Which numbers portions use.** A recipe's linked ingredients are used when
 they account for its stated per-serving calories (within 25%), because only
 they can balance protein, carbs and fat. When they fall short because lines
-aren't linked yet, the recipe's stated nutrition (e.g. the other app's) sizes
+aren't linked yet, the recipe's stated nutrition (e.g. from another app's export) sizes
 the whole recipe to each person's calories, with macros in the recipe's own
 ratio. If everything is linked and still disagrees, or the stated numbers
 don't add up themselves, the more trustworthy side is used and the recipe is
@@ -437,7 +437,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Health | `GET /health` |
 | Household | `GET /household` |
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
-| Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's `recipes.json`. One serving defaults to the household members' combined dinner.) |
+| Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's export `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
 | Products | `GET /products/search?q=&store=` · `GET /foods/unmapped?from=&to=` |
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
@@ -454,7 +454,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
 | Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
-To import another app's export from the machine that has it:
+To import another app's recipe export from the machine that has it:
 
 ```sh
 curl -H "Authorization: Bearer bw_…" --data-binary @recipes.json \
@@ -804,7 +804,7 @@ proposal, audit, undo and sync paths.
 
 **Why a change of its own, and not `Recipe.imageRef`.** `imageRef` already means
 something else: where an import found the picture (`images/recipe_10.jpg` from
-Another app's export, or a web page's image URL). It is part of the recipe, so
+another app's export, or a web page's image URL). It is part of the recipe, so
 two things go wrong if it also carried the synced photo:
 
 - *Edits clobber it.* Every recipe edit is a whole-recipe upsert. A phone that

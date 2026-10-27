@@ -51,11 +51,12 @@ private val DIETS = DietRule.PRESETS.filterNot { it.id.startsWith("allergen_") }
 /**
  * One person's settings: calorie goal, macro profile, plan type (day
  * template), allergies and diets, and avatar. Saving is one undoable change.
- * [personId] null adds a new household member.
+ * [personId] null adds a new household member. [extras] go under Save:
+ * settings that apply straight away, like "Your preferences" has.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PersonScreen(personId: String?, onBack: () -> Unit) {
+fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, extras: @Composable () -> Unit = {}) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val loaded by rememberQuery(personId) { (store.household() ?: Household()) to store.avatars() }
@@ -79,8 +80,9 @@ fun PersonScreen(personId: String?, onBack: () -> Unit) {
         )
     }
 
-    ScreenScaffold(existing?.name ?: "Add a person", onBack) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    ScreenScaffold(title ?: existing?.name ?: "Add a person", onBack) { pad ->
+      Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(avatar, 72)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.clickable { avatar = e }) }
@@ -143,6 +145,8 @@ fun PersonScreen(personId: String?, onBack: () -> Unit) {
                 },
             ) { Text("Save") }
         }
+        extras()
+      }
     }
 }
 

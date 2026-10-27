@@ -47,7 +47,7 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val outcome = runCatching {
             val rootId = DocumentsContract.getTreeDocumentId(tree)
             val root = PhotoCopier.listChildren(resolver, tree, rootId)
-            val recipesUri = root["recipes.json"] ?: error("No recipes.json in that folder. Pick the other app's export folder.")
+            val recipesUri = root["recipes.json"] ?: error("No recipes.json in that folder. Pick the export folder from the other app.")
 
             // 1. Recipes, streamed.
             val (summary, jobs) = AppExportImport(c.store).run(
@@ -119,7 +119,7 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         val n = NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_import)
-            .setContentTitle("Importing another app's export")
+            .setContentTitle("Importing recipes from another app")
             .setContentText(if (total > 0) "$phase: $done of $total" else if (done > 0) "$phase: $done" else phase)
             .setProgress(total, done, total == 0)
             .setOngoing(true)

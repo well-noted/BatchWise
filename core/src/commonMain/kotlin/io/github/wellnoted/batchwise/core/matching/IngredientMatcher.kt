@@ -97,7 +97,7 @@ class IngredientMatcher(
         if (food.source?.dataType == "foundation") s += 0.3
         s -= 0.04 * ft.size
         if (Regex("[A-Z]{3,}").containsMatchIn(food.name)) s -= 0.8 // brand names are upper-case in USDA
-        // Category sense checks, for the two misses seen in the data from that app:
+        // Category sense checks, for the two misses seen in imported recipe data:
         val category = food.category.orEmpty().lowercase()
         val wantsMeat = all.any { it in MEAT_WORDS }
         if (!wantsMeat && MEAT_CATEGORIES.any { it in category }) s -= 1.5 // "ground cinnamon" isn't ground beef

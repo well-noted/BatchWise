@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.server
 
+import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
@@ -243,7 +244,7 @@ class ServerTest {
         val body = r.bodyAsText()
         assertTrue(body.contains("\"imported\": 1"), body)
         // One serving = Thomas's dinner (660 kcal at 2,200/day), so a 1,320 kcal batch is 2 servings.
-        assertEquals(2.0, store.snapshot.library.recipes.first { it.id == "imp-5" }.servings)
+        assertEquals(2.0, store.snapshot.library.recipes.first { it.id == AppExportImporter.ID_PREFIX + "5" }.servings)
     }
 
     @Test

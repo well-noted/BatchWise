@@ -15,7 +15,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
-// ---- Wire format of another app's export (see docs/APP_EXPORT_NOTES.md) ----
+// ---- Wire format of the other meal-prep app's export (see docs/APP_EXPORT_NOTES.md) ----
 
 @Serializable
 internal data class ExportNutrition(
@@ -95,13 +95,13 @@ data class AppExportReport(
     val truncated: Boolean,
     /** Distinct macro splits seen in variant names, usable as profile presets. */
     val macroPresets: List<MacroProfile>,
-    /** Records skipped because they have no ingredients (app exports contain a placeholder record like that). */
+    /** Records skipped because they have no ingredients (the export contains a placeholder record like that). */
     val skippedEmpty: Int = 0,
     /** Recipe ids whose declared kcal disagrees with their own macros. Their nutrition deserves a second look. */
     val atwaterOutliers: List<String> = emptyList(),
 )
 
-/** Imports another app's export. Pure: the caller does the I/O and passes text chunks. */
+/** Imports another meal-prep app's recipe export. Pure: the caller does the I/O and passes text chunks. */
 class AppExportImporter(private val options: AppExportOptions = AppExportOptions()) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val scanner = JsonObjectScanner()
@@ -136,12 +136,12 @@ class AppExportImporter(private val options: AppExportOptions = AppExportOptions
             ((it / options.servingKcal) * 2).roundToInt().coerceAtLeast(1) / 2.0
         }
         if (batch != null && batch.kcal > 0 && kotlin.math.abs(batch.atwaterNetKcal / batch.kcal - 1) > options.atwaterTolerance) {
-            outliers += "imp-${m.id}"
+            outliers += "$ID_PREFIX${m.id}"
         }
         val servings = inferred ?: declaredServings
 
         return Recipe(
-            id = "imp-${m.id}",
+            id = "$ID_PREFIX${m.id}",
             title = m.title.trim(),
             servings = servings,
             servingsInferred = inferred != null,
@@ -163,7 +163,7 @@ class AppExportImporter(private val options: AppExportOptions = AppExportOptions
             },
             steps = m.steps.map { Step(it.trim(), if (options.annotateSteps) StepAnnotator.annotate(it) else null) },
             storage = Storage(freezable = m.freezable),
-            source = RecipeSource(kind = "app-export", externalId = m.id.toString()),
+            source = RecipeSource(kind = SOURCE_KIND, externalId = m.id.toString()),
             imageRef = m.image?.let(::normalizeImagePath),
             declaredNutritionPerServing = batch?.let { it / servings },
             tags = if (m.mealPreppable) setOf("meal-prep") else emptySet(),
@@ -171,6 +171,29 @@ class AppExportImporter(private val options: AppExportOptions = AppExportOptions
     }
 
     companion object {
+        /** The id prefix and source kind of recipes from this importer. */
+        const val ID_PREFIX = "imp-"
+        const val SOURCE_KIND = "app-export"
+
+        private val NUMBERED = Regex("""^[a-z]+-(\d+)$""")
+
+        /**
+         * Copies of these recipes that an earlier version saved under another id
+         * prefix and source kind, by the export's own id. [ids] are the recipes
+         * already here and [recipe] loads one. Re-importing updates them in place,
+         * so the plans, photos and sync that point at their ids keep working.
+         */
+        fun earlierCopies(ids: Iterable<String>, recipe: (String) -> Recipe?): Map<String, Recipe> =
+            ids.mapNotNull { id ->
+                val external = NUMBERED.matchEntire(id)?.groupValues?.get(1) ?: return@mapNotNull null
+                if (id.startsWith(ID_PREFIX)) return@mapNotNull null
+                recipe(id)?.takeIf { it.source.externalId == external && it.source.url == null }?.let { external to it }
+            }.toMap()
+
+        /** [r] under its earlier copy's id and source, when [earlier] has one. */
+        fun underEarlierId(r: Recipe, earlier: Map<String, Recipe>): Recipe =
+            earlier[r.source.externalId]?.let { r.copy(id = it.id, source = it.source) } ?: r
+
         /** `images\recipe_1.jpg` → `images/recipe_1.jpg`. */
         fun normalizeImagePath(p: String) = p.trim().replace('\\', '/').removePrefix("./")
     }
