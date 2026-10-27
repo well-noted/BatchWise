@@ -607,7 +607,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
      * A meal cooked ahead takes its container out of the fridge too (core's [Leftovers.eatenChanges]); unmarking puts it back.
      * With [catalog], a recipe that's ready to eat (kimchi from the jar) comes out of the Kitchen as it's eaten.
      */
-    fun setEaten(entry: PlanEntry, personId: String, on: Boolean, catalog: io.github.wellnoted.batchwise.core.food.FoodCatalog? = null): Long? {
+    /** [share] is how much of a container the serving is when it comes from a box (calorie balancing; see [Balance.setEaten]). */
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean, catalog: io.github.wellnoted.batchwise.core.food.FoodCatalog? = null, share: Double = 1.0): Long? {
         // The stored entry, so a cook since the screen loaded counts.
         val current = planEntry(entry.id) ?: entry
         val recipe = (current.source as? io.github.wellnoted.batchwise.core.household.MealSource.FromRecipe)?.let { recipe(it.recipeId) }
@@ -622,7 +623,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             ),
         )
         // Core also marks a never-cooked recipe meal cooked that day, so its ingredients leave the shopping list.
-        val changes = Leftovers.eatenChanges(current, personId, on, snapshot, catalog)
+        val changes = Leftovers.eatenChanges(current, personId, on, snapshot, catalog, share)
         val tookOut = changes.any { it is Change.AdjustInventory || it is Change.DeleteInventoryItem || it is Change.SetInventoryLevel }
         val ready = recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT
         val container = when {

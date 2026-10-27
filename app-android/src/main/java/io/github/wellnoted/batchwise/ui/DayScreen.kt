@@ -79,7 +79,7 @@ import kotlin.math.roundToInt
  * meal with Eaten and Swap, and the day's drinks folded into one row.
  */
 @Composable
-fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}) {
+fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}, onBalancing: (String) -> Unit = {}) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -147,6 +147,8 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     }
                 }
+                // Calorie balancing for this person: what it does to the day, or an offer when it's off.
+                BalancingChip(who.id, dateText, onBalancing, Modifier.padding(horizontal = 16.dp))
                 val target = v.dayTarget(who.id, dateText)
                 // What they had to drink counts as had and as planned.
                 val drunk = day.intake(who.id)
@@ -168,7 +170,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     onEaten = { on ->
                         who?.let { p ->
                             scope.launch {
-                                val id = withContext(Dispatchers.IO) { c.store.setEaten(e.entry, p.id, on, c.catalog) }
+                                val id = withContext(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Balance.setEaten(c.store, c.catalog, e.entry, p.id, on) }
                                 // Eating a meal cooked ahead takes its container out of the Kitchen.
                                 if (on && e.entry.fromContainer) UndoBus.offer("Ate ${e.title}: one container out", id)
                             }

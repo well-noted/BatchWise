@@ -96,12 +96,21 @@ sealed interface PlanProblem {
     }
 }
 
-/** Turns plan entries into per-person portions and shopping demands. */
+/**
+ * Turns plan entries into per-person portions and shopping demands.
+ *
+ * [kcalFactor] scales a person's daily calories on a date before portions are
+ * worked out: calorie balancing ([io.github.wellnoted.batchwise.core.planning.Balancing])
+ * passes it for the portions people are shown. Shopping, cooking and prep
+ * keep the default (1), so batches are bought and made for the normal
+ * targets and balancing only changes how much of it each person has.
+ */
 class PlanCalculator(
     private val household: Household,
     private val recipes: (String) -> Recipe?,
     private val catalog: FoodCatalog,
     private val options: SolverOptions = SolverOptions(),
+    private val kcalFactor: (personId: String, date: IsoDate) -> Double = { _, _ -> 1.0 },
 ) {
     /**
      * The person's target for an occasion on a date. An occasion that isn't in
@@ -111,7 +120,8 @@ class PlanCalculator(
     fun targetFor(personId: String, date: IsoDate, occasionId: String): MacroTarget? {
         val person = household.person(personId) ?: return null
         val template = household.templateFor(personId, date)
-        val daily = person.dailyTarget()
+        val f = kcalFactor(personId, date)
+        val daily = if (f == 1.0) person.dailyTarget() else person.macroProfile.target(person.dailyKcal() * f, person.body?.weightKg)
         return template.occasionTargets(daily)[occasionId]
             ?: daily * (template.kcalMultiplier / (template.occasions.size + 1).coerceAtLeast(1))
     }

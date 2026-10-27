@@ -23,6 +23,11 @@ import io.github.wellnoted.batchwise.server.addPurchases
 import io.github.wellnoted.batchwise.server.adjustInventory
 import io.github.wellnoted.batchwise.server.cook
 import io.github.wellnoted.batchwise.server.markEatenChanges
+import io.github.wellnoted.batchwise.server.BalanceView
+import io.github.wellnoted.batchwise.server.balances
+import io.github.wellnoted.batchwise.server.containerShares
+import io.github.wellnoted.batchwise.server.setBalancing
+import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
@@ -174,6 +179,7 @@ private const val INSTRUCTIONS = """
 BatchWise is a household meal-prep planner. Use these tools to read and change its recipes, meal plan, inventory and shopping lists.
 - Dates are ISO yyyy-MM-dd. Occasions are ids from the person's day template (get_household lists them), such as breakfast, lunch, dinner, snack1. You can also use a new id for an extra meal.
 - Portions are computed per person from their calorie and macro targets. Never hand-scale recipes; ask get_recipe with people=… instead.
+- Calorie balancing (set_balancing, off unless a person turns it on): a day someone went over or under is evened out over the coming days by making only their portions smaller or bigger, never the recipes or batches. A meal from a box is then a smaller or bigger share of it, and the rest stays as leftovers. get_recipe says when a portion is balanced. If set_balancing or get_household shows someone running over for two weeks, gently suggest working their calories out again; don't push.
 - When someone says they had more or less than planned, record what they ate with set_portion: amounts for single ingredients ("4 eggs, same toast"), scale for the whole meal. Never edit the recipe for it. get_recipe with people shows what each line of their portion was.
 - Fast food, restaurant meals and meals from a photo stay set_meal with external_name and your real estimate of what was eaten, even when it's well over their target.
 - Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending.
@@ -455,18 +461,21 @@ object BatchWiseMcp {
         fun mealChanges(meals: List<Pair<PlanEntry, Boolean>>): List<Change> {
             val sets = meals.map { (e, _) -> Change.UpsertPlanEntry(e) }
             var state = sets.fold(service.snapshot) { acc, c -> c.apply(acc) }
+            val balances = if (meals.any { it.second }) service.balances() else emptyMap()
             val ate = meals.filter { it.second }.flatMap { (e, _) ->
-                markEatenChanges(state, e, e.attendees.map { it.personId }, true, service.catalog(state)).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
+                markEatenChanges(state, e, e.attendees.map { it.personId }, true, service.catalog(state), containerShares(e, balances)).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
             }
             return sets + ate
         }
 
         return listOf(
             ToolDef(
-                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, whether each is a child and avoids alcohol (never suggest them alcohol), day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
+                "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, whether each is a child and avoids alcohol (never suggest them alcohol), " +
+                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
+                val balances = service.balances()
                 buildJsonObject {
                     putJsonArray("people") {
                         h.people.forEach { person ->
@@ -478,6 +487,15 @@ object BatchWiseMcp {
                                 put("restrictions", person.restrictions.joinToString { "${it.rule.name} (${it.severity.name.lowercase()})" })
                                 put("child", person.child); put("avoidsAlcohol", person.avoidsAlcohol)
                                 put("defaultDayTemplate", h.schedules[person.id]?.defaultTemplateId ?: "standard")
+                                person.suggestedKcal()?.let { put("suggestedKcal", it.round()) }
+                                if (person.kind == PersonKind.MEMBER) putJsonObject("balancing") {
+                                    val b = person.balancing.normalized()
+                                    put("on", b.enabled); put("spreadDays", b.spread); put("lowestPercent", b.lowestPercent); put("highestPercent", BalanceSettings.HIGHEST_PERCENT)
+                                    balances[person.id]?.let { r ->
+                                        r.day(service.today())?.let { d -> put("todayKcal", d.kcal.round()); put("todayNormalKcal", d.baseKcal.round()) }
+                                        r.ahead?.let { put("ahead", it.text()) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -500,6 +518,30 @@ object BatchWiseMcp {
                 val (words, result) = service.setDislikes(p, a.strings("words"))
                 buildJsonObject {
                     putJsonArray("dislikes") { words.forEach { add(JsonPrimitive(it)) } }
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
+                }
+            },
+            ToolDef(
+                "set_balancing",
+                "Calorie balancing for one person: when it's on, a day they go over (or under) their target is evened out over the coming days by making their portions smaller (or bigger), " +
+                    "so their average stays on target. Only portion sizes change, never recipes or batches. Off unless the person asks for it. " +
+                    "With no other arguments it just shows their balancing (today's target, what's coming, and whether they've been running over for two weeks).",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("person_id", "string", "Whose balancing (get_household lists people)")
+                    prop("on", "boolean", "Turn it on or off")
+                    prop("spread_days", "integer", "How many coming days share a day's difference: ${BalanceSettings.MIN_SPREAD} to ${BalanceSettings.MAX_SPREAD} (default ${BalanceSettings.DEFAULT_SPREAD})")
+                    prop("lowest_percent", "integer", "The lowest a day's target goes, as % of the normal target: 0 to ${BalanceSettings.MAX_LOWEST} (default ${BalanceSettings.DEFAULT_LOWEST}). A day never goes above ${BalanceSettings.HIGHEST_PERCENT}%.")
+                },
+                required = listOf("person_id"),
+            ) { a ->
+                val (view, result) = try {
+                    service.setBalancing(p, a.str("person_id"), a.bool("on"), a.int("spread_days"), a.int("lowest_percent"))
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "invalid balancing")
+                }
+                buildJsonObject {
+                    put("balancing", ApiJson.encodeToJsonElement(BalanceView.serializer(), view))
                     result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
                 }
             },
@@ -580,7 +622,8 @@ object BatchWiseMcp {
                     ?: buildJsonObject { put("status", "unchanged"); put("message", "Those dishes are already filed that way") }
             },
             ToolDef(
-                "get_recipe", "Full recipe, with its prep (bulk: cooked once and eaten over several days; fresh: made each time it's eaten; ready_to_eat: nothing to cook or prepare), the drinks saved to go with it (pairings) and whether it has alcohol in it. Pass people (person ids) to also get each person's scaled portion for a date and occasion.",
+                "get_recipe", "Full recipe, with its prep (bulk: cooked once and eaten over several days; fresh: made each time it's eaten; ready_to_eat: nothing to cook or prepare), the drinks saved to go with it (pairings) and whether it has alcohol in it. Pass people (person ids) to also get each person's scaled portion for a date and occasion. " +
+                    "A person with calorie balancing on gets a portion for their balanced target: then normalTargetKcal and balancing say what it would have been and why.",
                 Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("id", "string", "Recipe id")

@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +65,11 @@ fun PersonScreen(personId: String?, onBack: () -> Unit) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
     var kcal by remember(existing) { mutableStateOf((existing?.let { it.kcalOverride ?: it.dailyKcal() } ?: 2000.0).roundToInt().toString()) }
     var profile by remember(existing) { mutableStateOf(existing?.macroProfile ?: MacroProfile.BALANCED) }
+    var body by remember(existing) { mutableStateOf(existing?.body) }
+    var goal by remember(existing) { mutableStateOf(existing?.goal ?: io.github.wellnoted.batchwise.core.people.Goal.MAINTAIN) }
+    // Opened from the "calories may be set too low" notice or the balancing page.
+    var workingOut by remember { mutableStateOf(FocusBus.take { (it as? io.github.wellnoted.batchwise.data.Inbox.Target.Calories)?.takeIf { t -> t.personId == personId } } != null) }
+    val imperial by rememberQuery { WeightUnits.of(store) == WeightUnits.OUNCES }
     var template by remember(existing) { mutableStateOf(existing?.let { (h.schedules[it.id] ?: Schedule()).defaultTemplateId } ?: DayTemplate.STANDARD.id) }
     val restrictions = remember(existing) { mutableStateListOf<Restriction>().apply { addAll(existing?.restrictions.orEmpty()) } }
     var avatar by remember(existing) {
@@ -82,6 +88,17 @@ fun PersonScreen(personId: String?, onBack: () -> Unit) {
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(kcal, { kcal = it.filter { ch -> ch.isDigit() } }, label = { Text("Daily calorie goal") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+            val suggested = body?.let { b -> (io.github.wellnoted.batchwise.core.people.EnergyEstimator.tdee(b) * (1 + goal.adjustment)).roundToInt() }
+            if (suggested != null && suggested.toString() != kcal) Text(
+                "Worked out from ${if (existing == null) "the" else "${name.ifBlank { "their" }}'s"} details: $suggested kcal. The number above is what portions use.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = { workingOut = true }) { Text(if (body == null) "Work out my calories" else "Work them out again") }
+            if (workingOut) WorkOutCaloriesDialog(
+                existing?.copy(name = name.ifBlank { existing.name }, body = body, goal = goal), imperial == true,
+                onUse = { b, g, k -> body = b; goal = g; kcal = k.toString(); workingOut = false },
+                onDismiss = { workingOut = false },
+            )
             ProfilePicker(profile) { profile = it }
 
             HorizontalDivider()
@@ -112,7 +129,7 @@ fun PersonScreen(personId: String?, onBack: () -> Unit) {
                         withContext(Dispatchers.IO) {
                             val id = existing?.id ?: newId(name.trim(), h)
                             val person = (existing ?: Person(id, name.trim(), PersonKind.MEMBER, kcalOverride = kcal.toDouble()))
-                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList())
+                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal)
                             val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
                             val changes = listOfNotNull(
                                 Change.UpsertPerson(person).takeIf { person != existing },

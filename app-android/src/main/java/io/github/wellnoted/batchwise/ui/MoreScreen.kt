@@ -54,7 +54,7 @@ private data class ProfileInfo(
 )
 
 @Composable
-fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit, onAppearance: () -> Unit, onAccessibility: () -> Unit) {
+fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit, onAppearance: () -> Unit, onAccessibility: () -> Unit, onBalancing: () -> Unit = {}) {
     val info by rememberQuery {
         ProfileInfo(
             store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
@@ -98,6 +98,12 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
                     headlineContent = { Text("Export my meals") },
                     supportingContent = { Text("What you ate over a range of days, as a file for a doctor, a dietitian or their software") },
                     modifier = Modifier.clickable { exporting = true },
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Calorie balancing") },
+                    supportingContent = { Text("After a big day, smaller portions for the next few days, so it evens out. Each person chooses") },
+                    modifier = Modifier.clickable(onClick = onBalancing),
                 )
                 HorizontalDivider()
                 MeasurementsSetting()

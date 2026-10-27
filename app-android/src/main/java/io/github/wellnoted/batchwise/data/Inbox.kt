@@ -28,8 +28,9 @@ import kotlinx.serialization.builtins.serializer
  */
 object Inbox {
     private const val META_READ = "inbox_read"
+    private const val META_DISMISSED = "inbox_dismissed"
 
-    enum class Kind { THAW, BATCH, CHECK, NAME, PROPOSAL }
+    enum class Kind { THAW, BATCH, CHECK, NAME, PROPOSAL, CALORIES }
 
     /** Where tapping a notice goes, and what to highlight there. */
     sealed interface Target {
@@ -40,10 +41,18 @@ object Inbox {
         data class NameThis(val name: String) : Target
         /** The Proposals screen, with [id]'s card. */
         data class Proposal(val id: String) : Target
+        /** A person's profile, with "Work out my calories" open. */
+        data class Calories(val personId: String) : Target
     }
 
-    /** [personId] is whose it is, for a personal notice; null for the household's. */
-    data class Notice(val id: String, val kind: Kind, val title: String, val body: String, val target: Target, val personId: String? = null, val personName: String? = null)
+    /**
+     * [personId] is whose it is, for a personal notice; null for the household's.
+     * A [dismissable] notice can be put away on this phone without doing it.
+     */
+    data class Notice(
+        val id: String, val kind: Kind, val title: String, val body: String, val target: Target,
+        val personId: String? = null, val personName: String? = null, val dismissable: Boolean = false,
+    )
 
     fun notices(store: Store, catalog: FoodCatalog, today: IsoDate, now: IsoDateTime = Thaw.now()): List<Notice> {
         val out = mutableListOf<Notice>()
@@ -84,13 +93,33 @@ object Inbox {
             out += Notice("proposal:${p.id}", Kind.PROPOSAL, "Waiting for your approval", "${p.summary} · from ${p.actorName}", Target.Proposal(p.id))
         }
 
+        // Eating well over target for most of two weeks: the target may be too low (this phone's person only, once a month at most).
+        household?.let { h -> ThisPhone.personId(store, h)?.let(h::person) }?.let { p ->
+            val r = runCatching { Balance.forPerson(store, catalog, p.id, today, household = household) }.getOrNull()
+            val over = r?.takeIf { it.runningOver }?.recentAverageOver
+            if (over != null) out += Notice(
+                "calories:${p.id}:${today.take(7)}", Kind.CALORIES, "Your calories may be set too low",
+                "You've had about ${kotlin.math.round(over).toInt()} kcal a day more than your target on most days for two weeks. Working it out again from your height, weight and activity can help.",
+                Target.Calories(p.id), p.id, p.name, dismissable = true,
+            )
+        }
+
         // Things with no food yet, one notice per name.
         store.inventory().filter { it.foodId == null && !it.isLeftover && !it.processActive }
             .groupBy { IngredientMatcher.normalizeName(it.name) }.values.forEach { same ->
                 val name = same.first().name
                 out += Notice("name:${IngredientMatcher.normalizeName(name)}", Kind.NAME, "Name this: $name", "Say what it is, so shopping lists and recipes count it.", Target.NameThis(name))
             }
-        return out
+        val dismissed = dismissed(store)
+        return out.filter { it.id !in dismissed }
+    }
+
+    private fun dismissed(store: Store): Set<String> =
+        store.meta(META_DISMISSED)?.let { runCatching { AppJson.decodeFromString(ListSerializer(String.serializer()), it) }.getOrNull() }.orEmpty().toSet()
+
+    /** Puts a [Notice.dismissable] notice away on this phone. A new one (another month, say) has a new id and shows again. */
+    fun dismiss(store: Store, id: String) {
+        store.setMeta(META_DISMISSED, AppJson.encodeToString(ListSerializer(String.serializer()), (dismissed(store) + id).sorted().takeLast(50)))
     }
 
     /** "2 of 7 containers into the fridge by 8 pm, for tomorrow's dinner". */

@@ -81,6 +81,8 @@ private object Routes {
     const val APPEARANCE = "appearance"
     const val ADVANCED_COLORS = "appearance/colors"
     const val ACCESSIBILITY = "accessibility"
+    const val BALANCING = "balancing?person={person}"
+    fun balancing(personId: String) = "balancing?person=${Uri.encode(personId)}"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -167,6 +169,7 @@ fun BatchWiseApp() {
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onBatch = { nav.navigate(Routes.batch(it)) },
+                    onBalancing = { nav.navigate(Routes.balancing(it)) },
                 )
             }
             composable(Destination.Week.route) {
@@ -258,6 +261,7 @@ fun BatchWiseApp() {
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Batch -> nav.navigate(Routes.batch(target.itemId))
                         is io.github.wellnoted.batchwise.data.Inbox.Target.NameThis -> nav.navigate(Routes.NAME_THIS)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Proposal -> nav.navigate(Routes.PROPOSALS)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Calories -> nav.navigate("person/${Uri.encode(target.personId)}")
                     }
                 }
             }
@@ -281,6 +285,16 @@ fun BatchWiseApp() {
                     onAssistant = { nav.navigate(Routes.ASSISTANT_SETTINGS) },
                     onAppearance = { nav.navigate(Routes.APPEARANCE) },
                     onAccessibility = { nav.navigate(Routes.ACCESSIBILITY) },
+                    onBalancing = { nav.navigate(Routes.BALANCING) },
+                )
+            }
+            composable(Routes.BALANCING) { e ->
+                BalancingScreen(
+                    e.arg("person"), onBack = { nav.popBackStack() },
+                    onWorkOut = { pid ->
+                        FocusBus.request(io.github.wellnoted.batchwise.data.Inbox.Target.Calories(pid))
+                        nav.navigate("person/${Uri.encode(pid)}")
+                    },
                 )
             }
             composable(Routes.APPEARANCE) { AppearanceScreen(onBack = { nav.popBackStack() }, onAdvanced = { nav.navigate(Routes.ADVANCED_COLORS) }) }
