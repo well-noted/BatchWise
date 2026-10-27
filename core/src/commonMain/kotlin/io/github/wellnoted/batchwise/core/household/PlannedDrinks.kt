@@ -11,7 +11,8 @@ import kotlinx.serialization.Serializable
 /**
  * A drink on a day's plan, shown as its own card next to the meals: a
  * pairing added from the meal it goes with ([entryId]), or any drink added to
- * the day, a drink recipe or not. Each person records how many they had
+ * the day, a drink recipe or not. A drink added to the day on its own, not
+ * with a meal, is at occasion [ON_ITS_OWN]. Each person records how many they had
  * ([DrinkCount]); the drink itself holds no counts, so editing it never
  * touches what anyone had.
  *
@@ -23,7 +24,7 @@ import kotlinx.serialization.Serializable
 data class PlannedDrink(
     val id: String,
     val date: IsoDate,
-    /** The occasion it's had at, usually its meal's. */
+    /** The occasion it's had at: its meal's, or [ON_ITS_OWN] for a drink that isn't with a meal. */
     val occasionId: String,
     val drink: DrinkPairing,
     val people: List<String>,
@@ -33,6 +34,9 @@ data class PlannedDrink(
     init {
         requireIsoDate(date)
     }
+
+    /** Whether it's a drink on its own, not with a meal (see [ON_ITS_OWN]). */
+    val onItsOwn: Boolean get() = entryId == null && occasionId == ON_ITS_OWN
 
     /**
      * This drink as it's stored: marked alcoholic when it [seems so][DrinkPairing.seemsAlcoholic],
@@ -44,6 +48,16 @@ data class PlannedDrink(
     }
 
     companion object {
+        /**
+         * The occasion of a drink that isn't with a meal: one added to the day
+         * on its own, shown as its own card after the meals. It's no meal in
+         * any day template, and nothing should treat it as one.
+         */
+        const val ON_ITS_OWN = "drinks"
+
+        /** What [ON_ITS_OWN] is called wherever an occasion's name is shown. */
+        const val ON_ITS_OWN_LABEL = "On its own"
+
         /** Same meal, same drink: the same id, so adding it twice doesn't make two cards. */
         fun idFor(date: IsoDate, occasionId: String, name: String) =
             "$date:$occasionId:drink:" + name.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
