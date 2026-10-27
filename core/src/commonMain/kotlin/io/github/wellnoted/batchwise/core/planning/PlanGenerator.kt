@@ -337,10 +337,11 @@ object PlanGenerator {
                 val usesUp = usesOf(pick).filter { it.itemId !in claimed && it.daysLeft != null && it.daysLeft <= PlanPantry.SOON_DAYS }.map { it.name }
                 usesOf(pick).forEach { claimed += it.itemId }
                 val alternatives = ranked.map { it.id }.filter { it != pick.id }
-                if (load(pick.id)?.prep == PrepStyle.FRESH) {
-                    // Made fresh each time: a cook on each day, never a batch eaten over several.
+                val style = load(pick.id)?.prep
+                if (style?.onTheDay == true) {
+                    // Made fresh each time (or ready to eat): one day each, never a batch eaten over several.
                     ds.forEachIndexed { j, d -> chunks += PlannedChunk(occasion, listOf(d), people, pick.id, pick.title, alternatives, if (j == 0) usesUp else emptyList(), fresh = true) }
-                    if (ds.size > 1) notes += "${pick.title} is made fresh, so it's cooked on each day it's planned, not ahead."
+                    if (ds.size > 1 && style == PrepStyle.FRESH) notes += "${pick.title} is made fresh, so it's cooked on each day it's planned, not ahead."
                 } else {
                     chunks += PlannedChunk(occasion, ds, people, pick.id, pick.title, alternatives, usesUp)
                 }

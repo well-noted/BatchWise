@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.cooking
 
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.steps.Equipment
 import io.github.wellnoted.batchwise.core.steps.Phase
@@ -45,6 +46,20 @@ data class CookSchedule(
 ) {
     /** How long cooking the scheduled steps one after another would take. Compare with [totalMinutes]. */
     val sequentialMinutes: Int get() = tasks.sumOf { it.task.minutes }
+
+    /** Serve-time steps (reheat, garnish): they belong to the meal, not the session. */
+    val atServing: List<CookTask> get() = excluded.filter { it.annotation.phase == Phase.SERVE }
+
+    /**
+     * Overnight steps that come before anything on the timeline for their
+     * recipe, like marinating overnight: they're started the day before.
+     */
+    val dayBefore: List<CookTask> get() = excluded.filter { t -> t.annotation.phase != Phase.SERVE && t.stepIndex < firstScheduled(t.recipeId) }
+
+    /** Overnight steps after a recipe's cooking has begun, like chilling until set: left going after the session. */
+    val overnightAfter: List<CookTask> get() = excluded.filter { t -> t.annotation.phase != Phase.SERVE && t.stepIndex >= firstScheduled(t.recipeId) }
+
+    private fun firstScheduled(recipeId: String) = tasks.filter { it.task.recipeId == recipeId }.minOfOrNull { it.task.stepIndex } ?: Int.MAX_VALUE
 }
 
 /**
@@ -58,9 +73,10 @@ data class CookSchedule(
  */
 object CookScheduler {
 
+    /** Recipes that are ready to eat ([PrepStyle.READY_TO_EAT]) have nothing to cook, so none of their steps are scheduled or listed. */
     fun schedule(recipes: List<Recipe>, kitchen: KitchenSetup = KitchenSetup()): CookSchedule {
         val excluded = mutableListOf<CookTask>()
-        val chains = recipes.map { r ->
+        val chains = recipes.filter { it.prep != PrepStyle.READY_TO_EAT }.map { r ->
             var seenCook = false
             r.steps.mapIndexedNotNull { i, step ->
                 val a = step.annotation ?: StepAnnotator.annotate(step.text)

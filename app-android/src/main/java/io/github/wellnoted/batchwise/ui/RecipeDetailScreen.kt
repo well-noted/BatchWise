@@ -355,21 +355,28 @@ fun RecipeDetailScreen(
                     (if (m.categorySet) "" else "Guessed from the title. ") + "Only where it shows when browsing: plan it for any meal and it's portioned for that meal.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                // Prepped in bulk (cooked once, eaten over days) or made fresh (cooked each time).
+                // Prepped in bulk (cooked once, eaten over days), made fresh (cooked each time) or ready to eat (nothing to make).
+                val styles = listOf(
+                    io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK to "In bulk",
+                    io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH to "Made fresh",
+                    io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT to "Ready to eat",
+                )
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK to "Prepped in bulk", io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH to "Made fresh")
-                        .forEachIndexed { i, (style, label) ->
-                            SegmentedButton(m.recipe.prep == style, {
-                                if (m.recipe.prep != style) scope.launch {
-                                    val id = withContext(Dispatchers.IO) { c.store.commit("$label: ${m.recipe.title}", listOf(Change.SetRecipePrep(m.recipe.id, style))) }
-                                    UndoBus.offer("${m.recipe.title}: ${label.lowercase()}", id)
-                                }
-                            }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(label, maxLines = 1) }
-                        }
+                    styles.forEachIndexed { i, (style, label) ->
+                        SegmentedButton(m.recipe.prep == style, {
+                            if (m.recipe.prep != style) scope.launch {
+                                val id = withContext(Dispatchers.IO) { c.store.commit("${style.label}: ${m.recipe.title}", listOf(Change.SetRecipePrep(m.recipe.id, style))) }
+                                UndoBus.offer("${m.recipe.title}: ${style.label.lowercase()}", id)
+                            }
+                        }, SegmentedButtonDefaults.itemShape(i, styles.size)) { Text(label, maxLines = 1, softWrap = false) }
+                    }
                 }
                 Text(
-                    if (m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH) "Cooked each day it's eaten: never boxed up ahead or added to a prep session."
-                    else "Cooked once and eaten over the days it's planned, from containers.",
+                    when (m.recipe.prep) {
+                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH -> "Cooked each day it's eaten: never boxed up ahead or added to a prep session."
+                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT -> "Nothing to cook or prepare, like something eaten straight from the pack: never in a prep session or boxed up. It comes out of the Kitchen when it's eaten."
+                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK -> "Cooked once and eaten over the days it's planned, from containers."
+                    },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (m.conflicts.isNotEmpty()) {
@@ -388,6 +395,15 @@ fun RecipeDetailScreen(
                 m.recipe.intro?.let {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
                         Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                val servingNow = if (m.entry != null) ServingSteps.split(m.recipe).second else emptyList()
+                if (servingNow.isNotEmpty()) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("When you eat it", style = MaterialTheme.typography.titleMedium)
+                            servingNow.forEach { i -> Text(m.recipe.steps[i].text, style = MaterialTheme.typography.bodyLarge) }
+                        }
                     }
                 }
 
@@ -504,10 +520,10 @@ fun RecipeDetailScreen(
                 }
 
                 if (m.recipe.steps.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text("Steps", style = MaterialTheme.typography.titleLarge)
-                    Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    m.recipe.steps.forEachIndexed { i, s ->
+                    // A bulk recipe's reheating and plating steps happen at each meal, not when it's cooked.
+                    val (cooking, serving) = ServingSteps.split(m.recipe)
+                    @Composable
+                    fun StepRow(i: Int) {
                         val done = i in struck
                         Row(
                             Modifier.fillMaxWidth().clickable { if (done) struck.remove(i) else struck.add(i) }.padding(vertical = 6.dp),
@@ -516,11 +532,20 @@ fun RecipeDetailScreen(
                             Box(Modifier.size(26.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
                                 Text("${i + 1}", style = MaterialTheme.typography.labelMedium)
                             }
-                            Text(s.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                            Text(m.recipe.steps[i].text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
                                 textDecoration = if (done) TextDecoration.LineThrough else null,
                                 color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                         }
                         HorizontalDivider()
+                    }
+                    HorizontalDivider()
+                    Text("Steps", style = MaterialTheme.typography.titleLarge)
+                    Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    cooking.forEach { StepRow(it) }
+                    if (serving.isNotEmpty()) {
+                        Text("When you eat it", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
+                        Text("Done at each meal, not when the batch is cooked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        serving.forEach { StepRow(it) }
                     }
                 }
 
@@ -824,3 +849,21 @@ private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
 }
 
 
+
+/** Which of a recipe's steps happen when a meal is eaten rather than when it's cooked. */
+internal object ServingSteps {
+    /**
+     * Step indexes split into (cooking, serving). Only a bulk recipe has
+     * serving steps of its own: reheating, plating or garnishing each meal.
+     * Fresh and ready-to-eat recipes are made at the meal, so every step is
+     * one list.
+     */
+    fun split(recipe: io.github.wellnoted.batchwise.core.recipe.Recipe): Pair<List<Int>, List<Int>> {
+        val all = recipe.steps.indices.toList()
+        if (recipe.prep != io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK) return all to emptyList()
+        return all.partition { i ->
+            val st = recipe.steps[i]
+            (st.annotation ?: io.github.wellnoted.batchwise.core.steps.StepAnnotator.annotate(st.text)).phase != io.github.wellnoted.batchwise.core.steps.Phase.SERVE
+        }
+    }
+}

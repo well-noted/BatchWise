@@ -2,6 +2,8 @@ package io.github.wellnoted.batchwise.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,7 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material3.AssistChip
@@ -41,7 +44,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
-import io.github.wellnoted.batchwise.core.steps.Phase
 import io.github.wellnoted.batchwise.data.Cook
 import io.github.wellnoted.batchwise.data.Thaw
 import io.github.wellnoted.batchwise.core.inventory.ThawStep
@@ -71,7 +73,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
         // Core leaves cooked meals out of the session; the phone lists those recipes as ticked off.
         val portioned = entries.filter { it.cookedOn != null }.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }
             .distinct().filter { it in recipeIds }.mapNotNull(store::recipe)
-            .filter { it.prep != io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH }.map { it.title } // made fresh: core's note covers it
+            .filter { !it.prep.onTheDay }.map { it.title } // made fresh: core's note covers it; ready to eat has nothing to portion
         val session = PrepSession.build(recipeIds, from, to, entries, store::recipe, store.household() ?: Household(), catalog)
         // Frozen things this session's meals need out of the freezer.
         val ids = session.recipes.flatMap { r -> r.entries.map { it.id } }.toSet()
@@ -111,7 +113,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             item { Section("Recipes") }
             items(portionedTitles, key = { "done/$it" }) { title ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
                     Text("$title · portioned, containers are in the Kitchen", style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -144,6 +146,19 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                 items(d.thaw, key = { "thaw/" + it.itemId + it.neededBy }) { ThawRow(it, household) }
             }
 
+            // Overnight steps that come before a recipe's cooking (marinating): the day before.
+            if (s.schedule.dayBefore.isNotEmpty()) {
+                item {
+                    Section("The day before")
+                    Text("These take overnight, so they're not on the timeline. Do them the evening before you cook.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(s.schedule.dayBefore, key = { "b/${it.recipeId}/${it.stepIndex}" }) { t ->
+                    val key = "b/${t.recipeId}/${t.stepIndex}"
+                    TaskCard(t, key in done, color.getValue(t.recipeId), { tick(key) }, lead = "Day before")
+                }
+            }
+
             // Everything to have out on the counter.
             item { Section("Gather") }
             items(s.gather, key = { "g/" + it.key }) { i ->
@@ -159,12 +174,12 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                     Text("Cut and measure each ingredient once for every recipe that needs it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 items(s.prep, key = { "p/" + it.name }) { g ->
-                    CheckRow("p/" + g.name in done, { tick("p/" + g.name) }) {
-                        Column {
-                            Text(g.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            g.uses.forEach { u ->
-                                Text("${u.prep}${amount(u.quantity)?.let { " · $it" } ?: ""} — ${u.recipeTitle}", style = MaterialTheme.typography.bodySmall)
-                            }
+                    val key = "p/" + g.name
+                    StepCard(key in done, { tick(key) }) {
+                        Text(g.name, style = MaterialTheme.typography.titleMedium, textDecoration = if (key in done) TextDecoration.LineThrough else null)
+                        g.uses.forEach { u ->
+                            Text("${u.prep}${amount(u.quantity)?.let { " · $it" } ?: ""} — ${u.recipeTitle}",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -178,28 +193,27 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             }
             items(s.schedule.tasks, key = { "t/${it.task.recipeId}/${it.task.stepIndex}" }) { st ->
                 val key = "t/${st.task.recipeId}/${st.task.stepIndex}"
-                CheckRow(key in done, { tick(key) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(clock(st.start), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            Text(st.task.recipeTitle, style = MaterialTheme.typography.labelMedium, color = color.getValue(st.task.recipeId), maxLines = 1)
-                            if (st.task.miseEnPlace) Chip("prep")
-                            if (st.task.annotation.passive) Chip("hands-free ${minutes(st.end - st.start)}")
-                        }
-                        Text(st.task.text, style = MaterialTheme.typography.bodyMedium, textDecoration = if (key in done) TextDecoration.LineThrough else null)
-                    }
-                }
+                TaskCard(st.task, key in done, color.getValue(st.task.recipeId), { tick(key) }, lead = clock(st.start), length = st.end - st.start)
             }
-            if (s.schedule.excluded.isNotEmpty()) {
+
+            // Overnight steps once a recipe's cooking has begun (chilling until set): they carry on after the session.
+            if (s.schedule.overnightAfter.isNotEmpty()) {
                 item {
-                    Section("Later")
-                    s.schedule.excluded.forEach { t ->
-                        Text("${t.recipeTitle}: ${t.text}" + if (t.annotation.phase == Phase.SERVE) " (when eating)" else " (ahead of time)", style = MaterialTheme.typography.bodySmall)
-                    }
+                    Section("Leave overnight")
+                    Text("Once the timeline's done, these carry on by themselves overnight.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(s.schedule.overnightAfter, key = { "n/${it.recipeId}/${it.stepIndex}" }) { t ->
+                    val key = "n/${t.recipeId}/${t.stepIndex}"
+                    TaskCard(t, key in done, color.getValue(t.recipeId), { tick(key) }, lead = "Overnight")
                 }
             }
             item {
                 HorizontalDivider()
+                if (s.schedule.atServing.isNotEmpty()) Text(
+                    "Reheating and serving steps aren't part of the session: they're on each meal, under When you eat it.",
+                    Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text("Portion each recipe when it's done: weigh the cooked batch and the calculator splits it by person. Portioned marks the meals cooked and puts the containers in the Kitchen.",
                     Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -265,6 +279,48 @@ private fun CheckRow(checked: Boolean, onToggle: () -> Unit, content: @Composabl
     Row(Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, { onToggle() })
         androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { content() }
+    }
+}
+
+/**
+ * A step to follow while cooking, as a card like the Day screen's meals:
+ * when it happens, the recipe it's for, the step in large type, and a tick.
+ * Tapping anywhere on it marks it done (or not); a done step fades and is
+ * crossed out.
+ */
+@Composable
+private fun TaskCard(task: io.github.wellnoted.batchwise.core.cooking.CookTask, done: Boolean, recipeColor: androidx.compose.ui.graphics.Color, onToggle: () -> Unit, lead: String, length: Int? = null) {
+    StepCard(done, onToggle) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(lead, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            androidx.compose.foundation.layout.Box(Modifier.size(10.dp).background(recipeColor, androidx.compose.foundation.shape.CircleShape))
+            Text(task.recipeTitle, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        Text(task.text, style = MaterialTheme.typography.bodyLarge, textDecoration = if (done) TextDecoration.LineThrough else null)
+        val how = listOfNotNull(
+            length?.let { minutes(it) },
+            if (task.annotation.passive) "hands-free" else null,
+            if (task.miseEnPlace) "get ready" else null,
+        )
+        if (how.isNotEmpty()) Text(how.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** The card behind every step: the tick on the right, the whole card tappable. */
+@Composable
+private fun StepCard(done: Boolean, onToggle: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().alpha(if (done) 0.6f else 1f)
+            .toggleable(value = done, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = { onToggle() }),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+            Icon(
+                if (done) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, if (done) "Done" else "Not done yet",
+                Modifier.size(28.dp), tint = if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            )
+        }
     }
 }
 

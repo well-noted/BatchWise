@@ -742,7 +742,7 @@ class BatchWiseService(
     private fun fmtCount(x: Double) = if (x % 1.0 == 0.0) x.toLong().toString() else x.toString()
 
     /**
-     * Marks recipe [recipeId] prepped in bulk or made fresh each time (see
+     * Marks recipe [recipeId] prepped in bulk, made fresh each time or ready to eat (see
      * [Change.SetRecipePrep]). Null when it already is.
      */
     suspend fun setPrep(principal: Principal, recipeId: String, prep: PrepStyle): SubmitResult? {
@@ -751,6 +751,7 @@ class BatchWiseService(
         val summary = when (prep) {
             PrepStyle.FRESH -> "Make ${r.title} fresh each time"
             PrepStyle.BULK -> "Prep ${r.title} in bulk"
+            PrepStyle.READY_TO_EAT -> "Mark ${r.title} ready to eat, no prep"
         }
         return submit(principal, summary, listOf(Change.SetRecipePrep(r.id, prep)))
     }

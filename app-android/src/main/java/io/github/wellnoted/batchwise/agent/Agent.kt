@@ -519,6 +519,7 @@ class AgentSession(
             - A message can start with a note in brackets saying what's on the person's screen (a recipe, a prep session); "this recipe" means the one it names.
             - A photo sent with the message becomes the picture of a recipe you save in that turn, so there's no need to ask for one.
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
+            - A recipe is prepped in bulk (the default), made fresh each time it's eaten, or ready to eat (nothing to cook or prepare). Something eaten as it comes, like a snack straight from the jar or a piece of fruit, is saved with prep ready_to_eat (or set with set_recipe_prep), so it never shows in a prep session and comes out of the Kitchen when it's eaten. Something made to order is fresh.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
 
             @SWAPS@

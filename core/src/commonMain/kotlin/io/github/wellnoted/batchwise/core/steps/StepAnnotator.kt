@@ -90,7 +90,8 @@ object StepAnnotator {
     private val PACK_WORDS = Regex("""containers?|portion (out|remaining|into)|divide .* between|\bstore\b""", RegexOption.IGNORE_CASE)
     private val PREP_WORDS = Regex("""\b(chop|dice|slice|mince|grate|wash|rinse|peel|measure|mix|combine|whisk|stir together|rub|season|toss|mash|drain|defrost|thaw)""", RegexOption.IGNORE_CASE)
     private val ALTERNATIVE = Regex("""^(alternatively|or,? |if you prefer)""", RegexOption.IGNORE_CASE)
-    private val HEAT = setOf(Equipment.OVEN, Equipment.STOVETOP, Equipment.MICROWAVE, Equipment.AIR_FRYER, Equipment.GRILL, Equipment.SLOW_COOKER, Equipment.PRESSURE_COOKER, Equipment.TOASTER)
+    /** Equipment that heats: a step using any of it is cooking. */
+    internal val HEAT = setOf(Equipment.OVEN, Equipment.STOVETOP, Equipment.MICROWAVE, Equipment.AIR_FRYER, Equipment.GRILL, Equipment.SLOW_COOKER, Equipment.PRESSURE_COOKER, Equipment.TOASTER)
 
     /** [text] with spelled-out times as digits: "an hour and a half" → "1.5 hour", "two to three minutes" → "2 to 3 minutes". */
     internal fun digitTimes(text: String): String {

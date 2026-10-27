@@ -168,7 +168,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     onEaten = { on ->
                         who?.let { p ->
                             scope.launch {
-                                val id = withContext(Dispatchers.IO) { c.store.setEaten(e.entry, p.id, on) }
+                                val id = withContext(Dispatchers.IO) { c.store.setEaten(e.entry, p.id, on, c.catalog) }
                                 // Eating a meal cooked ahead takes its container out of the Kitchen.
                                 if (on && e.entry.fromContainer) UndoBus.offer("Ate ${e.title}: one container out", id)
                             }
@@ -269,7 +269,7 @@ private fun MealCard(
                 else Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Restaurant, null, Modifier.size(48.dp)) }
             }
             Surface(Modifier.padding(12.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
-                Text(label + when { e.logged -> " · logged"; e.recipeId == null -> ""; e.cookDay -> " · cook"; else -> " · leftovers" }, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
+                Text(label + when { e.logged -> " · logged"; e.recipeId == null || e.readyToEat -> ""; e.cookDay -> " · cook"; else -> " · leftovers" }, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
             }
         }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

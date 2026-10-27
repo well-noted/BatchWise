@@ -149,7 +149,7 @@ sealed interface Change {
     }
 
     /**
-     * Marks a recipe prepped in bulk or made fresh each time it's eaten (see
+     * Marks a recipe prepped in bulk, made fresh each time it's eaten or ready to eat (see
      * [PrepStyle]). A missing recipe is left alone. Undo puts back the one it had.
      */
     @Serializable @SerialName("set_recipe_prep")
@@ -158,6 +158,7 @@ sealed interface Change {
         override fun describe() = when (prep) {
             PrepStyle.BULK -> "Prep recipe $recipeId in bulk"
             PrepStyle.FRESH -> "Make recipe $recipeId fresh each time"
+            PrepStyle.READY_TO_EAT -> "Mark recipe $recipeId ready to eat, no prep"
         }
         override fun apply(s: Snapshot): Snapshot {
             val i = s.library.recipes.indexOfFirst { it.id == recipeId }

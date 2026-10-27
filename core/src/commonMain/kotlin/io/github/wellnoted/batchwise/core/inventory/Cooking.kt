@@ -78,7 +78,9 @@ object Cooking {
      *
      * A recipe made fresh ([PrepStyle.FRESH]) is never boxed for later days:
      * only its meals up to [on] are cooked, and later ones are left to be
-     * cooked on their own day, with a note.
+     * cooked on their own day, with a note. One that's ready to eat
+     * ([PrepStyle.READY_TO_EAT]) is the same: nothing's boxed, and later
+     * meals come out of the inventory when they're eaten.
      */
     fun cookEntries(
         entryIds: List<String>,
@@ -96,10 +98,12 @@ object Cooking {
         wanted.filter { it.cookedOn != null }.forEach { notes += "${titleOf(it, recipes)} on ${it.date} was already cooked on ${it.cookedOn}." }
         wanted.filter { it.cookedOn == null && it.source !is MealSource.FromRecipe }.forEach { notes += "${it.date} ${it.occasionId} isn't cooked from a recipe." }
         val cookable = wanted.filter { it.cookedOn == null && it.source is MealSource.FromRecipe }
-        val freshLater = cookable.filter { e -> e.date > on && recipes[(e.source as MealSource.FromRecipe).recipeId]?.prep == PrepStyle.FRESH }
+        val freshLater = cookable.filter { e -> e.date > on && recipes[(e.source as MealSource.FromRecipe).recipeId]?.prep?.onTheDay == true }
         freshLater.groupBy { (it.source as MealSource.FromRecipe).recipeId }.forEach { (id, later) ->
             val days = later.map { it.date }.distinct()
-            notes += "${recipes[id]?.title ?: id} is made fresh, so the meal${if (later.size == 1) "" else "s"} on ${days.joinToString()} ${if (later.size == 1) "is" else "are"} cooked on the day, not boxed now."
+            val one = later.size == 1
+            notes += if (recipes[id]?.prep == PrepStyle.READY_TO_EAT) "${recipes[id]?.title ?: id} is ready to eat, so nothing's boxed for ${days.joinToString()}: it comes out of the kitchen when it's eaten."
+            else "${recipes[id]?.title ?: id} is made fresh, so the meal${if (one) "" else "s"} on ${days.joinToString()} ${if (one) "is" else "are"} cooked on the day, not boxed now."
         }
         val entries = cookable - freshLater.toSet()
         if (entries.isEmpty()) return CookPlan(emptyList(), emptyList(), emptyList(), emptyList(), notes.distinct())

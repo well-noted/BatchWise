@@ -247,7 +247,7 @@ class PlanningToolsTest {
             assertEquals(setOf("diced", "sliced"), onion["uses"]!!.jsonArray.map { it.jsonObject["prep"]!!.jsonPrimitive.content }.toSet())
             val timeline = v["timeline"]!!.jsonArray.map { it.jsonObject }
             assertTrue(timeline.any { it["passive"]!!.jsonPrimitive.content == "true" && it["text"]!!.jsonPrimitive.content.startsWith("Roast") })
-            assertEquals("To reheat, microwave for 2 minutes.", v["later"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content)
+            assertEquals("To reheat, microwave for 2 minutes.", v["atServing"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content)
             assertTrue(v["totalMinutes"]!!.jsonPrimitive.content.toInt() < v["sequentialMinutes"]!!.jsonPrimitive.content.toInt())
             assertTrue(v["gather"]!!.jsonArray.any { it.jsonObject["foodId"]?.jsonPrimitive?.content == beans.id })
             val shares = v["recipes"]!!.jsonArray.first().jsonObject["shares"]!!.jsonArray.map { it.jsonObject["personId"]!!.jsonPrimitive.content }

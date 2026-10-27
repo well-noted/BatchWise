@@ -30,6 +30,8 @@ class EntryView(
      * an agent from a photo. Logged meals on or before today count as eaten.
      */
     val logged: Boolean = false,
+    /** A recipe that's ready to eat (kimchi from the jar): nothing to cook, so it's never on the cooking grid. */
+    val readyToEat: Boolean = false,
 ) {
     fun kcalFor(personId: String): Int? = portions[personId]?.kcal?.let { Math.round(it).toInt() }
 }
@@ -101,9 +103,11 @@ class PlanView(
                     recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
                     // Once cooked, the day it was cooked; until then, the first day it's planned in view.
                     // Made fresh: cooked on every day it's eaten. Otherwise, once cooked, the day it was cooked; until then the first day in view.
-                    cookDay = recipeId != null && (recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH ||
+                    // Ready to eat counts as its own day too, so it never shows as a leftover.
+                    cookDay = recipeId != null && (recipe?.prep?.onTheDay == true ||
                         (e.cookedOn?.let { it == e.date } ?: (firstDay[recipeId] == e.date))),
                     logged = external != null,
+                    readyToEat = recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT,
                 )
             }
             return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites(), ThisPhone.personId(store, household))

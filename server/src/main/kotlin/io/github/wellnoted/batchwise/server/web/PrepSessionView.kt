@@ -5,15 +5,19 @@ import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlinx.serialization.Serializable
 
-/** A prep session for agents: gather, prep by food, one timeline and what's left for later. */
+/** A prep session for agents: gather, prep by food, one timeline and the steps that happen at other times. */
 @Serializable
 data class PrepSessionView(
     val recipes: List<Recipe>,
     val gather: List<GatherLine>,
     val prep: List<PrepGroup>,
     val timeline: List<Task>,
-    /** Steps left off the timeline: done at serving time, or overnight. */
-    val later: List<LaterStep>,
+    /** Overnight steps that come before a recipe's cooking (marinating): started the day before. */
+    val dayBefore: List<LaterStep>,
+    /** Overnight steps after a recipe's cooking has begun (chilling until set): left going after the session. */
+    val overnightAfter: List<LaterStep>,
+    /** Reheating, plating or garnishing: done when each meal is eaten, not in the session. */
+    val atServing: List<LaterStep>,
     val totalMinutes: Int,
     /** How long the same steps take one recipe at a time. */
     val sequentialMinutes: Int,
@@ -79,7 +83,9 @@ data class PrepSessionView(
             timeline = s.schedule.tasks.map { t ->
                 Task(t.start, t.end, t.handsOnUntil, t.task.recipeId, t.task.recipeTitle, t.task.stepIndex + 1, t.task.text, t.task.annotation.passive, t.task.miseEnPlace)
             },
-            later = s.schedule.excluded.map { LaterStep(it.recipeTitle, it.stepIndex + 1, it.text) },
+            dayBefore = s.schedule.dayBefore.map { LaterStep(it.recipeTitle, it.stepIndex + 1, it.text) },
+            overnightAfter = s.schedule.overnightAfter.map { LaterStep(it.recipeTitle, it.stepIndex + 1, it.text) },
+            atServing = s.schedule.atServing.map { LaterStep(it.recipeTitle, it.stepIndex + 1, it.text) },
             totalMinutes = s.schedule.totalMinutes,
             sequentialMinutes = s.schedule.sequentialMinutes,
             notes = s.notes,

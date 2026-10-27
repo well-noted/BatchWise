@@ -73,6 +73,18 @@ class CookSchedulerTest {
     }
 
     @Test
+    fun stepsOffTheTimelineSayWhenTheyHappen() {
+        val oats = recipe("oats", "Mix the oats and milk.", "Soak overnight in the fridge.")
+        val marinated = recipe("marinated", "Marinate the chicken in the fridge overnight.", "Sear the chicken in a pan for 8 minutes.")
+        val s = CookScheduler.schedule(listOf(oats, marinated, roast))
+        // Soaking follows the mixing, so it's left going after the session; marinating comes first, so the day before.
+        assertEquals(listOf("oats"), s.overnightAfter.map { it.recipeId })
+        assertEquals(listOf("marinated" to 0), s.dayBefore.map { it.recipeId to it.stepIndex })
+        assertEquals(listOf("roast" to 3), s.atServing.map { it.recipeId to it.stepIndex })
+        assertEquals(s.excluded.toSet(), (s.dayBefore + s.overnightAfter + s.atServing).toSet())
+    }
+
+    @Test
     fun twoCooksShareTheWork() {
         val a = recipe("a", "Dice the onions.", "Sear the beef in a pan for 10 minutes.")
         val b = recipe("b", "Chop the carrots.", "Fry the carrots in a pan for 10 minutes.")

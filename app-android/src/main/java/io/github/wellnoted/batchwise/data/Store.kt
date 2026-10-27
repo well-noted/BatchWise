@@ -602,22 +602,32 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     /**
      * Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone.
      * A meal cooked ahead takes its container out of the fridge too (core's [Leftovers.eatenChanges]); unmarking puts it back.
+     * With [catalog], a recipe that's ready to eat (kimchi from the jar) comes out of the Kitchen as it's eaten.
      */
-    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? {
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean, catalog: io.github.wellnoted.batchwise.core.food.FoodCatalog? = null): Long? {
         // The stored entry, so a cook since the screen loaded counts.
         val current = planEntry(entry.id) ?: entry
+        val recipe = (current.source as? io.github.wellnoted.batchwise.core.household.MealSource.FromRecipe)?.let { recipe(it.recipeId) }
         val snapshot = Snapshot(
+            library = BatchWiseDocument(recipes = listOfNotNull(recipe)),
             data = HouseholdData(
                 household = household() ?: Household(),
                 plan = listOf(current),
                 inventory = inventory(),
                 eaten = listOfNotNull(q.eatenMark(current.id, personId).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) }),
+                ingredientMatches = confirmedMatches(),
             ),
         )
         // Core also marks a never-cooked recipe meal cooked that day, so its ingredients leave the shopping list.
-        val changes = Leftovers.eatenChanges(current, personId, on, snapshot)
-        val fromContainer = changes.any { it is Change.AdjustInventory || it is Change.DeleteInventoryItem }
-        val container = if (fromContainer) if (on) " from a container" else ", container back" else ""
+        val changes = Leftovers.eatenChanges(current, personId, on, snapshot, catalog)
+        val tookOut = changes.any { it is Change.AdjustInventory || it is Change.DeleteInventoryItem || it is Change.SetInventoryLevel }
+        val ready = recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT
+        val container = when {
+            !tookOut -> ""
+            ready -> " from the Kitchen"
+            on -> " from a container"
+            else -> ", container back"
+        }
         return commit((if (on) "Ate ${current.occasionId} on ${current.date}" else "Hadn't eaten ${current.occasionId} on ${current.date}") + container, changes)
     }
 
