@@ -83,6 +83,8 @@ private object Routes {
     const val ACCESSIBILITY = "accessibility"
     const val BALANCING = "balancing?person={person}"
     fun balancing(personId: String) = "balancing?person=${Uri.encode(personId)}"
+    const val WATER = "water?person={person}"
+    fun water(personId: String) = "water?person=${Uri.encode(personId)}"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -172,6 +174,7 @@ fun BatchWiseApp() {
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onBatch = { nav.navigate(Routes.batch(it)) },
                     onBalancing = { nav.navigate(Routes.balancing(it)) },
+                    onWater = { nav.navigate(Routes.water(it)) },
                 )
             }
             composable(Destination.Week.route) {
@@ -288,8 +291,10 @@ fun BatchWiseApp() {
                     onAppearance = { nav.navigate(Routes.APPEARANCE) },
                     onAccessibility = { nav.navigate(Routes.ACCESSIBILITY) },
                     onBalancing = { nav.navigate(Routes.BALANCING) },
+                    onWater = { nav.navigate(Routes.WATER) },
                 )
             }
+            composable(Routes.WATER) { e -> WaterScreen(e.arg("person"), onBack = { nav.popBackStack() }) }
             composable(Routes.BALANCING) { e ->
                 BalancingScreen(
                     e.arg("person"), onBack = { nav.popBackStack() },

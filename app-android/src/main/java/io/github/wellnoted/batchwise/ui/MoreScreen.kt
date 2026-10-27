@@ -54,7 +54,7 @@ private data class ProfileInfo(
 )
 
 @Composable
-fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit, onAppearance: () -> Unit, onAccessibility: () -> Unit, onBalancing: () -> Unit = {}) {
+fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit, onAppearance: () -> Unit, onAccessibility: () -> Unit, onBalancing: () -> Unit = {}, onWater: () -> Unit = {}) {
     val info by rememberQuery {
         ProfileInfo(
             store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
@@ -104,6 +104,12 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
                     headlineContent = { Text("Calorie balancing") },
                     supportingContent = { Text("After a big day, smaller portions for the next few days, so it evens out. Each person chooses") },
                     modifier = Modifier.clickable(onClick = onBalancing),
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Water") },
+                    supportingContent = { Text("The water card on the Day screen: on or off, daily goal, glass and bottle sizes. Each person chooses") },
+                    modifier = Modifier.clickable(onClick = onWater),
                 )
                 HorizontalDivider()
                 MeasurementsSetting()
@@ -360,7 +366,7 @@ private fun MeasurementsSetting() {
     val units by rememberQuery { WeightUnits.of(store) }
     ListItem(
         headlineContent = { Text("Measurements") },
-        supportingContent = { Text("Recipes, portions and shopping lists. Nutrition stays in grams.") },
+        supportingContent = { Text("Recipes, portions, shopping lists and water. Nutrition stays in grams.") },
         trailingContent = {
             SingleChoiceSegmentedButtonRow {
                 WeightUnits.entries.forEachIndexed { i, u ->

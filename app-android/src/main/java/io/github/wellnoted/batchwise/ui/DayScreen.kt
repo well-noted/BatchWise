@@ -60,12 +60,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.core.household.Water
 import io.github.wellnoted.batchwise.data.DrinkCounts
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
+import io.github.wellnoted.batchwise.data.WaterLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -76,10 +78,10 @@ import kotlin.math.roundToInt
 
 /**
  * One person's day: what they've eaten against their target, each planned
- * meal with Eaten and Swap, and the day's drinks folded into one row.
+ * meal with Eaten and Swap, the day's drinks folded into one row, and their water.
  */
 @Composable
-fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}, onBalancing: (String) -> Unit = {}) {
+fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}, onBalancing: (String) -> Unit = {}, onWater: (String) -> Unit = {}) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -88,6 +90,8 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }
     val drinks by rememberQuery(dateText) { PlannedDrinks.day(store, catalog, dateText) }
+    val water by rememberQuery(dateText) { store.household()?.people.orEmpty().mapNotNull { WaterLog.day(store, it.id, dateText) }.associateBy { it.personId } }
+    val imperial by rememberQuery { WeightUnits.of(store) == WeightUnits.OUNCES }
     // A day another screen asked for (a drink count on the Week view), once.
     val asked by DayDrinks.showDay.collectAsState()
     LaunchedEffect(asked) { asked?.let { dateText = it; DayDrinks.showDay.value = null } }
@@ -213,6 +217,18 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     }
                 }
+            }
+            // Water after the meals and drinks, for someone who has it on.
+            val drank = who?.let { water?.get(it.id) }
+            if (who != null && drank != null && drank.settings.enabled) item(key = "water") {
+                val units = imperial == true
+                WaterCard(
+                    drank, who.name, units,
+                    onAdd = { ml -> scope.launch { UndoBus.offer("${Water.format(ml, units)} of water", withContext(Dispatchers.IO) { WaterLog.add(c.store, who.id, dateText, ml, units) }) } },
+                    onTakeOff = { scope.launch { UndoBus.offer("Took the last water off", withContext(Dispatchers.IO) { WaterLog.removeLast(c.store, who.id, dateText, units) }) } },
+                    onClear = { scope.launch { UndoBus.offer("Cleared ${who.name}'s water for the day", withContext(Dispatchers.IO) { WaterLog.clear(c.store, who.id, dateText) }) } },
+                    onSettings = { onWater(who.id) },
+                )
             }
         }
     }
