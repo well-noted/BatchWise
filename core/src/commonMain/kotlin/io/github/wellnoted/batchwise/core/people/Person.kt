@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.core.people
 
 import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.food.Restriction
+import io.github.wellnoted.batchwise.core.household.WaterSettings
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
 import io.github.wellnoted.batchwise.core.macros.MacroTarget
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
@@ -71,6 +72,9 @@ data class Person(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val balancing: BalanceSettings = BalanceSettings(),
+    /** Water tracking: on, with a goal and two containers ([WaterSettings]). Left out of the JSON while it's the default. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val water: WaterSettings = WaterSettings(),
 ) {
     init {
         require(body != null || kcalOverride != null) { "person needs a body or an explicit kcal target" }

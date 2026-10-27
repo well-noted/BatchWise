@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.household.PortionAmounts
+import io.github.wellnoted.batchwise.core.household.WaterDay
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.nutrition.Nutrient
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
@@ -143,6 +144,8 @@ data class RecordDay(
     val target: DayTarget? = null,
     /** [totals] minus [target], for the four nutrients a target has. Positive is over. */
     val differenceFromTarget: DayTarget? = null,
+    /** The plain water the person logged that day, in ml. Null when they logged none. Water has no nutrients, so it's not in [totals]. */
+    val water: Measure? = null,
 )
 
 @Serializable
@@ -231,7 +234,7 @@ object MealRecords {
     ): MealRecord {
         val recipes = snapshot.library.recipes.associateBy { it.id }
         val d = snapshot.data
-        return build(personId, from, to, today, d.household, d.plan, d.eaten, d.drinks, d.drinkCounts, d.inventory, recipes::get, catalog, generatedAt)
+        return build(personId, from, to, today, d.household, d.plan, d.eaten, d.drinks, d.drinkCounts, d.inventory, recipes::get, catalog, generatedAt, d.water)
     }
 
     /**
@@ -240,7 +243,8 @@ object MealRecords {
      * A planned meal is in it when they marked it eaten, or when it's an
      * outside meal logged with its nutrition on or before [today] (the app
      * counts those as eaten without a mark). A drink is in it when they
-     * recorded how many they had. Nothing else is: planned meals they
+     * recorded how many they had. Each day has the water they logged
+     * ([water]), apart from the items. Nothing else is: planned meals they
      * didn't mark are counted in [MealRecord.leftOut], and whether a meal
      * was cooked doesn't matter.
      */
@@ -258,6 +262,7 @@ object MealRecords {
         recipes: (String) -> Recipe?,
         catalog: FoodCatalog,
         generatedAt: String? = null,
+        water: List<WaterDay> = emptyList(),
     ): MealRecord {
         requireIsoDate(from)
         requireIsoDate(to)
@@ -302,7 +307,8 @@ object MealRecords {
                     Measure(round1(totals.carbohydrate.value - it.carbohydrate.value), "g"), Measure(round1(totals.fat.value - it.fat.value), "g"),
                 )
             }
-            RecordDay(date, items, totals, target, diff)
+            val ml = water.firstOrNull { it.personId == personId && it.date == date }?.totalMl?.takeIf { it > 0 }
+            RecordDay(date, items, totals, target, diff, ml?.let { Measure(round1(it), "ml") })
         }
 
         val notes = listOf(
@@ -311,6 +317,7 @@ object MealRecords {
             "Amounts are for ${person.name}'s own portion, including any changes they recorded. Nutrition comes from the food catalog (mostly USDA figures) and is rounded to one decimal.",
             "Items marked estimate=true are estimates; estimateReasons says why. A value with lowerBound=true is at least that much.",
             "A day with no items means nothing was recorded that day, not that nothing was eaten.",
+            "Water is the plain water ${person.name} logged, in ml, for each day they logged some. It has no nutrients and isn't in the totals.",
         )
         val leftOut = LeftOut(
             plannedMealsNotEaten = notEaten,
@@ -493,18 +500,24 @@ object MealRecords {
         "lower_bound_nutrients", "nutrition_basis", "estimate", "estimate_reasons",
     )
 
-    /** [record]'s items as CSV (RFC 4180, comma-separated, a header row first). */
+    /** [record]'s items as CSV (RFC 4180, comma-separated, a header row first), each day's water after its items. */
     fun toCsv(record: MealRecord): String {
-        val rows = record.days.flatMap { it.items }.map { i ->
-            val n = i.nutrients
-            val vs = n?.let { listOf(it.energy, it.protein, it.fat, it.saturatedFat, it.carbohydrate, it.fiber, it.sugar, it.sodium) }
-            val names = listOf("energy", "protein", "fat", "saturated_fat", "carbohydrate", "fiber", "sugar", "sodium")
-            listOf(i.date, i.slot.id, i.kind, i.name, i.source, i.recordedAs, num(i.quantity.value), i.quantity.unit) +
-                (vs?.map { num(it.value) } ?: List(8) { "" }) + listOf(n?.alcohol?.value?.let(::num) ?: "") +
-                listOf(vs?.let { v -> names.filterIndexed { k, _ -> v[k].lowerBound }.joinToString(";") } ?: "", i.nutritionBasis, i.estimate.toString(), i.estimateReasons.joinToString(" "))
-        }
+        val rows = record.days.flatMap { d -> d.items.map(::csvRow) + listOfNotNull(d.water?.let { waterRow(d.date, it) }) }
         return (listOf(CSV_COLUMNS) + rows).joinToString("\r\n", postfix = "\r\n") { row -> row.joinToString(",") { csvField(it) } }
     }
+
+    private fun csvRow(i: RecordItem): List<String> {
+        val n = i.nutrients
+        val vs = n?.let { listOf(it.energy, it.protein, it.fat, it.saturatedFat, it.carbohydrate, it.fiber, it.sugar, it.sodium) }
+        val names = listOf("energy", "protein", "fat", "saturated_fat", "carbohydrate", "fiber", "sugar", "sodium")
+        return listOf(i.date, i.slot.id, i.kind, i.name, i.source, i.recordedAs, num(i.quantity.value), i.quantity.unit) +
+            (vs?.map { num(it.value) } ?: List(8) { "" }) + listOf(n?.alcohol?.value?.let(::num) ?: "") +
+            listOf(vs?.let { v -> names.filterIndexed { k, _ -> v[k].lowerBound }.joinToString(";") } ?: "", i.nutritionBasis, i.estimate.toString(), i.estimateReasons.joinToString(" "))
+    }
+
+    /** A day's water: a row of its own, with no nutrients. */
+    private fun waterRow(date: IsoDate, water: Measure): List<String> =
+        listOf(date, "", "water", "Water", "water", "water_log", num(water.value), water.unit) + List(9) { "" } + listOf("", "none", "false", "")
 
     private fun csvField(s: String) = if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
 

@@ -144,6 +144,14 @@ CREATE TABLE drink_count (
     PRIMARY KEY (drink_id, person_id)
 );
 
+-- The water a person logged on a day. adds is a JSON array of each add in ml, in order.
+CREATE TABLE water_day (
+    person_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    adds TEXT NOT NULL,
+    PRIMARY KEY (person_id, date)
+);
+
 CREATE TABLE meta (
     key TEXT NOT NULL PRIMARY KEY,
     value TEXT NOT NULL
@@ -439,6 +447,23 @@ DELETE FROM planned_drink;
 
 wipeDrinkCounts:
 DELETE FROM drink_count;
+
+-- water
+
+setWaterDay:
+INSERT OR REPLACE INTO water_day(person_id, date, adds) VALUES (?, ?, ?);
+
+clearWaterDay:
+DELETE FROM water_day WHERE person_id = ? AND date = ?;
+
+waterDay:
+SELECT person_id, date, adds FROM water_day WHERE person_id = ? AND date = ?;
+
+waterBetween:
+SELECT person_id, date, adds FROM water_day WHERE date BETWEEN ? AND ? ORDER BY date, person_id;
+
+wipeWater:
+DELETE FROM water_day;
 
 -- meta
 

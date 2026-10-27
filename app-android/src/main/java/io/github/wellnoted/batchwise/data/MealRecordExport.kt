@@ -39,7 +39,7 @@ object MealRecordExport {
         return MealRecords.build(
             personId, from, to, today, household, plan, eaten,
             drinks = emptyList(), drinkCounts = emptyList(), inventory = store.inventory(),
-            recipes = store::recipe, catalog = catalog, generatedAt = generatedAt,
+            recipes = store::recipe, catalog = catalog, generatedAt = generatedAt, water = store.water(from, to),
         )
     }
 

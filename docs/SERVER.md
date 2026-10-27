@@ -198,6 +198,15 @@ with `set_drink_count`), so each phone shows and changes only its own person's
 and two phones never clash. The counts sync to every device in the household
 like the rest of its data; it's the phone that shows each person only theirs.
 
+**Water.** Plain water is each person's own and has no calories: it's in
+`data.water`, one record per person and day holding each add in ml
+(`WaterDay`), and never in drinks, meals or targets. `log_water` adds a
+person's glass or bottle (their sizes are in `Person.water`, with their
+daily goal and whether their Day card shows) or an amount; each add is its
+own `add_water` change, so phones adding at once both count and each one
+undoes on its own (`remove_water`). `set_water` replaces or clears a day.
+The meal record has each day's water apart from its nutrients.
+
 **Models and switching.** `GET /api/assistant` returns each agent's
 `defaultModel` and `models` (`{id, name, description, images}`). Claude Code
 offers its aliases `opus`, `sonnet` and `haiku`, which always mean the latest
@@ -386,6 +395,7 @@ The server lists only the tools a token's scopes allow.
 | `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main, snack or drink. Drinks (cocktails, mocktails, smoothies, coffee drinks) are never planned as meals. |
 | `set_recipe_pairings` | Save the drinks with alcohol that go with a recipe: `recipe_id`, `pairings` `[{name, note?, serving_ml?, abv?, kcal?, recipe_id?}]`, and `add` (default false replaces the list; true adds to it, skipping names already there). A drink without alcohol is refused (it goes on the day with `add_drink`). Applied or proposed as a `set_recipe_pairings` change; `get_recipe` shows the pairings with their grams of alcohol. Agents suggest drinks only when asked and never alcohol for someone who avoids it. |
 | `add_drink`, `set_drink_count`, `remove_drink`, `get_drinks` | Drinks on the day's plan: add one from a meal's pairing (`entry_id`, `pairing`) or any drink on a day (`date` and the drink, on its own unless `occasion` ties it to a meal slot); record how many one person had; take one off with its counts (undoable); and read a range of days with calories, protein and alcohol per drink and each person's totals per day (drinks, kcal, grams of alcohol, US standard drinks). |
+| `log_water`, `get_water` | One person's plain water: add their glass or bottle (`container`, `count`) or an `amount` in ml, l, fl_oz or cup, or take the last add off (`remove_last`); and read a day's total against their goal, in ml and in words in litres and fl oz. Water has no calories and counts toward no target. `get_household` shows each member's water settings. |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `set_meals`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch"; a planned recipe meal `set_meal` replaces moves to the next free slot rather than leaving the plan; `set_meals` sets a whole week of chosen meals as one change and replaces without moving; `remove_meal` takes a meal off for good (a cooked one's containers stay) |

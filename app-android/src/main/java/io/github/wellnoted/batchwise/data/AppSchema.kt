@@ -16,7 +16,7 @@ import io.github.wellnoted.batchwise.db.AppDatabase
  * Later changes: bump [VERSION] and add a step to [migrate].
  */
 object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
-    const val VERSION = 5L
+    const val VERSION = 6L
 
     override val version: Long = VERSION
 
@@ -27,6 +27,7 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
         if (oldVersion < 3) upgradeToV3(driver)
         if (oldVersion < 4) driver.execute(null, "CREATE TABLE IF NOT EXISTS extra_item (id TEXT NOT NULL PRIMARY KEY, json TEXT NOT NULL)", 0)
         if (oldVersion < 5) upgradeToV5(driver)
+        if (oldVersion < 6) driver.execute(null, "CREATE TABLE IF NOT EXISTS water_day (person_id TEXT NOT NULL, date TEXT NOT NULL, adds TEXT NOT NULL, PRIMARY KEY (person_id, date))", 0)
         callbacks.filter { it.afterVersion in oldVersion until newVersion }.forEach { it.block(driver) }
         return QueryResult.Unit
     }

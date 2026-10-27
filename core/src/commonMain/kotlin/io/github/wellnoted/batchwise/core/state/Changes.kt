@@ -13,6 +13,8 @@ import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.Water
+import io.github.wellnoted.batchwise.core.household.WaterDay
 import io.github.wellnoted.batchwise.core.household.mayHave
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.ProcessLog
@@ -32,6 +34,7 @@ import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -353,6 +356,69 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("drink-count:$key")
         override fun inverse(before: Snapshot) = listOf(SetDrinkCount(drinkId, personId, before.data.drinkCounts.firstOrNull { it.key == key }?.count ?: 0.0))
+    }
+
+    /**
+     * [personId] drank [ml] of water on [date]: one tap on a container, or
+     * one thing said to an assistant. Water has no calories and counts toward
+     * no target. Adds from two phones both apply ([mergeable]); undo takes
+     * this one off again ([RemoveWater]). Nothing changes for a person who
+     * isn't in the household, or a day that already has [Water.MOST_ADDS].
+     */
+    @Serializable @SerialName("add_water")
+    data class AddWater(val personId: String, val date: IsoDate, val ml: Double) : Change {
+        init {
+            requireIsoDate(date)
+            require(Water.validAdd(ml)) { "an add of water is more than 0 and at most ${Water.MOST_ML.toLong()} ml" }
+        }
+
+        override val domain get() = Domain.PLAN
+        override fun describe() = "$personId drank ${amount(ml)} ml of water on $date"
+        override fun apply(s: Snapshot): Snapshot {
+            if (s.data.household.person(personId) == null) return s
+            val was = s.data.water.firstOrNull { it.personId == personId && it.date == date }?.addsMl.orEmpty()
+            if (was.size >= Water.MOST_ADDS) return s
+            return s.withWater(WaterDay(personId, date, was + ml))
+        }
+        override fun keys(before: Snapshot) = setOf("water:$personId:$date")
+        override fun inverse(before: Snapshot) = if (apply(before) == before) emptyList() else listOf(RemoveWater(personId, date, ml))
+        override val mergeable get() = true
+        override fun wholeRecords(before: Snapshot) = listOf(SetWater(personId, date, apply(before).waterOf(personId, date)))
+    }
+
+    /**
+     * Takes the last add of [ml] off [personId]'s water on [date]: "take the
+     * last one off", or undoing an [AddWater]. Nothing changes when there's none that size.
+     */
+    @Serializable @SerialName("remove_water")
+    data class RemoveWater(val personId: String, val date: IsoDate, val ml: Double) : Change {
+        override val domain get() = Domain.PLAN
+        override fun describe() = "Take ${amount(ml)} ml of water off $personId's $date"
+        override fun apply(s: Snapshot): Snapshot {
+            val was = s.waterOf(personId, date)
+            val i = was.indexOfLast { abs(it - ml) < 0.01 }
+            if (i < 0) return s
+            return s.withWater(WaterDay(personId, date, was.toMutableList().also { it.removeAt(i) }))
+        }
+        override fun keys(before: Snapshot) = setOf("water:$personId:$date")
+        override fun inverse(before: Snapshot): List<Change> =
+            before.waterOf(personId, date).lastOrNull { abs(it - ml) < 0.01 }?.let { listOf(AddWater(personId, date, it)) }.orEmpty()
+        override val mergeable get() = true
+        override fun wholeRecords(before: Snapshot) = listOf(SetWater(personId, date, apply(before).waterOf(personId, date)))
+    }
+
+    /** Replaces [personId]'s water on [date] with [addsMl]; empty clears the day. Undo brings back what was there. */
+    @Serializable @SerialName("set_water")
+    data class SetWater(val personId: String, val date: IsoDate, val addsMl: List<Double>) : Change {
+        init {
+            WaterDay(personId, date, addsMl)
+        }
+
+        override val domain get() = Domain.PLAN
+        override fun describe() = if (addsMl.isEmpty()) "Clear $personId's water on $date" else "$personId drank ${amount(addsMl.sum())} ml of water on $date"
+        override fun apply(s: Snapshot) = s.withWater(WaterDay(personId, date, addsMl))
+        override fun keys(before: Snapshot) = setOf("water:$personId:$date")
+        override fun inverse(before: Snapshot) = listOf(SetWater(personId, date, before.waterOf(personId, date)))
     }
 
     /** Marks a planned meal as eaten by one person, or unmarks it ([eaten] = false). */
@@ -931,6 +997,21 @@ private fun <T> List<T>.upsert(item: T, position: Int? = null, key: (T) -> Strin
 /** The first matching item with its index, for restoring a deleted record where it was. */
 private fun <T> List<T>.restore(match: (T) -> Boolean): List<Pair<T, Int>> =
     indexOfFirst(match).takeIf { it >= 0 }?.let { listOf(this[it] to it) } ?: emptyList()
+
+/** The water [personId] logged on [date], each add in ml. */
+private fun Snapshot.waterOf(personId: String, date: IsoDate) = data.water.firstOrNull { it.personId == personId && it.date == date }?.addsMl.orEmpty()
+
+/** [day] in place of that person's day; a day with nothing logged is no record. */
+private fun Snapshot.withWater(day: WaterDay): Snapshot {
+    val others = data.water.filterNot { it.key == day.key }
+    val i = data.water.indexOfFirst { it.key == day.key }
+    val next = when {
+        day.addsMl.isEmpty() -> others
+        i >= 0 -> data.water.toMutableList().also { it[i] = day }
+        else -> data.water + day
+    }
+    return if (next == data.water) this else copy(data = data.copy(water = next))
+}
 
 private fun Snapshot.item(id: String) = data.inventory.firstOrNull { it.id == id }
 

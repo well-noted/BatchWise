@@ -28,6 +28,9 @@ import io.github.wellnoted.batchwise.server.BalanceView
 import io.github.wellnoted.batchwise.server.balances
 import io.github.wellnoted.batchwise.server.containerShares
 import io.github.wellnoted.batchwise.server.setBalancing
+import io.github.wellnoted.batchwise.server.WaterView
+import io.github.wellnoted.batchwise.server.logWater
+import io.github.wellnoted.batchwise.server.water
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
@@ -216,7 +219,8 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Drink pairings (set_recipe_pairings) are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Give each one serving_ml, abv and kcal for one drink, your best estimate: a drink is counted by its calories and its alcohol, not by macros.
 - A mixed drink is tied to a drink recipe, so its nutrition counts (a bloody mary with bacon has protein): search_recipes with category drink for a close match first; if there's none, save one with save_recipe, category drink, ingredients linked to foods so it draws on the inventory, then pair it by its recipe_id.
 - Drinks on the day are each person's own, not the household's: add_drink puts a drink on one person's plan (person) as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). When the user had or will have a drink that isn't tied to a meal, call add_drink with only date and the drink: no occasion, and never record it as a meal. One drink is one serving of its recipe. Different drinks get separate cards. Adding a drink counts one for each person it's for, and adding the same drink to the same day again counts one more. Each person changes how many they had with set_drink_count, for themselves only; 0 takes them off the drink, and the card goes when nobody's left; get_drinks shows drinks (onItsOwn for one not with a meal), counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
-- "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten and drinks they counted, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
+- Water is each person's own and has no calories: "I drank a bottle of water" is log_water for that person (container glass or bottle, their own sizes, or an amount), never add_drink or a meal. get_water reads their day against their goal.
+- "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten, drinks they counted and water they logged, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
 - To move recipes between a phone, another household and you: export_recipes gives a recipe file (batchwise-recipes v1, what the phone's Share makes), import_recipes takes one. Recipes already there are kept beside them unless on_conflict=replace.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
@@ -499,7 +503,7 @@ object BatchWiseMcp {
         return listOf(
             ToolDef(
                 "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, whether each is a child and avoids alcohol (never suggest them alcohol), " +
-                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
+                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), day templates (occasion ids), stores, and dislikes (words that keep recipes out of generated plans).",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
@@ -523,6 +527,10 @@ object BatchWiseMcp {
                                         r.day(service.today())?.let { d -> put("todayKcal", d.kcal.round()); put("todayNormalKcal", d.baseKcal.round()) }
                                         r.ahead?.let { put("ahead", it.text()) }
                                     }
+                                }
+                                if (person.kind == PersonKind.MEMBER) putJsonObject("water") {
+                                    val w = person.water.normalized()
+                                    put("on", w.enabled); put("goalMl", w.goalFor(person).round()); put("glassMl", w.glassMl.round()); put("bottleMl", w.bottleMl.round())
                                 }
                             }
                         }
@@ -953,9 +961,43 @@ object BatchWiseMcp {
                 ApiJson.encodeToJsonElement(DrinksView.serializer(), service.drinks(from, a.strOrNull("to") ?: from))
             },
             ToolDef(
+                "log_water",
+                "Log plain water one person drank: \"I drank a bottle of water\" is container=bottle, \"two glasses\" is container=glass with count=2, \"300 ml\" is amount=300 with unit=ml. " +
+                    "Glass and bottle are that person's own sizes (get_water shows them). Each one is its own add, so it can be taken off on its own; remove_last=true takes the last add off. " +
+                    "Water has no calories and counts toward no target: never log it as a drink or a meal. Only for the person themself. Returns their day: total, goal and each add.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("person", "string", "Person id")
+                    prop("date", "string", "yyyy-MM-dd (default today)")
+                    prop("container", "string", "glass or bottle (default glass when there's no amount)")
+                    prop("count", "integer", "How many of the container, or of the amount (default 1)")
+                    prop("amount", "number", "An amount instead of a container, in unit")
+                    prop("unit", "string", "ml (default), l, fl_oz or cup")
+                    prop("remove_last", "boolean", "Take the last add off instead of adding")
+                },
+                required = listOf("person"),
+            ) { a ->
+                val (view, result) = service.logWater(
+                    p, a.str("person"), a.strOrNull("date") ?: service.today(), a.strOrNull("container"), a.int("count"), a.num("amount"), a.strOrNull("unit"), a.bool("remove_last") == true,
+                )
+                buildJsonObject {
+                    put("water", ApiJson.encodeToJsonElement(WaterView.serializer(), view))
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
+                }
+            },
+            ToolDef(
+                "get_water",
+                "One person's water on a day: total and goal in ml, the same in words in litres and in fl oz, each add, their glass and bottle sizes, and whether their water card is on.",
+                Domain.PLAN, Access.READ, readOnly = true,
+                schema = { prop("person", "string", "Person id"); prop("date", "string", "yyyy-MM-dd (default today)") },
+                required = listOf("person"),
+            ) { a ->
+                ApiJson.encodeToJsonElement(WaterView.serializer(), service.water(a.str("person"), a.strOrNull("date") ?: service.today()))
+            },
+            ToolDef(
                 "export_meal_record",
                 "What one person ate and drank between two dates, for a doctor or dietitian to read: each meal marked eaten (and outside meals logged with nutrition) " +
-                    "with its amounts for that person's portion and its nutrients, each drink they counted, day totals against their targets, and estimates flagged. " +
+                    "with its amounts for that person's portion and its nutrients, each drink they counted, the plain water they logged each day, day totals against their targets, and estimates flagged. " +
                     "Meals only planned are left out and counted. The format is versioned (batchwise-meal-record v1) and described in docs/meal-record-format.md. " +
                     "Give the JSON as it is; don't summarise it unless asked.",
                 Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,

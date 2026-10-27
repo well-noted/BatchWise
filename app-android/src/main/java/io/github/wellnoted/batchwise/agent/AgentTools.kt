@@ -2,6 +2,8 @@ package io.github.wellnoted.batchwise.agent
 
 import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.Balance
+import io.github.wellnoted.batchwise.data.WaterLog
+import io.github.wellnoted.batchwise.core.household.Water
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import io.github.wellnoted.batchwise.core.planning.Balancing
@@ -100,7 +102,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
 
     val specs: List<ToolSpec> = listOf(
         spec(
-            "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, calorie balancing (on or off, and today's balanced target when it's on), and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
+            "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, calorie balancing (on or off, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
         ) {},
         spec(
             "set_balancing",
@@ -112,6 +114,19 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             bool("on", "Turn it on or off")
             int("spread_days", "How many coming days share a day's difference: ${BalanceSettings.MIN_SPREAD} to ${BalanceSettings.MAX_SPREAD} (default ${BalanceSettings.DEFAULT_SPREAD})")
             int("lowest_percent", "The lowest a day's target goes, as % of the normal target: 0 to ${BalanceSettings.MAX_LOWEST} (default ${BalanceSettings.DEFAULT_LOWEST}). A day never goes above ${BalanceSettings.HIGHEST_PERCENT}%.")
+        },
+        spec(
+            "log_water",
+            "Log plain water one person drank: \"I drank a bottle of water\" is container=bottle, \"two glasses\" is container=glass with count=2, \"300 ml\" is amount=300 with unit=ml. " +
+                "Glass and bottle are that person's own sizes. Each one is its own add, undoable on its own; remove_last=true takes the last add off. " +
+                "Water has no calories and counts toward no target: never log it as a meal. Returns their day: total, goal and each add.",
+        ) {
+            str("person", "Person id", required = true); str("date", "yyyy-MM-dd (default today)")
+            str("container", "glass or bottle (default glass when there's no amount)"); int("count", "How many of the container, or of the amount (default 1)")
+            num("amount", "An amount instead of a container, in unit"); str("unit", "ml (default), l, fl_oz or cup"); bool("remove_last", "Take the last add off instead of adding")
+        },
+        spec("get_water", "One person's water on a day: total and goal in ml, the same in words in litres and in fl oz, each add, their glass and bottle sizes, and whether their water card is on.") {
+            str("person", "Person id", required = true); str("date", "yyyy-MM-dd (default today)")
         },
         spec("search_recipes", "Find dishes by words in the title or ingredients, one result per dish with its other versions listed. Use it before saving a new recipe, to reuse an existing one when it clearly matches.") {
             str("query", "Words to look for, e.g. 'lentil soup' or 'chicken rice'", required = true); int("limit", "Max results (default 10)")
@@ -331,6 +346,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         when (name) {
             "get_household" -> household()
             "set_balancing" -> setBalancing(input)
+            "log_water" -> logWater(input)
+            "get_water" -> getWater(input)
             "search_recipes" -> searchRecipes(input)
             "list_uncategorized" -> listUncategorized(input)
             "categorize_recipes" -> categorize(input)
@@ -471,6 +488,10 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                         putJsonArray("restrictions") { p.restrictions.forEach { r -> add("${r.rule.name} (${r.severity.name.lowercase()})") } }
                         putJsonArray("occasionsToday") { h.templateFor(p.id, today).occasions.forEach { o -> add("${o.id}: ${o.label}") } }
                         p.suggestedKcal()?.let { put("suggestedKcal", it.roundToInt()) }
+                        if (p.kind == PersonKind.MEMBER) putJsonObject("water") {
+                            val w = p.water.normalized()
+                            put("on", w.enabled); put("goalMl", w.goalFor(p).roundToInt()); put("glassMl", w.glassMl.roundToInt()); put("bottleMl", w.bottleMl.roundToInt())
+                        }
                         if (p.kind == PersonKind.MEMBER) putJsonObject("balancing") {
                             val b = p.balancing.normalized()
                             put("on", b.enabled); put("spreadDays", b.spread); put("lowestPercent", b.lowestPercent); put("highestPercent", BalanceSettings.HIGHEST_PERCENT)
@@ -483,6 +504,52 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                 }
             }
         }, "Read the household")
+    }
+
+    private fun waterJson(day: WaterLog.Day) = buildJsonObject {
+        put("personId", day.personId); put("date", day.date); put("on", day.settings.enabled)
+        put("totalMl", day.totalMl.roundToInt()); put("goalMl", day.goalMl.roundToInt())
+        put("metric", Water.progress(day.totalMl, day.goalMl, false)); put("imperial", Water.progress(day.totalMl, day.goalMl, true))
+        putJsonArray("addsMl") { day.addsMl.forEach { add(it.roundToInt()) } }
+        put("glassMl", day.settings.glassMl.roundToInt()); put("bottleMl", day.settings.bottleMl.roundToInt())
+    }
+
+    private fun getWater(a: JsonObject): ToolOutcome {
+        val pid = a.str("person")
+        val date = a.strOrNull("date") ?: java.time.LocalDate.now().toString()
+        val day = WaterLog.day(store, pid, date) ?: throw ToolInputError("no person $pid; get_household lists people")
+        return ToolOutcome(waterJson(day), "Read ${store.household()?.person(pid)?.name ?: pid}'s water")
+    }
+
+    private fun logWater(a: JsonObject): ToolOutcome {
+        val pid = a.str("person")
+        val date = a.strOrNull("date") ?: java.time.LocalDate.now().toString()
+        if (runCatching { java.time.LocalDate.parse(date) }.isFailure) throw ToolInputError("date is yyyy-MM-dd")
+        val before = WaterLog.day(store, pid, date) ?: throw ToolInputError("no person $pid; get_household lists people")
+        val name = store.household()?.person(pid)?.name ?: pid
+        if ((a["remove_last"] as? JsonPrimitive)?.booleanOrNull == true) {
+            val undo = WaterLog.removeLast(store, pid, date)
+            val after = WaterLog.day(store, pid, date)!!
+            return ToolOutcome(buildJsonObject { put("status", if (undo == null) "unchanged" else "applied"); put("water", waterJson(after)) },
+                if (undo == null) "No water to take off $name's day" else "Took the last water off $name's day", undo)
+        }
+        val n = a.int("count") ?: 1
+        if (n !in 1..20) throw ToolInputError("count is 1 to 20")
+        val container = a.strOrNull("container")
+        val amount = a.num("amount")
+        val each = if (amount != null) {
+            if (container != null) throw ToolInputError("give a container or an amount, not both")
+            val ml = Water.toMl(amount, a.strOrNull("unit") ?: "ml") ?: throw ToolInputError("unit is ml, l, fl_oz or cup")
+            if (!Water.validAdd(ml)) throw ToolInputError("an amount of water is more than 0 and at most ${Water.MOST_ML.toLong()} ml")
+            ml
+        } else when (container?.trim()?.lowercase() ?: "glass") {
+            "glass", "small" -> before.settings.glassMl
+            "bottle", "large", "big" -> before.settings.bottleMl
+            else -> throw ToolInputError("container is glass or bottle; for anything else give amount and unit")
+        }
+        val summary = "$name drank ${if (n == 1) "" else "$n × "}${Water.format(each, false)} of water"
+        val undo = store.commit(summary, List(n) { Change.AddWater(pid, date, each) })
+        return ToolOutcome(buildJsonObject { put("status", "applied"); put("water", waterJson(WaterLog.day(store, pid, date)!!)) }, summary, undo)
     }
 
     private fun setBalancing(a: JsonObject): ToolOutcome {
