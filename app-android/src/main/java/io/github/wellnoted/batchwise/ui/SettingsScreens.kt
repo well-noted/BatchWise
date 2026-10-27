@@ -222,7 +222,7 @@ fun RecipesSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
         val (recipes, review, needsLinks) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
-                SettingRow("Import recipes", "From a BatchWise recipe file, or from another app's export file. $recipes recipes on this phone", go.import)
+                SettingRow("Import recipes", "From a web page, a BatchWise recipe file, or another app's export file. $recipes recipes on this phone", go.import)
                 HorizontalDivider()
                 SettingRow("Stores & products", "Your stores, what to buy for each food, and what you have at home", go.products)
                 HorizontalDivider()

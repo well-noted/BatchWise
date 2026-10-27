@@ -16,6 +16,11 @@ import androidx.compose.material3.Button
 import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,11 +62,29 @@ fun ImportScreen(onBack: () -> Unit, onReview: () -> Unit, onBrowse: () -> Unit)
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> recipeFile = uri }
     recipeFile?.let { ImportRecipesDialog(it, onDone = { recipeFile = null }, onReview = onReview) }
 
+    var link by remember { mutableStateOf("") }
+    var opening by remember { mutableStateOf<String?>(null) }
+    opening?.let { ImportWebRecipeDialog(it, onDone = { opening = null }, onReview = onReview) }
+
     ScreenScaffold("Import", onBack) { pad ->
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            Text("From a web page", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Paste the address of a recipe page. Most recipe sites list the ingredients and steps in a way BatchWise can read. You'll see the recipe before it's added.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedTextField(
+                link, { link = it }, label = { Text("Web address") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { if (link.isNotBlank()) opening = link.trim() }),
+            )
+            Button(enabled = hasHousehold == true && link.isNotBlank(), onClick = { opening = link.trim() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Import from the page")
+            }
+            androidx.compose.material3.HorizontalDivider()
             Text("Recipes from a BatchWise file", style = MaterialTheme.typography.titleLarge)
             Text(
                 "A .batchwise.json file someone shared from BatchWise, or that you saved. You'll see what's in it before anything is added.",

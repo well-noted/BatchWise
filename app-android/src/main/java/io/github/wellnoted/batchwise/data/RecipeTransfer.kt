@@ -54,8 +54,9 @@ object RecipeTransfer {
     /** What a file holds and which of its recipes are already here, before anything changes. */
     data class Preview(val file: RecipeFile, val summary: String, val conflicts: List<RecipeConflict>)
 
-    fun preview(store: Store, text: String): Preview {
-        val file = RecipeFiles.decode(text)
+    fun preview(store: Store, text: String): Preview = preview(store, RecipeFiles.decode(text))
+
+    fun preview(store: Store, file: RecipeFile): Preview {
         require(file.recipes.isNotEmpty()) { "There are no recipes in this file." }
         return Preview(file, RecipeImport.describe(file), RecipeImport.conflicts(file, existing(store)))
     }
