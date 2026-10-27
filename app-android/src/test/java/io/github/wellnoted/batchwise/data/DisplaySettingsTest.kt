@@ -21,7 +21,7 @@ class DisplaySettingsTest {
     @Test fun `settings round-trip through the store`() {
         val store = memoryStore()
         val s = DisplaySettings(
-            theme = ThemeMode.DARK, accent = Accent.PURPLE, textScale = 1.3f,
+            theme = ThemeMode.DARK, accent = Accent.CUSTOM, customAccent = 0xFF3366CC, textScale = 1.3f,
             highContrast = true, boldText = true, largeTargets = true, reduceMotion = true,
         ).withColor(dark = true, ColorRole.BACKGROUND, 0xFF000000).withColor(dark = false, ColorRole.PRIMARY, 0xFF123456)
         DisplaySettings.save(store, s)

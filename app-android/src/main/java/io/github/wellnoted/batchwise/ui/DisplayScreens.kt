@@ -11,15 +11,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -29,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -40,7 +40,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,7 +59,6 @@ import io.github.wellnoted.batchwise.ui.theme.Card
 import io.github.wellnoted.batchwise.ui.theme.Schemes
 import io.github.wellnoted.batchwise.ui.theme.get
 import io.github.wellnoted.batchwise.ui.theme.hex
-import io.github.wellnoted.batchwise.ui.theme.parseHex
 import kotlin.math.roundToInt
 
 /** This phone's display settings and a way to change them; the change shows at once. */
@@ -86,6 +84,7 @@ private fun showingDark(): Boolean {
 fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
     val (s, update) = displaySettings()
     val hasWallpaper = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var pickingCustom by remember { mutableStateOf(false) }
     ScreenScaffold("Appearance", onBack) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
@@ -113,7 +112,8 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
                     Accent.Swatches.forEach { a ->
                         AccentSwatch(a.label, Color(a.argb.toInt()), s.accent == a) { update { it.copy(accent = a) } }
                     }
-                    if (hasWallpaper) AccentSwatch(Accent.WALLPAPER.label, null, s.accent == Accent.WALLPAPER) { update { it.copy(accent = Accent.WALLPAPER) } }
+                    AccentSwatch(Accent.CUSTOM.label, s.customAccent?.let { Color(it.toInt()) }, s.accent == Accent.CUSTOM, Icons.Default.Palette) { pickingCustom = true }
+                    if (hasWallpaper) AccentSwatch(Accent.WALLPAPER.label, null, s.accent == Accent.WALLPAPER, Icons.Default.Wallpaper) { update { it.copy(accent = Accent.WALLPAPER) } }
                 }
                 if (s.accent == Accent.WALLPAPER) {
                     Text(
@@ -138,15 +138,52 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
             }
         }
     }
+    if (pickingCustom) CustomAccentDialog(s, update) { pickingCustom = false }
+}
+
+/**
+ * Any accent colour, from the colour wheel. The app takes it while picking,
+ * so the preview behind the dialog is the real thing; Cancel puts back the
+ * accent there was.
+ */
+@Composable
+private fun CustomAccentDialog(s: DisplaySettings, update: ((DisplaySettings) -> DisplaySettings) -> Unit, onDone: () -> Unit) {
+    val before = remember { s }
+    val start = remember { s.customAccent?.let { Color(it.toInt()) } ?: (if (s.accent in Accent.Swatches) Color(s.accent.argb.toInt()) else Color(Accent.GREEN.argb.toInt())) }
+    fun cancel() { update { it.copy(accent = before.accent, customAccent = before.customAccent) }; onDone() }
+    AlertDialog(
+        onDismissRequest = ::cancel,
+        title = { Text("Custom accent") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Buttons, highlights and tints in light and dark are made from this colour.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ColorWheelPicker(
+                    start,
+                    { c -> update { it.copy(accent = Accent.CUSTOM, customAccent = c.toArgb().toLong() and 0xFFFFFFFFL) } },
+                    Modifier.padding(top = 12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                update { if (it.customAccent == null) it.copy(accent = Accent.CUSTOM, customAccent = start.toArgb().toLong() and 0xFFFFFFFFL) else it.copy(accent = Accent.CUSTOM) }
+                onDone()
+            }) { Text("Done") }
+        },
+        dismissButton = { TextButton(onClick = ::cancel) { Text("Cancel") } },
+    )
 }
 
 @Composable
 private fun SettingHeading(text: String) =
     Text(text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium)
 
-/** A round swatch with its name under it; null [color] is the wallpaper one. */
+/** A round swatch with its name under it; a null [color] shows a rainbow with [icon] on it. */
 @Composable
-private fun AccentSwatch(label: String, color: Color?, selected: Boolean, onClick: () -> Unit) {
+private fun AccentSwatch(label: String, color: Color?, selected: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     Column(Modifier.clickable(onClick = onClick).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         val ring = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant
         Box(
@@ -159,7 +196,7 @@ private fun AccentSwatch(label: String, color: Color?, selected: Boolean, onClic
             contentAlignment = Alignment.Center,
         ) {
             if (selected) Icon(Icons.Default.Check, "Chosen", tint = color?.let(Schemes::onColor) ?: Color.Black)
-            else if (color == null) Icon(Icons.Default.Wallpaper, null, Modifier.size(20.dp), tint = Color.Black)
+            else if (color == null && icon != null) Icon(icon, null, Modifier.size(20.dp), tint = Color.Black)
         }
         Text(label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall)
     }
@@ -256,7 +293,7 @@ private fun ColorDot(c: Color) =
     Box(Modifier.size(32.dp).background(c, CircleShape).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
 
 /**
- * Pick a colour by hue, strength and brightness, or type its hex code. The
+ * Pick a colour on the colour wheel, or type its hex code. The
  * app takes each change at once, so it can be judged in place; Cancel puts
  * back what was there.
  */
@@ -270,52 +307,12 @@ private fun ColorPickerDialog(
     onCancel: () -> Unit,
     onDone: () -> Unit,
 ) {
-    val start = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(initial.toArgb(), it) } }
-    var hue by remember { mutableFloatStateOf(start[0]) }
-    var sat by remember { mutableFloatStateOf(start[1]) }
-    var value by remember { mutableFloatStateOf(start[2]) }
-    var text by remember { mutableStateOf(initial.hex()) }
-    fun fromSliders() {
-        val c = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
-        text = c.hex()
-        onChange(c)
-    }
-    val shown = parseHex(text) ?: Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(56.dp).background(shown, RoundedCornerShape(12.dp)).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)))
-                    OutlinedTextField(
-                        text,
-                        { t ->
-                            text = t
-                            parseHex(t)?.let { c ->
-                                FloatArray(3).also { android.graphics.Color.colorToHSV(c.toArgb(), it) }.let { hue = it[0]; sat = it[1]; value = it[2] }
-                                onChange(c)
-                            }
-                        },
-                        label = { Text("Hex code") },
-                        isError = parseHex(text) == null,
-                        supportingText = { if (parseHex(text) == null) Text("Like #1F8A4C") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Text("Colour", style = MaterialTheme.typography.labelLarge)
-                Box(
-                    Modifier.fillMaxWidth().height(8.dp).background(
-                        Brush.horizontalGradient((0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }),
-                        RoundedCornerShape(4.dp),
-                    ),
-                )
-                Slider(hue, { hue = it; fromSliders() }, valueRange = 0f..360f)
-                Text("Strength", style = MaterialTheme.typography.labelLarge)
-                Slider(sat, { sat = it; fromSliders() })
-                Text("Brightness", style = MaterialTheme.typography.labelLarge)
-                Slider(value, { value = it; fromSliders() })
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ColorWheelPicker(initial, onChange)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ColorDot(default)
                     Text("Default ${default.hex()}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)

@@ -16,7 +16,8 @@ enum class ThemeMode(val label: String) { SYSTEM("Follow the phone"), LIGHT("Lig
  * The colour the app's buttons, highlights and tints are built from.
  * [GREEN] is the BatchWise green the app has always had. [WALLPAPER] takes
  * the phone's wallpaper colours (Android 12 and later), and falls back to
- * green on older phones.
+ * green on older phones. [CUSTOM] is any colour, picked on a colour wheel
+ * ([DisplaySettings.customAccent]).
  */
 enum class Accent(val label: String, val argb: Long) {
     GREEN("Green", 0xFF1F8A4C),
@@ -26,10 +27,12 @@ enum class Accent(val label: String, val argb: Long) {
     PURPLE("Purple", 0xFF7E57C2),
     PINK("Pink", 0xFFC2185B),
     ORANGE("Orange", 0xFFE07A1F),
+    CUSTOM("Custom", 0),
     ;
 
     companion object {
-        val Swatches = entries.filter { it != WALLPAPER }
+        /** The fixed colours, shown as swatches before Custom and the wallpaper. */
+        val Swatches = entries.filter { it != WALLPAPER && it != CUSTOM }
     }
 }
 
@@ -77,6 +80,8 @@ enum class ColorRole(val label: String, val where: String) {
 data class DisplaySettings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val accent: Accent = Accent.GREEN,
+    /** The colour picked for [Accent.CUSTOM], as ARGB; kept when another accent is chosen, so going back finds it. */
+    val customAccent: Long? = null,
     /** Colours set by hand for the light theme, by [ColorRole] name, as ARGB. */
     val lightColors: Map<String, Long> = emptyMap(),
     /** The same for the dark theme. */
