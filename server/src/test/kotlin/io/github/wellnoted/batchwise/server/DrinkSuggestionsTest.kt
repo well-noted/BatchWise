@@ -6,6 +6,8 @@ import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Drinks
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.Role
@@ -41,7 +43,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Drinks suggested once for a recipe and saved on it, with an agent that answers what it's told to. Everything is invented. */
+/** Drinks with alcohol suggested once for a recipe and saved on it, with an agent that answers what it's told to. Everything is invented. */
 class DrinkSuggestionsTest {
     private val admin = Principal.admin("phone", "Phone")
 
@@ -56,8 +58,11 @@ class DrinkSuggestionsTest {
         }
     }
 
-    private val rum = Food("food:rum", "Dark rum", Nutrients(kcal = 231.0), traits = setOf(FoodTrait.ALCOHOL))
-    private val lime = Food("food:lime", "Lime juice", Nutrients(kcal = 25.0, carbsTotalG = 8.0))
+    private val rum = Food("food:rum", "Dark rum", Nutrients(kcal = 231.0), densityGPerMl = 0.95, traits = setOf(FoodTrait.ALCOHOL))
+    private val vodka = Food("food:vodka", "Vodka", Nutrients(kcal = 231.0), densityGPerMl = 0.95, traits = setOf(FoodTrait.ALCOHOL))
+    private val tomato = Food("food:tomato-juice", "Tomato juice", Nutrients(kcal = 17.0, carbsTotalG = 4.0), densityGPerMl = 1.0)
+    private val bacon = Food("food:bacon", "Bacon", Nutrients(kcal = 540.0, proteinG = 37.0, fatG = 42.0), traits = setOf(FoodTrait.PORK), defaultRole = Role.PROTEIN)
+    private val lime = Food("food:lime", "Lime juice", Nutrients(kcal = 25.0, carbsTotalG = 8.0), densityGPerMl = 1.0)
     private val beef = Food("food:beef", "Beef chuck", Nutrients(kcal = 250.0, proteinG = 26.0, fatG = 15.0), traits = setOf(FoodTrait.RED_MEAT), defaultRole = Role.PROTEIN)
     private val stew = Recipe("stew", "Test Beef Stew", 4.0, listOf(RecipeIngredient("Beef chuck", beef.id, 800.0, MeasureUnit.G, role = Role.PROTEIN)), tags = setOf("meal:main"))
     private val daiquiri = Recipe(
@@ -70,10 +75,14 @@ class DrinkSuggestionsTest {
         Here you go:
         ```json
         {"pairings":[
-          {"name":"Pinot Noir","note":"Soft enough for the beef","alcoholic":false},
-          {"name":"Daiquiri","alcoholic":true,"recipe_id":"daiquiri"},
-          {"name":"Limeade","note":"Sharp and fresh","recipe_id":"limeade"},
-          {"name":"Sparkling water","recipe_id":"made-up"}
+          {"name":"Pinot Noir","note":"Soft enough for the beef","serving_ml":150,"abv":13,"kcal":125},
+          {"name":"Daiquiri","recipe_id":"daiquiri","serving_ml":120,"abv":15,"kcal":180},
+          {"name":"Bloody Mary with bacon","serving_ml":250,"abv":8,"kcal":200,"recipe":{
+            "title":"Bloody Mary with bacon","servings":1,
+            "ingredients":[{"name":"vodka","quantity":45,"unit":"ML"},{"name":"tomato juice","quantity":150,"unit":"ml"},{"name":"bacon","quantity":15,"unit":"G"},{"name":"celery salt"}],
+            "steps":["Stir with ice","Strain into a glass","Add the bacon"]}},
+          {"name":"Limeade","recipe_id":"limeade"},
+          {"name":"Iced tea","kcal":5}
         ]}
         ```
     """.trimIndent()
@@ -82,7 +91,7 @@ class DrinkSuggestionsTest {
         val service = BatchWiseService(FileStore(Files.createTempDirectory("bw-drinks")))
         runBlocking {
             service.submit(admin, "seed", people.map { Change.UpsertPerson(it) } + listOf(
-                Change.UpsertFood(rum), Change.UpsertFood(lime), Change.UpsertFood(beef),
+                Change.UpsertFood(rum), Change.UpsertFood(vodka), Change.UpsertFood(tomato), Change.UpsertFood(bacon), Change.UpsertFood(lime), Change.UpsertFood(beef),
                 Change.UpsertRecipe(stew), Change.UpsertRecipe(daiquiri), Change.UpsertRecipe(limeade),
             ))
         }
@@ -91,71 +100,70 @@ class DrinkSuggestionsTest {
     }
 
     @Test
-    fun oneAskSavesTheDrinksOnTheRecipeUntilAskedAgain() = runBlocking<Unit> {
+    fun oneAskSavesDrinksWithAlcoholWithTheirCaloriesAndAlcohol() = runBlocking<Unit> {
         val (service, agent, drinks) = setUp()
         val out = drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true))
         assertEquals("applied", out.result!!.status)
-        assertEquals(
-            listOf(
-                DrinkPairing("Pinot Noir", "Soft enough for the beef", alcoholic = true),
-                DrinkPairing("Daiquiri", alcoholic = true, recipeId = "daiquiri"),
-                DrinkPairing("Limeade", "Sharp and fresh", recipeId = "limeade"),
-                DrinkPairing("Sparkling water"),
-            ),
-            service.recipe("stew").pairings,
-            "Pinot Noir counts as alcohol whatever the label says, and an unknown recipe id is dropped",
-        )
-        assertEquals(out.pairings, service.recipe("stew").pairings)
+        val saved = service.recipe("stew").pairings
+        assertEquals(listOf("Pinot Noir", "Daiquiri", "Bloody Mary with bacon"), saved.map { it.name }, "limeade and iced tea aren't pairings")
+        assertEquals(2, out.withheld)
+        assertTrue(saved.all { it.alcoholic })
+        assertEquals(DrinkPairing("Pinot Noir", "Soft enough for the beef", alcoholic = true, servingMl = 150.0, abv = 13.0, kcal = 125.0), saved[0])
+        assertEquals("daiquiri", saved[1].recipeId, "a drink recipe the household has is used")
 
-        // What the agent was told: the recipe, the drink recipes, and nothing about a chat.
+        // A mixed drink the household didn't have gets a drink recipe, made fresh, with its foods linked.
+        val mary = service.recipe(saved[2].recipeId!!)
+        assertEquals(listOf(mary.id), out.newRecipes)
+        assertEquals(MealCategory.DRINK, MealCategory.tagged(mary.tags))
+        assertEquals(PrepStyle.FRESH, mary.prep)
+        assertEquals(listOf(vodka.id, tomato.id, bacon.id), mary.ingredients.take(3).map { it.foodId })
+        assertEquals(null, mary.ingredients[3].quantity, "an ingredient without an amount stays unmeasured")
+        val per = Drinks.perDrink(saved[2], mary, service.catalog())
+        assertTrue(per.proteinG > 4, "the bacon's protein counts: $per")
+
+        // What the agent was told: the recipe and the drink recipes with alcohol, with no chat around it.
         val asked = agent.asked.single()
         assertEquals(null, asked.sessionId)
-        assertTrue("Test Beef Stew" in asked.text && "daiquiri: Test Daiquiri (has alcohol)" in asked.text && "Alcohol: allowed." in asked.text, asked.text)
-        assertTrue("JSON only" in asked.systemPrompt)
+        assertTrue("Test Beef Stew" in asked.text && "daiquiri: Test Daiquiri" in asked.text, asked.text)
+        assertFalse("limeade" in asked.text, "a drink recipe without alcohol isn't offered")
+        assertTrue("JSON only" in asked.systemPrompt && "Never tea, coffee" in asked.systemPrompt)
 
-        // Nothing else changes them: a later save of the recipe keeps them.
-        service.saveRecipe(admin, stew.copy(title = "Test Beef Stew, slow"), null, null, null)
-        assertEquals(4, service.recipe("stew").pairings.size)
-
-        // Asking again with add keeps what's there and adds what's new.
-        agent.answer = """{"pairings":[{"name":"limeade"},{"name":"Cold-brew iced tea","note":"Tannin for the beef"}]}"""
-        drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true, add = true))
-        assertEquals(listOf("Pinot Noir", "Daiquiri", "Limeade", "Sparkling water", "Cold-brew iced tea"), service.recipe("stew").pairings.map { it.name })
+        // Asked again with add, new ones join; the bloody mary isn't written a second time.
+        agent.answer = """{"pairings":[{"name":"Malbec","abv":14},{"name":"Bloody Mary with bacon","recipe":{"title":"Bloody Mary with bacon","ingredients":[{"name":"vodka"}]}}]}"""
+        val again = drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true, add = true))
+        assertEquals(emptyList(), again.newRecipes)
+        assertEquals(listOf("Pinot Noir", "Daiquiri", "Bloody Mary with bacon", "Malbec"), service.recipe("stew").pairings.map { it.name })
         assertTrue("Already saved, so suggest different ones: Pinot Noir" in agent.asked.last().text)
-
-        // And asking again without add replaces them.
-        drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true))
-        assertEquals(listOf("limeade", "Cold-brew iced tea"), service.recipe("stew").pairings.map { it.name })
+        assertTrue("- ${mary.id}: Bloody Mary with bacon" in agent.asked.last().text)
     }
 
     @Test
-    fun alcoholIsLeftOutUnlessThePhoneAllowsItAndNobodyEatingAvoidsIt() = runBlocking<Unit> {
+    fun nothingIsSuggestedWithoutAlcoholOrWithoutSomeoneWhoHasIt() = runBlocking<Unit> {
         val (service, agent, drinks) = setUp(listOf(Person("thomas", "Thomas", kcalOverride = 2200.0), Person("kid", "Kid", kcalOverride = 1400.0, child = true)))
+        val off = assertFailsWith<IllegalArgumentException> { drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = false)) }
+        assertTrue("switched off" in off.message!!)
+        val child = assertFailsWith<IllegalArgumentException> { drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("kid"), alcohol = true)) }
+        assertTrue("nobody eating" in child.message!!)
+        assertEquals(0, agent.asked.size, "the agent isn't even asked")
 
-        val off = drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("thomas"), alcohol = false))
-        assertEquals(listOf("Limeade", "Sparkling water"), off.pairings.map { it.name })
-        assertEquals(2, off.withheld)
-        assertTrue("Alcohol: not allowed. Suggest only" in agent.asked.last().text)
-        assertFalse("daiquiri" in agent.asked.last().text, "drink recipes with alcohol aren't offered either")
-
-        val withChild = drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("thomas", "kid"), alcohol = true))
-        assertTrue(withChild.pairings.none { it.alcoholic })
-        assertTrue("someone eating avoids it" in agent.asked.last().text && "A child is eating." in agent.asked.last().text)
-        // Nobody named means the whole household, child included.
-        assertTrue(drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true)).pairings.none { it.alcoholic })
-
-        assertTrue(drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("thomas"), alcohol = true)).pairings.any { it.alcoholic })
-        assertFailsWith<IllegalArgumentException> { drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("nobody"))) }
+        // With an adult at the table there are drinks for the adult; the child is never counted for one (see PlannedDrinkToolsTest).
+        assertEquals(3, drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("thomas", "kid"), alcohol = true)).pairings.size)
+        assertTrue("Drinks for 1 adult." in agent.asked.last().text)
+        assertFailsWith<IllegalArgumentException> { drinks.suggest(admin, "stew", PairingSuggestRequest(people = listOf("nobody"), alcohol = true)) }
+        assertEquals(3, service.recipe("stew").pairings.size)
     }
 
     @Test
-    fun anAnswerWithoutADrinkWithoutAlcoholOrWithoutDrinksSavesNothing() = runBlocking<Unit> {
+    fun anAnswerWithoutDrinksWithAlcoholSavesNothing() = runBlocking<Unit> {
         val (service, agent, drinks) = setUp()
-        agent.answer = """{"pairings":[{"name":"Malbec"},{"name":"Old Fashioned"}]}"""
+        agent.answer = """{"pairings":[{"name":"Iced tea"},{"name":"Sparkling water","abv":0}]}"""
         assertFailsWith<AssistantException> { drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true)) }
         agent.answer = "I'd go with a nice red."
         assertFailsWith<AssistantException> { drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true)) }
-        assertEquals(emptyList(), service.recipe("stew").pairings)
+        // Estimates out of range are dropped, not trusted.
+        agent.answer = """{"pairings":[{"name":"Barolo","serving_ml":-5,"abv":250,"kcal":130}]}"""
+        drinks.suggest(admin, "stew", PairingSuggestRequest(alcohol = true))
+        assertEquals(listOf(DrinkPairing("Barolo", alcoholic = true, kcal = 130.0)), service.recipe("stew").pairings)
     }
 
     @Test
@@ -175,20 +183,24 @@ class DrinkSuggestionsTest {
         runBlocking {
             service.submit(admin, "seed", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertRecipe(stew)))
         }
-        val agent = FakeAgent("""{"pairings":[{"name":"Sparkling water","note":"Keeps it light"}]}""")
+        val agent = FakeAgent("""{"pairings":[{"name":"Côtes du Rhône","note":"Peppery, like the stew","serving_ml":150,"abv":14,"kcal":125}]}""")
         val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_ADMIN_TOKEN" to "bw_admin"))
         testApplication {
             application { batchWiseModule(service, config, PageFetcher(), AssistantService(mapOf(agent.id to agent), "http://localhost/mcp")) }
             val body = client.post("/api/recipes/stew/pairings/suggest") {
-                bearerAuth("bw_admin"); contentType(ContentType.Application.Json); setBody("""{"alcohol":false}""")
+                bearerAuth("bw_admin"); contentType(ContentType.Application.Json); setBody("""{"alcohol":true}""")
             }.bodyAsText()
             val out = Json.parseToJsonElement(body).jsonObject
-            assertEquals("Sparkling water", out["pairings"]!!.jsonArray.single().jsonObject["name"]!!.jsonPrimitive.content, body)
-            val missing = client.post("/api/recipes/nope/pairings/suggest") {
+            assertEquals("Côtes du Rhône", out["pairings"]!!.jsonArray.single().jsonObject["name"]!!.jsonPrimitive.content, body)
+            val off = client.post("/api/recipes/stew/pairings/suggest") {
                 bearerAuth("bw_admin"); contentType(ContentType.Application.Json); setBody("{}")
+            }
+            assertEquals(400, off.status.value, "alcohol is off unless the phone says so")
+            val missing = client.post("/api/recipes/nope/pairings/suggest") {
+                bearerAuth("bw_admin"); contentType(ContentType.Application.Json); setBody("""{"alcohol":true}""")
             }
             assertEquals(404, missing.status.value)
         }
-        assertEquals(listOf(DrinkPairing("Sparkling water", "Keeps it light")), service.recipe("stew").pairings)
+        assertEquals(listOf(DrinkPairing("Côtes du Rhône", "Peppery, like the stew", true, null, 150.0, 14.0, 125.0)), service.recipe("stew").pairings)
     }
 }

@@ -345,10 +345,10 @@ class AssistantService(
             - Save every price from one photo with a single record_prices call (price per package, with the package size when shown). It goes to the household to confirm, so say it's waiting for approval.
 
             Drinks:
-            - Suggest drinks only when the user asks for them.
-            - Never suggest alcohol for anyone eating who avoids it (get_household shows avoidsAlcohol; it's always true for a child). Always include at least one drink without alcohol.
-            - When the user picks drinks for a recipe, save them with set_recipe_pairings (add=true keeps the ones already there), marking the ones with alcohol.
-            - A mixed drink can be saved as its own recipe with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
+            - Suggest drinks only when the user asks for them, and never alcohol for anyone who avoids it (get_household shows avoidsAlcohol; it's always true for a child).
+            - Drink pairings are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Save the ones the user picks with set_recipe_pairings (add=true keeps the ones already there), each with serving_ml, abv and kcal for one drink: drinks are counted by calories and alcohol, not macros.
+            - A mixed drink is tied to a drink recipe so its nutrition counts (a bloody mary with bacon has protein). Look for a close one first (search_recipes, category drink); if there's none, save one with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
+            - To put a drink on the day: add_drink, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not. When someone says how many they had, record it with set_drink_count for that person only. get_drinks shows the day's drinks and totals.
 
             Bulk or fresh:
             - A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep.

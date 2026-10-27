@@ -164,18 +164,35 @@ to the device that started it, and a finished one is kept for an hour.
 
 **Drinks for a recipe, without a chat.** `POST /api/recipes/{id}/pairings/suggest`
 with `{agent?, model?, people?, alcohol?, add?, ask?}` asks an agent once for
-drinks that go with the recipe and saves them on it, where they stay until
-someone asks again (`add: true` keeps what's there and adds new ones). The
-agent is given the recipe, the household's drink recipes and whether alcohol
-is allowed, and answers with a short list; it doesn't use tools. Alcohol is
-allowed only when `alcohol` is true (the phone's switch) and nobody in
-`people` avoids it (by default everyone in the household, so a child rules it
-out). Anything the agent suggests that has alcohol, by its label, its name
-("Pinot Noir") or its drink recipe, is left out otherwise and counted in
-`withheld`. An answer with no drink without alcohol saves nothing. The reply
-is `{recipeId, pairings, result, withheld}`. The server saves before it
-answers, so a dropped connection loses nothing: the drinks arrive with the
+drinks with alcohol that go with the recipe (wine, beer, cider, spirits,
+cocktails; not tea, coffee or soft drinks) and saves them on it, where they
+stay until someone asks again (`add: true` keeps what's there and adds new
+ones). Nothing is asked unless `alcohol` is true (the phone's switch) and
+someone in `people` (by default everyone in the household) can have
+alcohol; otherwise it answers 400.
+
+The agent is given the recipe and the household's drink recipes with alcohol,
+and answers with a short list; it doesn't use tools. Each drink comes with
+`servingMl`, `abv` and `kcal` for one drink: drinks are counted by calories
+and alcohol, not macros. A mixed drink is tied to a drink recipe: one the
+household has when it's the same or close, otherwise one the agent writes,
+which is saved in the drink category (made fresh) with its ingredients
+matched to foods, so its own nutrition counts (a bloody mary with bacon has
+protein) and it draws on the inventory. Anything without alcohol (by its
+label, abv, name or drink recipe) is left out and counted in `withheld`, and
+an answer with none saves nothing. The reply is
+`{recipeId, pairings, result, withheld, newRecipes}`. The server saves before
+it answers, so a dropped connection loses nothing: the drinks arrive with the
 next sync. Device tokens only.
+
+**Drinks on the day.** A drink on the plan is its own card next to the meals
+(`PlannedDrink`, in `data.drinks`): a pairing added from the meal it goes with
+(`entryId`), or any drink added to a day, a drink recipe or not, alcoholic or
+not. It's for the meal's people, never anyone who avoids alcohol when it has
+alcohol. Each person's count is its own record (`data.drinkCounts`, changed
+with `set_drink_count`), so each phone shows and changes only its own person's
+and two phones never clash. The counts sync to every device in the household
+like the rest of its data; it's the phone that shows each person only theirs.
 
 **Models and switching.** `GET /api/assistant` returns each agent's
 `defaultModel` and `models` (`{id, name, description, images}`). Claude Code
@@ -358,7 +375,8 @@ The server lists only the tools a token's scopes allow.
 | `save_recipe`, `fork_recipe` | Create recipes or versioned modifications. `save_recipe` takes `variant_of`, `variant_label` and `category` to add a version of a dish. Both take `prep` (`bulk` or `fresh`); a recipe saved without it keeps the one it had. |
 | `set_recipe_prep` | Say how a recipe is made: `recipe_id` and `prep`, `bulk` (the default: cooked once and eaten over several days) or `fresh` (made each time it's eaten, never ahead). Applied or proposed as a `set_recipe_prep` change. Plans give a fresh recipe one day per cook, prep sessions leave it out, and cooking never boxes it for later days. Agents mark a recipe fresh when the user says it's made to order or not prepped ahead. |
 | `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main, snack or drink. Drinks (cocktails, mocktails, smoothies, coffee drinks) are never planned as meals. |
-| `set_recipe_pairings` | Save the drinks that go with a recipe: `recipe_id`, `pairings` `[{name, note?, alcoholic?, recipe_id?}]`, and `add` (default false replaces the list; true adds to it, skipping names already there). A pairing that points at a drink recipe with alcohol in it is marked alcoholic. Applied or proposed as a `set_recipe_pairings` change; `get_recipe` shows the pairings. Agents suggest drinks only when asked, never alcohol for someone who avoids it, and always one without. |
+| `set_recipe_pairings` | Save the drinks with alcohol that go with a recipe: `recipe_id`, `pairings` `[{name, note?, serving_ml?, abv?, kcal?, recipe_id?}]`, and `add` (default false replaces the list; true adds to it, skipping names already there). A drink without alcohol is refused (it goes on the day with `add_drink`). Applied or proposed as a `set_recipe_pairings` change; `get_recipe` shows the pairings with their grams of alcohol. Agents suggest drinks only when asked and never alcohol for someone who avoids it. |
+| `add_drink`, `set_drink_count`, `remove_drink`, `get_drinks` | Drinks on the day's plan: add one from a meal's pairing (`entry_id`, `pairing`) or any drink on a day; record how many one person had; take one off with its counts (undoable); and read a range of days with calories, protein and alcohol per drink and each person's totals per day (drinks, kcal, grams of alcohol, US standard drinks). |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |

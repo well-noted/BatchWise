@@ -27,7 +27,8 @@ numbered event:
   upserts and deletes. Versions that don't know an item's `process` field
   push items back without it, and the server keeps the process.
   `set_recipe_pairings` and `set_recipe_prep` arrive as the recipe's upsert
-  the same way.
+  the same way. Drinks on the plan are new kinds every app needs to know:
+  `upsert_planned_drink`, `delete_planned_drink` and `set_drink_count`.
 - Undo is a normal event, the inverse changes. Devices don't need to know
   about undo.
 
