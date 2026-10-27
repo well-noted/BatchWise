@@ -19,16 +19,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.PausableMonotonicFrameClock
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import io.github.wellnoted.batchwise.ui.BatchWiseApp
 import io.github.wellnoted.batchwise.ui.theme.BatchWiseTheme
+import io.github.wellnoted.batchwise.ui.theme.Motion
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,7 +47,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         openInboxIf(intent)
         val crash = CrashLog.last(this)
-        setContent {
+        setContent(motionRecomposer()) {
             BatchWiseTheme {
                 var report by remember { mutableStateOf(crash) }
                 val r = report
@@ -47,6 +58,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * The recomposer the screens run in: Compose's usual one, except that its
+     * animations finish at once while the Reduce motion setting is on
+     * ([Motion]), and its frames pause while the app is out of sight.
+     */
+    private fun motionRecomposer(): Recomposer {
+        val clock = PausableMonotonicFrameClock(AndroidUiDispatcher.CurrentThread[MonotonicFrameClock]!!)
+        val scale = object : MotionDurationScale {
+            override val scaleFactor: Float get() = if (Motion.reduced) 0f else 1f
+        }
+        val context = AndroidUiDispatcher.CurrentThread + clock + scale
+        val recomposer = Recomposer(context)
+        lifecycleScope.launch(context, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> clock.resume()
+                Lifecycle.Event.ON_STOP -> clock.pause()
+                Lifecycle.Event.ON_DESTROY -> recomposer.cancel()
+                else -> {}
+            }
+        })
+        return recomposer
     }
 
     override fun onNewIntent(intent: Intent) {

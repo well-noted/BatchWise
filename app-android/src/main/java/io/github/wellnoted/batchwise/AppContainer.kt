@@ -44,6 +44,9 @@ class AppContainer(context: Context) {
     /** Work that should finish even if the screen that started it closes (approving, then syncing). */
     val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
+    /** Theme, colours and accessibility options on this phone, read by the app's theme. */
+    val display = io.github.wellnoted.batchwise.data.DisplayPrefs(store, background)
+
     /** The in-app assistant's conversation, kept while the app runs. */
     val agent by lazy { io.github.wellnoted.batchwise.agent.AgentSession(store, catalog, matching, imagesDir = imagesDir) }
 

@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -376,7 +377,11 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
     val item = r.item
     val counted = item.count != null
     ListItem(
-        leadingContent = { Box(Modifier.size(12.dp).background(useByColor(r), CircleShape)) },
+        leadingContent = {
+            // With high contrast the dot gets a ring, so it shows on any background.
+            val ring = if (io.github.wellnoted.batchwise.ui.theme.LocalDisplay.current.highContrast) Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
+            Box(Modifier.size(12.dp).background(useByColor(r), CircleShape).then(ring))
+        },
         headlineContent = { Text(r.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             val parts = listOfNotNull(
@@ -600,7 +605,7 @@ private fun addUnits(imperial: Boolean): List<MeasureUnit> {
 /** One block of the Add sheet: a rounded card with a small title. */
 @Composable
 private fun AddCard(title: String?, content: @Composable () -> Unit) {
-    androidx.compose.material3.Card(
+    io.github.wellnoted.batchwise.ui.theme.Card(
         Modifier.fillMaxWidth(),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
         colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),

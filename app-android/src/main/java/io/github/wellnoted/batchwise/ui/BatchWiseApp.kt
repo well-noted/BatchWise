@@ -78,6 +78,9 @@ private object Routes {
     const val FIX_MATCH = "fix-match"
     const val ASSISTANT = "assistant?starter={starter}&camera={camera}"
     const val ASSISTANT_SETTINGS = "assistant-settings"
+    const val APPEARANCE = "appearance"
+    const val ADVANCED_COLORS = "appearance/colors"
+    const val ACCESSIBILITY = "accessibility"
 
     private fun q(s: String?) = Uri.encode(s ?: "")
 
@@ -276,8 +279,13 @@ fun BatchWiseApp() {
                     onProposals = { nav.navigate(Routes.PROPOSALS) },
                     onProducts = { nav.navigate(Routes.PRODUCTS) },
                     onAssistant = { nav.navigate(Routes.ASSISTANT_SETTINGS) },
+                    onAppearance = { nav.navigate(Routes.APPEARANCE) },
+                    onAccessibility = { nav.navigate(Routes.ACCESSIBILITY) },
                 )
             }
+            composable(Routes.APPEARANCE) { AppearanceScreen(onBack = { nav.popBackStack() }, onAdvanced = { nav.navigate(Routes.ADVANCED_COLORS) }) }
+            composable(Routes.ADVANCED_COLORS) { AdvancedColorsScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.ACCESSIBILITY) { AccessibilityScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.IMPORT) {
                 ImportScreen(
                     onBack = { if (!nav.popBackStack()) nav.goTop(Destination.Recipes.route) },
