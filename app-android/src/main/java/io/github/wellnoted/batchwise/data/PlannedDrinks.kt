@@ -9,6 +9,7 @@ import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.recipe.Drinks as CoreDrinks
 
@@ -19,7 +20,11 @@ import io.github.wellnoted.batchwise.core.recipe.Drinks as CoreDrinks
  */
 object PlannedDrinks {
     /** A day's drinks, what each person had, and what one of each brings. */
-    data class Day(val drinks: List<PlannedDrink>, val counts: List<DrinkCount>, val kcalEach: Map<String, Double>, private val intake: Map<String, DrinkIntake>) {
+    data class Day(
+        val drinks: List<PlannedDrink>, val counts: List<DrinkCount>, val kcalEach: Map<String, Double>, private val intake: Map<String, DrinkIntake>,
+        /** One drink's size, e.g. "330 ml", for drinks whose recipe says. */
+        val sizeEach: Map<String, String> = emptyMap(),
+    ) {
         fun count(drinkId: String, personId: String?): Double = counts.firstOrNull { it.drinkId == drinkId && it.personId == personId }?.count ?: 0.0
 
         /** What [personId] had to drink on the day, to add to what they ate. */
@@ -40,7 +45,19 @@ object PlannedDrinks {
             drinks, counts,
             drinks.associate { d -> d.id to CoreDrinks.perDrink(d.drink, d.drink.recipeId?.let(recipe), catalog).kcal },
             people.associateWith { p -> DrinkIntake.of(p, date, drinks, counts, recipe, catalog) },
+            drinks.mapNotNull { d -> d.drink.recipeId?.let(recipe)?.let(::size)?.let { d.id to it } }.toMap(),
         )
+    }
+
+    /** The occasion a drink added on its own goes on: not a meal, so the Day screen shows it after the meals. */
+    const val DRINKS = "drinks"
+
+    /** One drink of [recipe]: one serving of its main ingredient, e.g. "330 ml". Null when the recipe doesn't say. */
+    fun size(recipe: Recipe): String? {
+        val main = recipe.ingredients.filter { !it.optional && it.quantity != null }.maxByOrNull { it.quantity ?: 0.0 } ?: return null
+        val each = (main.quantity ?: return null) / recipe.servings.coerceAtLeast(1.0)
+        val unit = main.unit?.takeIf { it.name != "ITEM" }?.name?.lowercase()
+        return AmountFormat.number(each, false) + (unit?.let { " $it" } ?: " ${main.name.lowercase()}")
     }
 
     /** [recipe] as a drink: its title, linked to it, and marked alcoholic when its ingredients or name say so. */

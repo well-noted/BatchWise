@@ -56,7 +56,9 @@ private val LONG_DAY = DateTimeFormatter.ofPattern("EEEE, d MMM")
 /**
  * Add a recipe to one or more days (cook once, eat over several days), for
  * chosen people and servings. Past days are allowed. A [drink] has no
- * servings: each person counts how many they had on the Day screen.
+ * servings and no meal: it goes on the day as a drink (occasion [io.github.wellnoted.batchwise.data.PlannedDrinks.DRINKS]),
+ * one drink being one serving of its recipe, and each person counts how
+ * many they had on the Day screen.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,7 +76,7 @@ fun AddToWeekDialog(
     val start = Dates.parse(initialDate)
     var week by remember { mutableStateOf(Dates.monday(start)) }
     val days = remember { mutableStateListOf(start) }
-    var occasion by remember { mutableStateOf(initialOccasion) }
+    var occasion by remember { mutableStateOf(if (drink) io.github.wellnoted.batchwise.data.PlannedDrinks.DRINKS else initialOccasion) }
     var choosingPeople by remember { mutableStateOf(false) }
     val servings = remember { mutableStateMapOf<String, Double>().apply { initialAttendees.forEach { put(it.personId, it.servings) } } }
     val people = household.members().ifEmpty { household.people }
@@ -115,8 +117,9 @@ fun AddToWeekDialog(
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             RecipeThumb(imagePath, 64)
                             Column(Modifier.weight(1f)) {
-                                Text(occasions.firstOrNull { it.first == occasion }?.second ?: occasion, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(if (drink) "Drink" else occasions.firstOrNull { it.first == occasion }?.second ?: occasion, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(recipe.title, style = MaterialTheme.typography.titleMedium)
+                                if (drink) io.github.wellnoted.batchwise.data.PlannedDrinks.size(recipe)?.let { Text("One drink: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                         Row(Modifier.fillMaxWidth().clickable { choosingPeople = true }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -127,7 +130,7 @@ fun AddToWeekDialog(
                             )
                             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
                         }
-                        FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!drink) FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             occasions.forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
                         }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +163,7 @@ fun AddToWeekDialog(
                     }
                 }
                 Button(
-                    enabled = servings.isNotEmpty() && days.isNotEmpty() && occasions.any { it.first == occasion },
+                    enabled = servings.isNotEmpty() && days.isNotEmpty() && (drink || occasions.any { it.first == occasion }),
                     onClick = {
                         if (choosingPeople) { choosingPeople = false; return@Button }
                         val attendees = people.filter { it.id in servings }.map { Attendee(it.id, servings.getValue(it.id)) }
@@ -179,3 +182,4 @@ private fun dayLabel(d: LocalDate, today: LocalDate) = when (d) {
     today.minusDays(1) -> "Yesterday"
     else -> LONG_DAY.format(d)
 }
+

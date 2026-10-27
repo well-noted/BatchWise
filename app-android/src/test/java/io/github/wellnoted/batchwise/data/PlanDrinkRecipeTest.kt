@@ -84,4 +84,23 @@ class PlanDrinkRecipeTest {
         assertEquals(294.0, d.intake("pip").kcal, 2.0)
         assertEquals(0.0, d.intake("rowan").kcal)
     }
+
+    @Test
+    fun differentDrinksOnADayEachGetACardAndOneDrinkIsAServing() {
+        val (store, catalog) = setUp()
+        val cider = Recipe("cider", "Pear Cider", 2.0, listOf(RecipeIngredient("Pear cider", quantity = 660.0, unit = MeasureUnit.ML)))
+        store.commit("Cider", listOf(Change.UpsertRecipe(cider)))
+        val pip = listOf(Attendee("pip"))
+        // Added on their own, not with a meal.
+        PlannedDrinks.plan(store, catalog, can, listOf(Planning.entry(day, PlannedDrinks.DRINKS, can.id, pip)))
+        PlannedDrinks.plan(store, catalog, cider, listOf(Planning.entry(day, PlannedDrinks.DRINKS, cider.id, pip)))
+        PlannedDrinks.plan(store, catalog, can, listOf(Planning.entry(day, PlannedDrinks.DRINKS, can.id, pip)))
+        val drinks = store.plannedDrinks(day, day)
+        assertEquals(setOf("Pale Lager Can", "Pear Cider"), drinks.map { it.drink.name }.toSet(), "two drinks, two cards; the same one twice is one card to count")
+        assertTrue(drinks.all { it.occasionId == PlannedDrinks.DRINKS })
+
+        val d = PlannedDrinks.day(store, catalog, day)
+        assertEquals("330 ml", d.sizeEach[drinks.first { it.drink.recipeId == "cider" }.id], "one drink is one serving")
+        assertEquals("350 g", PlannedDrinks.size(can))
+    }
 }
