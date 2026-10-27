@@ -90,7 +90,8 @@ say the same things as this document; software can ignore them.
     "carbohydrate": { "value": 200.0,  "unit": "g" },
     "fat":          { "value": 66.7,   "unit": "g" }
   },
-  "differenceFromTarget": { ... }          // optional: totals minus target, same shape; positive is over
+  "differenceFromTarget": { ... },         // optional: totals minus target, same shape; positive is over
+  "water": { "value": 1750.0, "unit": "ml" } // optional: plain water the person logged that day
 }
 ```
 
@@ -98,6 +99,11 @@ The target is the one the planner portions meals to: the person's daily
 calories and macro split, adjusted for that day (a lighter day, a fast
 day). It's set by the household, not by a clinician. `target` is missing
 when the day's target is zero.
+
+`water` is the plain water the person logged with the water card or an
+assistant, added up for the day. It's missing on days they logged none,
+which doesn't mean they drank none. Water has no nutrients and isn't in
+`totals`; other drinks are items.
 
 `totals` adds up each item's rounded `nutrients`, so it matches the items
 exactly. Items with no known nutrition (`nutrients` missing) add nothing.
@@ -244,7 +250,9 @@ USDA), not lab analysis of the meal.
 
 `MealRecords.toCsv` (and `export_meal_record` with `format: "csv"`) writes
 the same items, one row per meal or drink, without ingredients, days or
-targets. RFC 4180: comma-separated, a header row, fields with commas or
+targets. A day's water is one more row after that day's items, with `kind`
+`water`, `quantity_unit` `ml`, empty nutrient columns and `nutrition_basis`
+`none`. RFC 4180: comma-separated, a header row, fields with commas or
 quotes quoted, CRLF line ends. Columns:
 
 ```
@@ -261,4 +269,4 @@ known. `lower_bound_nutrients` lists the lower-bound nutrients, separated by
 
 - Drinks on the phone: the phone exports meals only until it keeps planned
   drinks and counts. The server's export includes drinks.
-- Water, supplements and medication aren't recorded by BatchWise.
+- Supplements and medication aren't recorded by BatchWise.

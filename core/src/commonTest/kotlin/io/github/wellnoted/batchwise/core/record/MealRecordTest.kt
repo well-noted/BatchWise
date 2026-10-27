@@ -8,6 +8,7 @@ import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.core.household.WaterDay
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
@@ -167,6 +168,26 @@ class MealRecordTest {
         assertEquals(MealRecords.CSV_COLUMNS.joinToString(","), lines[0])
         assertEquals(r.items().size, lines.size - 1)
         assertTrue(lines.any { it.contains("\"Test Diner: burger and fries\"") || it.contains("Test Diner: burger and fries") })
+    }
+
+    @Test
+    fun waterIsPerDayAndOutsideTheTotals() {
+        val water = listOf(WaterDay("sam", "2026-10-21", listOf(250.0, 500.0)), WaterDay("alex", "2026-10-21", listOf(1000.0)))
+        val plain = record()
+        val r = MealRecords.build(
+            "sam", "2026-10-20", "2026-10-23", today = "2026-10-22", household = household, plan = plan, eaten = eaten,
+            drinks = listOf(cider, spritz), drinkCounts = listOf(DrinkCount(cider.id, "sam", 2.0)), inventory = emptyList(),
+            recipes = recipes::get, catalog = Fixtures.catalog, water = water,
+        )
+        assertEquals(Measure(750.0, "ml"), r.days[1].water, "only Sam's own water")
+        assertEquals(null, r.days[0].water, "a day with none logged has none")
+        assertEquals(plain.totals, r.totals, "water has no nutrients")
+        assertEquals(r, MealRecords.fromJson(MealRecords.toJson(r)).copy(generatedAt = r.generatedAt))
+        val lines = MealRecords.toCsv(r).trimEnd().split("\r\n")
+        val row = lines.single { ",water," in it }.split(",")
+        assertEquals(listOf("2026-10-21", "", "water", "Water", "water", "water_log", "750", "ml"), row.take(8))
+        assertEquals(MealRecords.CSV_COLUMNS.size, row.size)
+        assertTrue(lines.indexOfFirst { ",water," in it } < lines.indexOfFirst { it.startsWith("2026-10-22") }, "the water row is with its day")
     }
 
     @Test

@@ -6,6 +6,7 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.core.household.WaterDay
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import kotlinx.serialization.EncodeDefault
@@ -42,6 +43,9 @@ data class HouseholdData(
     /** How many of each planned drink each person had: one record per person and drink. Left out when there are none. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val drinkCounts: List<DrinkCount> = emptyList(),
+    /** The water each person logged, one record per person and day. No calories, no part of anyone's targets. Left out when there's none. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val water: List<WaterDay> = emptyList(),
 )
 
 /** [personId] ate plan entry [entryId], planned for [date] (kept so a day's marks can be found without the entry). */
