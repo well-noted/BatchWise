@@ -29,7 +29,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Recipes made fresh or prepped in bulk, over MCP. Recipes, foods and people are invented. */
+/** Recipes made fresh, ready to eat or prepped in bulk, over MCP. Recipes, foods and people are invented. */
 class PrepToolsTest {
     private val admin = Principal.admin("x", "x")
     private val egg = Food("food:egg", "Egg", Nutrients(kcal = 143.0, proteinG = 12.6, fatG = 9.5, carbsTotalG = 0.7), unitWeightsG = mapOf("item" to 50.0), defaultRole = Role.PROTEIN)
@@ -43,6 +43,7 @@ class PrepToolsTest {
         ),
         tags = setOf("meal:breakfast"),
     )
+    private val kimchi = Food("food:kimchi", "Cabbage kimchi", Nutrients(kcal = 26.0, proteinG = 1.0, fatG = 0.5, carbsTotalG = 4.0))
     private val chili = Recipe(
         "chili", "Test Pinto Bean Chili", 4.0,
         listOf(RecipeIngredient("Pinto beans", beans.id, 900.0, MeasureUnit.G, prep = "drained", role = Role.PROTEIN)),
@@ -53,7 +54,7 @@ class PrepToolsTest {
         runBlocking {
             h.service.submit(admin, "seed", listOf(
                 Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
-                Change.UpsertFood(egg), Change.UpsertFood(bread), Change.UpsertFood(beans),
+                Change.UpsertFood(egg), Change.UpsertFood(bread), Change.UpsertFood(beans), Change.UpsertFood(kimchi),
                 Change.UpsertRecipe(toast), Change.UpsertRecipe(chili),
                 Change.UpsertInventoryItem(InventoryItem("eggs", "Eggs", egg.id, Quantity(12.0, MeasureUnit.ITEM))),
             ))
@@ -100,7 +101,7 @@ class PrepToolsTest {
             assertEquals(PrepStyle.BULK, prep(h, bulkFork))
 
             val bad = call("set_recipe_prep", """{"recipe_id":"egg-toast","prep":"sometimes"}""")
-            assertTrue(bad.isError && "bulk or fresh" in bad.text, bad.text)
+            assertTrue(bad.isError && "bulk, fresh or ready_to_eat" in bad.text, bad.text)
             assertTrue(call("set_recipe_prep", """{"recipe_id":"nope","prep":"fresh"}""").isError)
         }
     }
@@ -184,5 +185,58 @@ class PrepToolsTest {
     fun agentsAreToldWhatFreshMeans() {
         assertTrue("set_recipe_prep prep=fresh" in AssistantService.SYSTEM_PROMPT)
         assertTrue("made to order" in AssistantService.SYSTEM_PROMPT)
+        assertTrue("prep=ready_to_eat" in AssistantService.SYSTEM_PROMPT)
+    }
+
+    @Test
+    fun aSnackFromTheJarIsReadyToEatAndNeverPrepped() {
+        val h = harness()
+        h.run { call, _, _ ->
+            // Saved the way the assistant saved the kimchi: one food, scooped from the jar.
+            val saved = call(
+                "save_recipe",
+                """{"recipe":{"id":"kimchi-snack","title":"Test Kimchi","servings":1,"ingredients":[{"name":"Kimchi","foodId":"food:kimchi","quantity":70,"unit":"G","role":"FIXED"}],"steps":[{"text":"Scoop the kimchi from the jar"},{"text":"Serve cold"}],"tags":["meal:snack"]},"prep":"fresh"}""",
+            )
+            assertFalse(saved.isError, saved.text)
+            assertEquals("ready_to_eat", call("get_recipe", """{"id":"kimchi-snack"}""").obj.str("prepGuess"))
+
+            val set = call("set_recipe_prep", """{"recipe_id":"kimchi-snack","prep":"ready_to_eat"}""")
+            assertFalse(set.isError, set.text)
+            assertEquals("ready_to_eat", set.obj.str("prep"))
+            assertEquals(PrepStyle.READY_TO_EAT, prep(h, "kimchi-snack"))
+            assertEquals("ready_to_eat", call("get_recipe", """{"id":"kimchi-snack"}""").obj.str("prep"))
+            assertFalse("prepGuess" in call("get_recipe", """{"id":"kimchi-snack"}""").obj)
+            assertEquals("unchanged", call("set_recipe_prep", """{"recipe_id":"kimchi-snack","prep":"ready to eat"}""").obj.str("status"))
+            assertTrue(set.obj["result"].toString().contains("ready to eat"), set.text)
+        }
+        runBlocking {
+            h.service.submit(admin, "plan", listOf(
+                Change.UpsertInventoryItem(InventoryItem("jar", "Kimchi", kimchi.id, Quantity(900.0, MeasureUnit.G))),
+                Change.UpsertPlanEntry(PlanEntry.ofRecipe("2026-10-26", "snack1", "kimchi-snack", listOf(Attendee("thomas", amounts = mapOf("0" to Quantity(70.0, MeasureUnit.G)))))),
+                Change.UpsertPlanEntry(PlanEntry.ofRecipe("2026-10-27", "snack1", "kimchi-snack", listOf(Attendee("thomas", amounts = mapOf("0" to Quantity(70.0, MeasureUnit.G)))))),
+                Change.UpsertPlanEntry(PlanEntry.ofRecipe("2026-10-26", "dinner", "chili", listOf(Attendee("thomas")))),
+            ))
+        }
+        h.run { call, _, _ ->
+            val session = call("prep_session", """{"recipe_ids":["kimchi-snack","chili"],"from":"2026-10-26"}""").obj
+            assertEquals(listOf("chili"), session["recipes"]!!.jsonArray.map { it.jsonObject.str("id") })
+            assertFalse("Kimchi" in session.toString(), session.toString())
+
+            // Cooking it boxes nothing; eating it takes it out of the jar.
+            val cooked = call("record_cooking", """{"recipe_ids":["kimchi-snack"],"from":"2026-10-27","to":"2026-10-27","date":"2026-10-26"}""").obj
+            assertEquals(0, cooked["leftovers"]!!.jsonArray.size, cooked.toString())
+            val ate = call("mark_eaten", """{"entry_id":"2026-10-26:snack1:thomas"}""")
+            assertFalse(ate.isError, ate.text)
+        }
+        assertEquals(830.0, h.service.snapshot.data.inventory.single { it.id == "jar" }.quantity!!.amount, 0.01)
+        assertTrue(h.service.snapshot.data.inventory.none { it.isLeftover })
+        assertEquals(listOf("2026-10-26", null), h.service.plan("2026-10-26", "2026-10-27").filter { it.occasionId == "snack1" }.map { it.cookedOn })
+
+        // Logged after the fact with set_meal works the same.
+        h.run { call, _, _ ->
+            val logged = call("set_meal", """{"date":"2026-10-27","occasion":"snack1","people":["thomas"],"recipe_id":"kimchi-snack","eaten":true}""")
+            assertFalse(logged.isError, logged.text)
+        }
+        assertTrue((h.service.snapshot.data.inventory.firstOrNull { it.id == "jar" }?.quantity?.amount ?: 0.0) < 830.0)
     }
 }

@@ -351,10 +351,11 @@ class AssistantService(
             - To put a drink on the day: add_drink, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not. When the user had or will have a drink that isn't tied to a meal, give add_drink only the date and the drink, no occasion; it's a drink, never a meal. One drink is one serving of its recipe.
             - Different drinks get separate cards. The same drink again isn't added twice: count it with set_drink_count. When someone says how many they had, record it with set_drink_count for that person only. get_drinks shows the day's drinks and totals.
 
-            Bulk or fresh:
-            - A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep.
+            Bulk, fresh or ready to eat:
+            - A recipe is prepped in bulk (cooked once and eaten over several days; the default), made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast) or ready to eat (nothing to cook or prepare, like kimchi from the jar or a bought yogurt). get_recipe and search_recipes show which as prep.
             - When the user says a recipe is made to order, cooked on the day, or not something they prep ahead, mark it with set_recipe_prep prep=fresh.
-            - Don't batch a fresh recipe when planning: create_plan gives it one day per cook, so don't stretch it over several days yourself. Prep sessions leave fresh recipes out, and record_cooking never boxes them for later days.
+            - When you save something eaten as it comes (a snack straight from the pack, a piece of fruit), save it with prep=ready_to_eat, or mark it with set_recipe_prep prep=ready_to_eat.
+            - Don't batch a fresh or ready-to-eat recipe when planning: create_plan gives it one day each, so don't stretch it over several days yourself. Prep sessions leave both out, and record_cooking never boxes them for later days. A ready-to-eat recipe comes out of the inventory when it's marked eaten.
 
             Sorting the library into breakfast, main (lunch/dinner), snack and drink:
             - Page through list_uncategorized (limit 50, then offset 50, 100, … until total is reached) and file each page with categorize_recipes, one call per category. Its guesses come from the title; check them against the title.

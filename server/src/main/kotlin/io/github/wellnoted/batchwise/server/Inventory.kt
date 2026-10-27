@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.server
 
 import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
@@ -424,18 +425,21 @@ suspend fun BatchWiseService.markEaten(p: Principal, entryId: String, people: Li
     val s = snapshot
     val entry = s.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("plan entry $entryId; get_plan lists them")
     val summary = (if (eaten) "Ate " else "Didn't eat ") + "${entry.occasionId} on ${entry.date}"
-    return submit(p, summary, markEatenChanges(s, entry, people, eaten))
+    return submit(p, summary, markEatenChanges(s, entry, people, eaten, catalog(s)))
 }
 
-/** [Leftovers.eatenChanges] for each of [people] (default everyone at [entry]) in turn, each seeing the ones before. */
-internal fun markEatenChanges(s: Snapshot, entry: PlanEntry, people: List<String>, eaten: Boolean): List<Change> {
+/**
+ * [Leftovers.eatenChanges] for each of [people] (default everyone at [entry]) in turn, each seeing the ones before.
+ * With [catalog], a ready-to-eat recipe comes out of the inventory as it's eaten.
+ */
+internal fun markEatenChanges(s: Snapshot, entry: PlanEntry, people: List<String>, eaten: Boolean, catalog: FoodCatalog? = null): List<Change> {
     val who = people.ifEmpty { entry.attendees.map { it.personId } }.distinct()
     who.forEach { pid -> require(entry.attendees.any { it.personId == pid }) { "$pid isn't at ${entry.id}" } }
     var state = s
     return who.flatMap { pid ->
         // Re-read the entry, so the cook date the first person's mark set isn't set again.
         val now = state.data.plan.firstOrNull { it.id == entry.id } ?: entry
-        Leftovers.eatenChanges(now, pid, eaten, state).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
+        Leftovers.eatenChanges(now, pid, eaten, state, catalog).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
     }
 }
 

@@ -46,6 +46,20 @@ data class CookSchedule(
 ) {
     /** How long cooking the scheduled steps one after another would take. Compare with [totalMinutes]. */
     val sequentialMinutes: Int get() = tasks.sumOf { it.task.minutes }
+
+    /** Serve-time steps (reheat, garnish): they belong to the meal, not the session. */
+    val atServing: List<CookTask> get() = excluded.filter { it.annotation.phase == Phase.SERVE }
+
+    /**
+     * Overnight steps that come before anything on the timeline for their
+     * recipe, like marinating overnight: they're started the day before.
+     */
+    val dayBefore: List<CookTask> get() = excluded.filter { t -> t.annotation.phase != Phase.SERVE && t.stepIndex < firstScheduled(t.recipeId) }
+
+    /** Overnight steps after a recipe's cooking has begun, like chilling until set: left going after the session. */
+    val overnightAfter: List<CookTask> get() = excluded.filter { t -> t.annotation.phase != Phase.SERVE && t.stepIndex >= firstScheduled(t.recipeId) }
+
+    private fun firstScheduled(recipeId: String) = tasks.filter { it.task.recipeId == recipeId }.minOfOrNull { it.task.stepIndex } ?: Int.MAX_VALUE
 }
 
 /**
