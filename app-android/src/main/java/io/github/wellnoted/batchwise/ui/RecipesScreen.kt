@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
+import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.RecipeSummary
 import java.io.File
 
@@ -53,7 +54,10 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
     var needsMatching by rememberSaveable { mutableStateOf(false) }
     var showVariants by rememberSaveable { mutableStateOf(false) }
     // Picking for a slot starts on that meal's category; "All" still lets you pick, say, a snack for lunch.
-    var category by rememberSaveable { mutableStateOf(pick?.let { p -> MealCategory.entries.firstOrNull { p.occasionId in it.occasions } }) }
+    // Adding a drink on its own starts on Drinks.
+    var category by rememberSaveable {
+        mutableStateOf(pick?.let { p -> if (p.occasionId == PlannedDrinks.DRINKS) MealCategory.DRINK else MealCategory.entries.firstOrNull { p.occasionId in it.occasions } })
+    }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
 
     val list = all?.first
