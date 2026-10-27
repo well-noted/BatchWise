@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.Balance
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Notifications
@@ -179,6 +180,7 @@ private fun Inbox.Kind.icon(): ImageVector = when (this) {
     Inbox.Kind.CHECK -> Icons.Outlined.FactCheck
     Inbox.Kind.NAME -> Icons.Outlined.Label
     Inbox.Kind.PROPOSAL -> Icons.Outlined.FactCheck
+    Inbox.Kind.CALORIES -> Icons.Outlined.Balance
 }
 
 /** Everything the kitchen wants from you. Tapping one marks it read and goes to it. */
@@ -207,7 +209,7 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
                     SectionCard(title) {
                         list.forEachIndexed { i, n ->
                             if (i > 0) HorizontalDivider(Modifier.padding(start = 64.dp))
-                            NoticeRow(n, unread = n.id !in read) {
+                            NoticeRow(n, unread = n.id !in read, onDismiss = { scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }) {
                                 scope.launch {
                                     withContext(Dispatchers.IO) { Inbox.markRead(c.store, listOf(n.id), notices.map { it.id }) }
                                     onOpen(n.target)
@@ -222,7 +224,7 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
 }
 
 @Composable
-private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onClick: () -> Unit) {
+private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onDismiss: () -> Unit = {}, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -237,7 +239,8 @@ private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onClick: () -> Unit) {
             n.personName?.let { Text("For $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
         }
         if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (n.dismissable) TextButton(onClick = onDismiss) { Text("Not now") }
+        else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

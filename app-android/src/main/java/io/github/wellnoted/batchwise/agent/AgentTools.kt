@@ -1,6 +1,10 @@
 package io.github.wellnoted.batchwise.agent
 
 import io.github.wellnoted.batchwise.data.AppCatalog
+import io.github.wellnoted.batchwise.data.Balance
+import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.planning.BalanceSettings
+import io.github.wellnoted.batchwise.core.planning.Balancing
 import io.github.wellnoted.batchwise.data.Matching
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.core.household.Attendee
@@ -92,8 +96,19 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
 
     val specs: List<ToolSpec> = listOf(
         spec(
-            "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
+            "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, calorie balancing (on or off, and today's balanced target when it's on), and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
         ) {},
+        spec(
+            "set_balancing",
+            "Calorie balancing for one person: when it's on, a day they go over (or under) their target is evened out over the coming days by making their portions smaller (or bigger), so their average stays on target. " +
+                "Only portion sizes change, never recipes or batches. Off unless the person asks for it. With only person_id it shows their balancing, including whether they've been running over for two weeks " +
+                "(then gently suggest working their calories out again in their profile).",
+        ) {
+            str("person_id", "Whose balancing (get_household lists people)", required = true)
+            bool("on", "Turn it on or off")
+            int("spread_days", "How many coming days share a day's difference: ${BalanceSettings.MIN_SPREAD} to ${BalanceSettings.MAX_SPREAD} (default ${BalanceSettings.DEFAULT_SPREAD})")
+            int("lowest_percent", "The lowest a day's target goes, as % of the normal target: 0 to ${BalanceSettings.MAX_LOWEST} (default ${BalanceSettings.DEFAULT_LOWEST}). A day never goes above ${BalanceSettings.HIGHEST_PERCENT}%.")
+        },
         spec("search_recipes", "Find dishes by words in the title or ingredients, one result per dish with its other versions listed. Use it before saving a new recipe, to reuse an existing one when it clearly matches.") {
             str("query", "Words to look for, e.g. 'lentil soup' or 'chicken rice'", required = true); int("limit", "Max results (default 10)")
             str("category", "Only this category: breakfast, main (lunch/dinner) or snack")
@@ -104,7 +119,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("categorize_recipes", "File dishes under breakfast, main (lunch/dinner) or snack. Applies to every version of each dish. It only decides where a dish shows when browsing: any recipe can still be planned for any meal and is portioned for that meal.") {
             strArray("recipe_ids", "Recipe ids", required = true); str("category", "breakfast, main or snack; 'none' goes back to the title guess", required = true)
         },
-        spec("get_recipe", "A recipe's ingredients and steps. With people, also each person's portion scaled to their target for that date and occasion, with its nutrition.") {
+        spec("get_recipe", "A recipe's ingredients and steps. With people, also each person's portion scaled to their target for that date and occasion, with its nutrition. A person with calorie balancing on gets a portion for their balanced target, and normalTargetKcal and balancing say what it would have been and why.") {
             str("id", "Recipe id", required = true); strArray("people", "Person ids"); str("date", "yyyy-MM-dd (default today)"); str("occasion", "Occasion id (default dinner)")
         },
         spec("search_foods", "Search the food database (USDA plus household foods) for a food id to use in a recipe ingredient. Returns calories and macros per 100 g.") {
@@ -296,6 +311,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     fun execute(name: String, input: JsonObject): ToolOutcome = try {
         when (name) {
             "get_household" -> household()
+            "set_balancing" -> setBalancing(input)
             "search_recipes" -> searchRecipes(input)
             "list_uncategorized" -> listUncategorized(input)
             "categorize_recipes" -> categorize(input)
@@ -326,7 +342,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     .getOrElse { throw ToolInputError(it.message ?: "couldn't record that") }
                 val now = store.planEntry(entry.id)!!
                 val nutrients = runCatching {
-                    PlanCalculator(store.household() ?: error("no household"), store::recipe, catalog)
+                    Balance.calculator(store, catalog, store.household() ?: error("no household"))
                         .portions(now.copy(attendees = now.attendees.filter { it.personId == person }))?.portions?.firstOrNull()
                         ?.let { p -> p.solution.rounded(servings = p.attendee.servings, amounts = p.attendee.amounts) }
                 }.getOrNull()
@@ -422,6 +438,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     private fun household(): ToolOutcome {
         val h = store.household() ?: throw ToolInputError("no household set up yet")
         val today = java.time.LocalDate.now().toString()
+        val balances = Balance.forHousehold(store, catalog, h, today)
         return ToolOutcome(buildJsonObject {
             put("today", today)
             putJsonArray("people") {
@@ -433,10 +450,47 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                         put("macroProfile", p.macroProfile.name)
                         putJsonArray("restrictions") { p.restrictions.forEach { r -> add("${r.rule.name} (${r.severity.name.lowercase()})") } }
                         putJsonArray("occasionsToday") { h.templateFor(p.id, today).occasions.forEach { o -> add("${o.id}: ${o.label}") } }
+                        p.suggestedKcal()?.let { put("suggestedKcal", it.roundToInt()) }
+                        if (p.kind == PersonKind.MEMBER) putJsonObject("balancing") {
+                            val b = p.balancing.normalized()
+                            put("on", b.enabled); put("spreadDays", b.spread); put("lowestPercent", b.lowestPercent); put("highestPercent", BalanceSettings.HIGHEST_PERCENT)
+                            balances[p.id]?.let { r ->
+                                r.day(today)?.let { d -> put("todayKcal", d.kcal.roundToInt()); put("todayNormalKcal", d.baseKcal.roundToInt()) }
+                                r.ahead?.let { put("ahead", it.text()) }
+                            }
+                        }
                     })
                 }
             }
         }, "Read the household")
+    }
+
+    private fun setBalancing(a: JsonObject): ToolOutcome {
+        val pid = a.str("person_id")
+        val person = store.household()?.person(pid) ?: throw ToolInputError("no person $pid; get_household lists people")
+        val spread = a.int("spread_days")?.also { if (it !in BalanceSettings.MIN_SPREAD..BalanceSettings.MAX_SPREAD) throw ToolInputError("spread_days is ${BalanceSettings.MIN_SPREAD} to ${BalanceSettings.MAX_SPREAD}") }
+        val lowest = a.int("lowest_percent")?.also { if (it !in 0..BalanceSettings.MAX_LOWEST) throw ToolInputError("lowest_percent is 0 to ${BalanceSettings.MAX_LOWEST}") }
+        val on = (a["on"] as? JsonPrimitive)?.booleanOrNull
+        val was = person.balancing
+        val next = was.copy(enabled = on ?: was.enabled, spreadDays = spread ?: was.spreadDays, lowestPercent = lowest ?: was.lowestPercent).normalized()
+        val undo = Balance.set(store, pid, next)
+        val today = java.time.LocalDate.now().toString()
+        val r = Balance.forPerson(store, catalog, pid, today)
+        val preview = if (next.enabled) null else Balance.forPerson(store, catalog, pid, today, next.copy(enabled = true))
+        return ToolOutcome(buildJsonObject {
+            put("status", if (undo == null) "unchanged" else "applied")
+            put("on", next.enabled); put("spreadDays", next.spread); put("lowestPercent", next.lowestPercent); put("highestPercent", BalanceSettings.HIGHEST_PERCENT)
+            put("normalKcal", person.dailyKcal().roundToInt())
+            r?.day(today)?.let { d -> put("todayKcal", (if (next.enabled) d.kcal else d.baseKcal).roundToInt()); put("todayNormalKcal", d.baseKcal.roundToInt()) }
+            r?.ahead?.takeIf { next.enabled }?.let { put("ahead", it.text()) }
+            preview?.ahead?.let { put("wouldBe", it.text()) }
+            put("runningOver", r?.runningOver == true)
+            person.suggestedKcal()?.let { put("suggestedKcal", it.roundToInt()) }
+        }, when {
+            undo == null -> "Read ${person.name}'s calorie balancing"
+            next.enabled != was.enabled -> "Turned ${if (next.enabled) "on" else "off"} calorie balancing for ${person.name}"
+            else -> "Changed calorie balancing for ${person.name}"
+        }, undo)
     }
 
     private fun searchRecipes(a: JsonObject): ToolOutcome {
@@ -492,10 +546,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val people = a.strings("people")
         val date = a.strOrNull("date")?.let(::requireIsoDate) ?: java.time.LocalDate.now().toString()
         val occasion = a.strOrNull("occasion") ?: "dinner"
+        val household = store.household()
         val portions = if (people.isEmpty()) null else runCatching {
-            PlanCalculator(store.household() ?: error("no household"), store::recipe, catalog)
+            Balance.calculator(store, catalog, household ?: error("no household"))
                 .portions(PlanEntry("preview", date, occasion, MealSource.FromRecipe(r.id), people.map { Attendee(it) }))
         }.getOrNull()
+        val plain = household?.let { PlanCalculator(it, store::recipe, catalog) }
         return ToolOutcome(buildJsonObject {
             put("recipe", AppJson.encodeToJsonElement(Recipe.serializer(), r))
             if (people.isNotEmpty()) putJsonArray("portions") {
@@ -503,6 +559,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     val rp = p.solution.rounded(servings = p.attendee.servings, amounts = p.attendee.amounts)
                     add(buildJsonObject {
                         put("personId", p.attendee.personId); nutrients(rp.nutrients); put("targetKcal", p.target.kcal.roundToInt())
+                        val normal = plain?.targetFor(p.attendee.personId, date, occasion)?.kcal
+                        if (normal != null && kotlin.math.abs(normal - p.target.kcal) >= Balancing.SHOW_FROM_KCAL) {
+                            val change = p.target.kcal - normal
+                            put("normalTargetKcal", normal.roundToInt())
+                            put("balancing", "Calorie balancing: ${kotlin.math.abs(change).roundToInt()} kcal ${if (change < 0) "less" else "more"} at this meal, because they went ${if (change < 0) "over" else "under"} on earlier days. Only the portion size changes; the recipe and the batch are the same.")
+                        }
                         putJsonArray("ingredients") { rp.lines.forEach { l -> add((l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name) } }
                     })
                 } ?: add(buildJsonObject { put("note", "This recipe can't be portioned yet: its ingredients need foods.") })
@@ -977,7 +1039,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val people = a.strings("people").ifEmpty { entry.attendees.map { it.personId } }
         people.forEach { pid -> if (entry.attendees.none { it.personId == pid }) throw ToolInputError("$pid isn't at that meal") }
         // One logged change per person, as when each taps Eaten; the last one is offered for undo.
-        val undo = people.map { pid -> store.setEaten(entry, pid, eaten) }.lastOrNull()
+        val undo = people.map { pid -> Balance.setEaten(store, catalog, entry, pid, eaten) }.lastOrNull()
         return ToolOutcome(
             buildJsonObject { put("status", "applied"); put("people", buildJsonArray { people.forEach { add(it) } }); put("eaten", eaten) },
             (if (eaten) "Ate " else "Hadn't eaten ") + "${entry.occasionId} on ${entry.date}", undo,

@@ -9,6 +9,7 @@ import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.macros.MacroTarget
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.planning.BalanceResult
 import io.github.wellnoted.batchwise.core.scaling.rounded
 
 /** One planned meal as the Day and Week screens show it. */
@@ -44,16 +45,20 @@ class PlanView(
     val favorites: Set<String>,
     /** The member this phone belongs to ([ThisPhone]), whose day and portions come first. */
     val me: String? = null,
+    /** Calorie balancing for the members who have it on: their targets and portions follow it. */
+    val balances: Map<String, BalanceResult> = emptyMap(),
 ) {
     fun on(date: IsoDate) = entries.filter { it.entry.date == date }
 
     fun avatar(personId: String): String = avatars[personId] ?: defaultAvatar(household, personId)
 
-    /** A person's target for the whole day, from their day template. */
+    /** A person's target for the whole day, from their day template and calorie balancing. */
     fun dayTarget(personId: String, date: IsoDate): MacroTarget? {
         val p = household.person(personId) ?: return null
         val t = household.templateFor(personId, date)
-        return p.dailyTarget() * t.kcalMultiplier
+        val f = balances[personId]?.factor(date) ?: 1.0
+        val daily = if (f == 1.0) p.dailyTarget() else p.macroProfile.target(p.dailyKcal() * f, p.body?.weightKg)
+        return daily * t.kcalMultiplier
     }
 
     /** What a person has marked eaten on a date, summed. */
@@ -80,7 +85,10 @@ class PlanView(
 
         fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate): PlanView {
             val household = store.household() ?: Household()
-            val calc = PlanCalculator(household, store::recipe, catalog)
+            // Portions on the plate follow calorie balancing for those who have it on.
+            val balances = Balance.forHousehold(store, catalog, household)
+            val calc = if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog)
+            else io.github.wellnoted.batchwise.core.planning.Balancing.calculator(household, store::recipe, catalog, balances)
             val raw = store.planEntries(from, to)
             val firstDay = raw.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapValues { (_, es) -> es.minOf { it.date } }
             val views = raw.map { e ->
@@ -106,7 +114,7 @@ class PlanView(
                     logged = external != null,
                 )
             }
-            return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites(), ThisPhone.personId(store, household))
+            return PlanView(household, from, to, views, store.avatars(), store.eaten(from, to), store.favorites(), ThisPhone.personId(store, household), balances)
         }
     }
 }

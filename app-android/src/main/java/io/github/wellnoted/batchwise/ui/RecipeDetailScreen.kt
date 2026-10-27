@@ -73,7 +73,6 @@ import io.github.wellnoted.batchwise.core.household.AttendeePortion
 import io.github.wellnoted.batchwise.core.household.EntryPortions
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
-import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -166,7 +165,9 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
-    val calc = PlanCalculator(household, store::recipe, catalog)
+    // Portions on the plate follow calorie balancing for those who have it on; the week's batch and its split don't.
+    val calc = io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household)
+    val batchCalc = io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog)
     val problems = mutableListOf<PlanProblem>()
     val group = store.recipeIndex().groupOf(recipe.id)
     val category = group?.category ?: MealCategory.of(recipe.tags, recipe.title)
@@ -187,7 +188,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
             // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
             val servings = if (recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH) mine.first().attendees.first { it.personId == p.id }.servings
             else mine.sumOf { e -> e.attendees.first { it.personId == p.id }.servings }
-            val portion = if (portionable) runCatching { calc.portions(mine.first().copy(attendees = listOf(Attendee(p.id))))?.portions?.firstOrNull() }.getOrNull() else null
+            val portion = if (portionable) runCatching { batchCalc.portions(mine.first().copy(attendees = listOf(Attendee(p.id))))?.portions?.firstOrNull() }.getOrNull() else null
             PersonWeek(p.id, mine.map { it.date }.distinct(), servings.roundToInt().coerceAtLeast(1), portion)
         }
     } else {
@@ -206,7 +207,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
                 else "${p.name} (${r.rule.name}${if (r.severity == io.github.wellnoted.batchwise.core.food.Severity.ALLERGY) " allergy" else ""}): ${hits.joinToString()}"
             }
         },
-        household.members().associate { p -> p.id to (calc.targetFor(p.id, date, occasionId)?.kcal ?: 1.0) },
+        household.members().associate { p -> p.id to (batchCalc.targetFor(p.id, date, occasionId)?.kcal ?: 1.0) },
         group?.takeIf { it.size > 1 }?.let { g -> RecipeGroups.labels(g, store::recipe) }.orEmpty(),
         category,
         (group?.categorySet ?: MealCategory.tagged(recipe.tags)) != null,

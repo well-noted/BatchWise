@@ -603,7 +603,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
      * Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone.
      * A meal cooked ahead takes its container out of the fridge too (core's [Leftovers.eatenChanges]); unmarking puts it back.
      */
-    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? {
+    /** [share] is how much of a container the serving is when it comes from a box (calorie balancing; see [Balance.setEaten]). */
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean, share: Double = 1.0): Long? {
         // The stored entry, so a cook since the screen loaded counts.
         val current = planEntry(entry.id) ?: entry
         val snapshot = Snapshot(
@@ -615,7 +616,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             ),
         )
         // Core also marks a never-cooked recipe meal cooked that day, so its ingredients leave the shopping list.
-        val changes = Leftovers.eatenChanges(current, personId, on, snapshot)
+        val changes = Leftovers.eatenChanges(current, personId, on, snapshot, share)
         val fromContainer = changes.any { it is Change.AdjustInventory || it is Change.DeleteInventoryItem }
         val container = if (fromContainer) if (on) " from a container" else ", container back" else ""
         return commit((if (on) "Ate ${current.occasionId} on ${current.date}" else "Hadn't eaten ${current.occasionId} on ${current.date}") + container, changes)

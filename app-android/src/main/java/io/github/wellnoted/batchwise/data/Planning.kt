@@ -114,7 +114,7 @@ object Planning {
         val household = store.household() ?: return null
         val me = entry.attendees.firstOrNull { it.personId == personId } ?: return null
         val portion = runCatching {
-            io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog).portions(entry.copy(attendees = listOf(me)))
+            Balance.calculator(store, catalog, household).portions(entry.copy(attendees = listOf(me)))
         }.getOrNull()?.portions?.firstOrNull() ?: return null
         return portion.solution.rounded(servings = me.servings).lines.mapIndexed { i, l ->
             PortionLine(PortionAmounts.key(i), l.name, l.quantity, me.amounts[PortionAmounts.key(i)])
