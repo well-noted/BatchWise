@@ -3,26 +3,62 @@ package io.github.wellnoted.batchwise.ui
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Accessibility
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.RestaurantMenu
+import androidx.compose.material.icons.filled.Scale
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Summarize
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +67,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import io.github.wellnoted.batchwise.core.household.Household
@@ -53,14 +94,27 @@ import kotlin.math.roundToInt
 
 private val WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
+/** The settings icons' circle colours: one per kind of setting, the same in light and dark. */
+internal object Tint {
+    val Green = Color(0xFF4CAF6A)
+    val Blue = Color(0xFF3D8BF2)
+    val Purple = Color(0xFF8A63E8)
+    val Orange = Color(0xFFF07F3C)
+    val Teal = Color(0xFF1FA59A)
+    val Pink = Color(0xFFE0567A)
+    val Amber = Color(0xFFE5A23A)
+    val Sky = Color(0xFF2FA6D8)
+    val Grey = Color(0xFF7D8590)
+}
+
 /** The groups on the Settings screen, each opening its own screen. */
-enum class SettingsCategory(val route: String, val title: String, val description: String) {
-    Household("settings/household", "Household", "The people, whose phone this is, and leftovers"),
-    Recipes("settings/recipes", "Recipes and food", "Import recipes, stores and products, and ingredient matches"),
-    Assistants("settings/assistants", "Assistants", "Which assistant to use, its keys, and approving its changes"),
-    Display("settings/display", "Display", "Appearance, accessibility and measurements"),
-    Sync("settings/sync", "Sync and history", "Server sync, and every change with undo"),
-    Advanced("settings/advanced", "Advanced", "Tools for checking how the app works"),
+enum class SettingsCategory(val route: String, val title: String, val description: String, val icon: ImageVector, val tint: Color) {
+    Household("settings/household", "Household", "The people, whose phone this is, and leftovers", Icons.Filled.Groups, Tint.Green),
+    Recipes("settings/recipes", "Recipes and food", "Import recipes, stores and products, and ingredient matches", Icons.Filled.RestaurantMenu, Tint.Orange),
+    Assistants("settings/assistants", "Assistants", "Which assistant to use, its keys, and approving its changes", Icons.Filled.AutoAwesome, Tint.Purple),
+    Display("settings/display", "Display", "Appearance, accessibility and measurements", Icons.Filled.Palette, Tint.Teal),
+    Sync("settings/sync", "Sync and history", "Server sync, and every change with undo", Icons.Filled.Sync, Tint.Blue),
+    Advanced("settings/advanced", "Advanced", "Tools for checking how the app works", Icons.Filled.Build, Tint.Grey),
 }
 
 /** Where each settings row goes. One set of these is shared by every settings screen. */
@@ -89,23 +143,99 @@ private fun rememberPhoneInfo() = rememberQuery { PhoneInfo(store.household(), s
 
 private fun Household.avatar(avatars: Map<String, String>, p: Person) = avatars[p.id] ?: PlanView.defaultAvatar(this, p.id)
 
+/**
+ * A settings screen: a large title that shrinks into the bar as the list
+ * scrolls, over the page's own shade, with the rows in [content].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingRow(headline: String, description: String, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(headline) },
-        supportingContent = { Text(description) },
-        modifier = Modifier.clickable(onClick = onClick),
-    )
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium)
+private fun SettingsPage(title: String, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            LargeTopAppBar(
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") } },
+                scrollBehavior = scroll,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            )
+        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 24.dp), content = content)
+    }
 }
 
 /**
- * Settings: this phone's person at the top (their preferences), Export under
- * it, then the groups. With no one picked for the phone, the top row asks who it is.
+ * A rounded block of settings rows. Switch rows inside take the card's shade,
+ * so they sit on it like the rest.
+ */
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+    ) {
+        MaterialTheme(colorScheme = cs.copy(surface = cs.surfaceContainer)) {
+            Column(Modifier.padding(vertical = 6.dp), content = content)
+        }
+    }
+}
+
+/** The line between two rows of a group, starting after the icons. */
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(Modifier.padding(start = 72.dp, end = 20.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+}
+
+/** A white icon in a coloured circle, at the start of a settings row. */
+@Composable
+private fun RowIcon(icon: ImageVector, tint: Color) {
+    Surface(Modifier.size(40.dp), shape = CircleShape, color = tint) {
+        Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp), tint = Color.White) }
+    }
+}
+
+/** A settings row with an on/off switch at its end; tapping anywhere on it flips the switch. */
+@Composable
+internal fun SettingSwitch(icon: ImageVector, tint: Color, headline: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowIcon(icon, tint)
+        Column(Modifier.padding(start = 16.dp, end = 12.dp).weight(1f)) {
+            Text(headline, style = MaterialTheme.typography.titleMedium)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked, onChange, enabled = enabled)
+    }
+}
+
+@Composable
+private fun SettingRow(icon: ImageVector, tint: Color, headline: String, description: String? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = if (description == null) 14.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowIcon(icon, tint)
+        Column(Modifier.padding(start = 16.dp).weight(1f)) {
+            Text(headline, style = MaterialTheme.typography.titleMedium)
+            description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+/**
+ * Settings: this phone's person at the top in their own card (their
+ * preferences), Export under it, then the groups. With no one picked for the
+ * phone, the top card asks who it is.
  */
 @Composable
 fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
@@ -115,36 +245,74 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     var exportingMeals by remember { mutableStateOf(false) }
     var exportingRecipes by remember { mutableStateOf(false) }
     val hasDebug = remember { debugTools(context) != null }
-    ScreenScaffold("Settings", onBack) { pad ->
-        val (h, avatars, me) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+    val loaded = info
+    SettingsPage("Settings", onBack) {
+        if (loaded == null) {
+            item { Loading() }
+            return@SettingsPage
+        }
+        val (h, avatars, me) = loaded
         val person = me?.let { h?.person(it) }
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item {
-                if (h != null && person != null) ListItem(
-                    leadingContent = { Avatar(h.avatar(avatars, person), 48) },
-                    headlineContent = { Text(person.name, style = MaterialTheme.typography.titleMedium) },
-                    supportingContent = { Text("%,d kcal · %s".format(person.dailyKcal().roundToInt(), person.macroProfile.name)) },
-                    modifier = Modifier.clickable { go.preferences(person.id) },
-                ) else ListItem(
-                    leadingContent = { Icon(Icons.Outlined.AccountCircle, null, Modifier.padding(4.dp)) },
-                    headlineContent = { Text("Who is this phone for?", style = MaterialTheme.typography.titleMedium) },
-                    supportingContent = { Text("Pick a person so their day, their portions and their preferences come first") },
-                    modifier = Modifier.clickable { choosingMe = true },
-                )
-                HorizontalDivider()
-                SectionTitle("Export")
-                SettingRow("Export my meals", "What was eaten over a range of days, as a file for a doctor, a dietitian or their software") { exportingMeals = true }
-                SettingRow("Export recipes", "Every recipe as a file another phone with BatchWise can open") { exportingRecipes = true }
-                HorizontalDivider()
-            }
-            items(SettingsCategory.entries.filter { it != SettingsCategory.Advanced || hasDebug }) { cat ->
-                SettingRow(cat.title, cat.description) { go.category(cat) }
-                HorizontalDivider()
+        item { ProfileCard(h, person, avatars) { if (person != null) go.preferences(person.id) else choosingMe = true } }
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.Summarize, Tint.Amber, "Export my meals", "What was eaten, as a file for a doctor or a dietitian") { exportingMeals = true }
+                GroupDivider()
+                SettingRow(Icons.Filled.IosShare, Tint.Pink, "Export recipes", "Every recipe, for another phone with BatchWise") { exportingRecipes = true }
             }
         }
-        if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
-        if (exportingMeals) ExportMealsDialog(h, me) { exportingMeals = false }
-        if (exportingRecipes) ShareRecipesDialog(null) { exportingRecipes = false }
+        val groups = listOf(
+            listOf(SettingsCategory.Household, SettingsCategory.Recipes),
+            listOf(SettingsCategory.Assistants, SettingsCategory.Sync),
+            listOf(SettingsCategory.Display) + if (hasDebug) listOf(SettingsCategory.Advanced) else emptyList(),
+        )
+        groups.forEach { cats ->
+            item {
+                SettingsGroup {
+                    cats.forEachIndexed { i, cat ->
+                        if (i > 0) GroupDivider()
+                        SettingRow(cat.icon, cat.tint, cat.title) { go.category(cat) }
+                    }
+                }
+            }
+        }
+    }
+    val (h, avatars, me) = loaded ?: return
+    if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
+    if (exportingMeals) ExportMealsDialog(h, me) { exportingMeals = false }
+    if (exportingRecipes) ShareRecipesDialog(null) { exportingRecipes = false }
+}
+
+/** This phone's person, large, with their avatar: opens their preferences. */
+@Composable
+private fun ProfileCard(h: Household?, person: Person?, avatars: Map<String, String>, onClick: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 24.dp, end = 16.dp, top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                if (h != null && person != null) {
+                    Text(person.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "%,d kcal · %s".format(person.dailyKcal().roundToInt(), person.macroProfile.name.lowercase().replaceFirstChar { it.uppercase() }),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("Your preferences", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Text("Who is this phone for?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Pick a person so their day, their portions and their preferences come first",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (h != null && person != null) Avatar(h.avatar(avatars, person), 72, Modifier.padding(start = 12.dp))
+            else Surface(Modifier.padding(start = 12.dp).size(72.dp), shape = CircleShape, color = Tint.Sky) {
+                Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Person, null, Modifier.size(40.dp), tint = Color.White) }
+            }
+        }
     }
 }
 
@@ -155,11 +323,12 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
 @Composable
 fun PreferencesScreen(personId: String, onBack: () -> Unit, go: SettingsNav) {
     PersonScreen(personId, onBack, title = "Your preferences") {
-        HorizontalDivider()
-        SectionTitle("Day to day")
-        SettingRow("Calorie balancing", "After a big day, smaller portions for the next few days, so it evens out") { go.balancing(personId) }
-        SettingRow("Water", "The water card on the Day screen: on or off, daily goal, glass and bottle sizes") { go.water(personId) }
-        DrinkSettings()
+        SettingsGroup {
+            SettingRow(Icons.Filled.Scale, Tint.Orange, "Calorie balancing", "After a big day, smaller portions for the next few days, so it evens out") { go.balancing(personId) }
+            GroupDivider()
+            SettingRow(Icons.Filled.WaterDrop, Tint.Sky, "Water", "The water card on the Day screen: on or off, daily goal, glass and bottle sizes") { go.water(personId) }
+        }
+        SettingsGroup { DrinkSettings() }
     }
 }
 
@@ -167,40 +336,50 @@ fun PreferencesScreen(personId: String, onBack: () -> Unit, go: SettingsNav) {
 fun HouseholdSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     val info by rememberPhoneInfo()
     var choosingMe by remember { mutableStateOf(false) }
-    ScreenScaffold(SettingsCategory.Household.title, onBack) { pad ->
-        val (h, avatars, me) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            items(ThisPhone.firstPeople(h?.members().orEmpty(), me), key = { it.id }) { p ->
-                ListItem(
-                    leadingContent = { Avatar(h!!.avatar(avatars, p), 40) },
-                    headlineContent = { Text(p.name + if (p.id == me) "  ·  this phone" else "", fontWeight = if (p.id == me) androidx.compose.ui.text.font.FontWeight.SemiBold else null) },
-                    supportingContent = {
-                        Text(
-                            "${p.dailyKcal().roundToInt()} kcal · ${p.macroProfile.name} · ${h!!.dayTemplates.firstOrNull { it.id == (h.schedules[p.id]?.defaultTemplateId ?: "standard") }?.name ?: "Standard"}" +
-                                if (p.restrictions.isNotEmpty()) " · " + p.restrictions.joinToString { it.rule.name } else "",
-                        )
-                    },
+    val loaded = info
+    SettingsPage(SettingsCategory.Household.title, onBack) {
+        if (loaded == null) {
+            item { Loading() }
+            return@SettingsPage
+        }
+        val (h, avatars, me) = loaded
+        item {
+            SettingsGroup {
+                ThisPhone.firstPeople(h?.members().orEmpty(), me).forEach { p ->
                     // This phone's person gets their whole preferences page; everyone else their own page.
-                    modifier = Modifier.clickable { if (p.id == me) go.preferences(p.id) else go.person(p.id) },
-                )
+                    Row(
+                        Modifier.fillMaxWidth().clickable { if (p.id == me) go.preferences(p.id) else go.person(p.id) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Avatar(h!!.avatar(avatars, p), 40)
+                        Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                            Text(p.name + if (p.id == me) "  ·  this phone" else "", style = MaterialTheme.typography.titleMedium, fontWeight = if (p.id == me) FontWeight.SemiBold else null)
+                            Text(
+                                "${p.dailyKcal().roundToInt()} kcal · ${p.macroProfile.name} · ${h.dayTemplates.firstOrNull { it.id == (h.schedules[p.id]?.defaultTemplateId ?: "standard") }?.name ?: "Standard"}" +
+                                    if (p.restrictions.isNotEmpty()) " · " + p.restrictions.joinToString { it.rule.name } else "",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    GroupDivider()
+                }
+                SettingRow(Icons.Filled.PersonAdd, Tint.Green, "Add a person") { go.person(null) }
             }
-            item {
-                ListItem(headlineContent = { Text("Add a person", color = MaterialTheme.colorScheme.primary) }, modifier = Modifier.clickable { go.person(null) })
-                HorizontalDivider()
-                ListItem(
-                    headlineContent = { Text("This phone belongs to") },
-                    supportingContent = {
-                        Text(h?.person(me ?: "")?.name?.let { "$it: their day opens first, Eaten marks are theirs, and their portion leads each recipe's nutrients" }
-                            ?: "No one (a shared phone). Pick a person so their day and portions come first.")
-                    },
-                    modifier = Modifier.clickable { choosingMe = true },
-                )
-                HorizontalDivider()
+        }
+        item {
+            SettingsGroup {
+                SettingRow(
+                    Icons.Filled.Smartphone, Tint.Blue, "This phone belongs to",
+                    h?.person(me ?: "")?.name?.let { "$it: their day opens first, Eaten marks are theirs, and their portion leads each recipe's nutrients" }
+                        ?: "No one (a shared phone). Pick a person so their day and portions come first.",
+                ) { choosingMe = true }
+                GroupDivider()
                 ShowEveryonesLeftoversSetting()
             }
         }
-        if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
     }
+    val (h, avatars, me) = loaded ?: return
+    if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
 }
 
 private data class RecipesInfo(
@@ -218,16 +397,17 @@ fun RecipesSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
             Dates.monday(Dates.today()).let { mon -> RangeList.build(store, catalog, mon.toString(), mon.plusDays(6).toString()).needsLinks.size },
         )
     }
-    ScreenScaffold(SettingsCategory.Recipes.title, onBack) { pad ->
-        val (recipes, review, needsLinks) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item {
-                SettingRow("Import recipes", "From a web page, a BatchWise recipe file, or another app's export file. $recipes recipes on this phone", go.import)
-                HorizontalDivider()
-                SettingRow("Stores & products", "Your stores, what to buy for each food, and what you have at home", go.products)
-                HorizontalDivider()
+    val loaded = info
+    SettingsPage(SettingsCategory.Recipes.title, onBack) {
+        val (recipes, review, needsLinks) = loaded ?: return@SettingsPage item { Loading() }
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.Download, Tint.Orange, "Import recipes", "From a web page, a BatchWise recipe file, or another app's export file. $recipes recipes on this phone", go.import)
+                GroupDivider()
+                SettingRow(Icons.Filled.Storefront, Tint.Green, "Stores & products", "Your stores, what to buy for each food, and what you have at home", go.products)
+                GroupDivider()
                 SettingRow(
-                    "Ingredient matches",
+                    Icons.Filled.Link, Tint.Purple, "Ingredient matches",
                     listOfNotNull(
                         if (review == 0) null else "$review names need a food",
                         if (needsLinks == 0) null else "$needsLinks planned recipe${if (needsLinks == 1) " needs" else "s need"} ingredient links",
@@ -246,25 +426,27 @@ private fun rememberServer() = rememberQuery { store.meta(SyncClient.META_URL).t
 @Composable
 fun AssistantsSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     val server by rememberServer()
-    ScreenScaffold(SettingsCategory.Assistants.title, onBack) { pad ->
-        val connected = (server ?: return@ScreenScaffold Loading(Modifier.padding(pad))).isNotEmpty()
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item {
-                SettingRow("Assistant", "Claude, OpenAI, Gemini or Ollama with your API key, or your subscription through your computer", go.assistant)
-                HorizontalDivider()
+    val loaded = server
+    SettingsPage(SettingsCategory.Assistants.title, onBack) {
+        val connected = (loaded ?: return@SettingsPage item { Loading() }).isNotEmpty()
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.AutoAwesome, Tint.Purple, "Assistant", "Claude, OpenAI, Gemini or Ollama with your API key, or your subscription through your computer", go.assistant)
+            }
+        }
+        item {
+            SettingsGroup {
                 if (connected) {
-                    ListItem(
-                        headlineContent = { Text("Agent proposals") },
-                        supportingContent = {
-                            val waiting by rememberQuery { SyncClient.pendingCount(store) }
-                            Text(waiting?.takeIf { it > 0 }?.let { "$it waiting for approval" } ?: "Approve or dismiss changes agents suggested, like prices from receipts")
-                        },
-                        modifier = Modifier.clickable(onClick = go.proposals),
+                    val waiting by rememberQuery { SyncClient.pendingCount(store) }
+                    SettingRow(
+                        Icons.Filled.FactCheck, Tint.Blue, "Agent proposals",
+                        waiting?.takeIf { it > 0 }?.let { "$it waiting for approval" } ?: "Approve or dismiss changes agents suggested, like prices from receipts",
+                        go.proposals,
                     )
-                    HorizontalDivider()
+                    GroupDivider()
                     AutoApproveSetting()
                 } else {
-                    SettingRow("Agent proposals", "Changes agents suggest come through a server. Connect one in Server sync first", go.sync)
+                    SettingRow(Icons.Filled.FactCheck, Tint.Blue, "Agent proposals", "Changes agents suggest come through a server. Connect one in Server sync first", go.sync)
                 }
             }
         }
@@ -273,29 +455,29 @@ fun AssistantsSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
 
 @Composable
 fun DisplaySettingsScreen(onBack: () -> Unit, go: SettingsNav) {
-    ScreenScaffold(SettingsCategory.Display.title, onBack) { pad ->
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item {
-                SettingRow("Appearance", "Light or dark, accent colour, and colours set by hand", go.appearance)
-                HorizontalDivider()
-                SettingRow("Accessibility", "Text size, high contrast, bold text, bigger tap areas and less motion", go.accessibility)
-                HorizontalDivider()
-                MeasurementsSetting()
+    SettingsPage(SettingsCategory.Display.title, onBack) {
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.Palette, Tint.Teal, "Appearance", "Light or dark, accent colour, background, and colours set by hand", go.appearance)
+                GroupDivider()
+                SettingRow(Icons.Filled.Accessibility, Tint.Blue, "Accessibility", "Text size, high contrast, bold text, bigger tap areas and less motion", go.accessibility)
             }
         }
+        item { SettingsGroup { MeasurementsSetting() } }
     }
 }
 
 @Composable
 fun SyncSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     val server by rememberServer()
-    ScreenScaffold(SettingsCategory.Sync.title, onBack) { pad ->
-        val url = server ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item {
-                SettingRow("Server sync", if (url.isEmpty()) "Off. Connect to share with other phones and AI agents" else "Connected to $url", go.sync)
-                HorizontalDivider()
-                SettingRow("History and undo", "Every change made on this phone", go.history)
+    val loaded = server
+    SettingsPage(SettingsCategory.Sync.title, onBack) {
+        val url = loaded ?: return@SettingsPage item { Loading() }
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.Sync, Tint.Blue, "Server sync", if (url.isEmpty()) "Off. Connect to share with other phones and AI agents" else "Connected to $url", go.sync)
+                GroupDivider()
+                SettingRow(Icons.Filled.History, Tint.Grey, "History and undo", "Every change made on this phone", go.history)
             }
         }
     }
@@ -305,10 +487,12 @@ fun SyncSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
 fun AdvancedSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val walmartTest = remember { debugTools(context) }
-    ScreenScaffold(SettingsCategory.Advanced.title, onBack) { pad ->
-        if (walmartTest == null) return@ScreenScaffold EmptyState("Nothing here", "The testing tools come with test builds of the app only.", Modifier.padding(pad))
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item { SettingRow("Walmart link test", "Check the add-to-cart link format") { context.startActivity(walmartTest) } }
+    SettingsPage(SettingsCategory.Advanced.title, onBack) {
+        if (walmartTest == null) return@SettingsPage item { EmptyState("Nothing here", "The testing tools come with test builds of the app only.") }
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.Link, Tint.Grey, "Walmart link test", "Check the add-to-cart link format") { context.startActivity(walmartTest) }
+            }
         }
     }
 }
@@ -479,19 +663,23 @@ private fun MeasurementsSetting() {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val units by rememberQuery { WeightUnits.of(store) }
-    ListItem(
-        headlineContent = { Text("Measurements") },
-        supportingContent = { Text("Recipes, portions, shopping lists and water. Nutrition stays in grams.") },
-        trailingContent = {
-            SingleChoiceSegmentedButtonRow {
-                WeightUnits.entries.forEachIndexed { i, u ->
-                    SegmentedButton(
-                        units == u,
-                        { scope.launch(Dispatchers.IO) { WeightUnits.set(c.store, u) } },
-                        SegmentedButtonDefaults.itemShape(i, WeightUnits.entries.size),
-                    ) { Text(u.label) }
-                }
+    // The choice gets its own line under the words, so neither is squeezed.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RowIcon(Icons.Filled.Straighten, Tint.Amber)
+            Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                Text("Measurements", style = MaterialTheme.typography.titleMedium)
+                Text("Recipes, portions, shopping lists and water. Nutrition stays in grams.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        },
-    )
+        }
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 56.dp, top = 10.dp)) {
+            WeightUnits.entries.forEachIndexed { i, u ->
+                SegmentedButton(
+                    units == u,
+                    { scope.launch(Dispatchers.IO) { WeightUnits.set(c.store, u) } },
+                    SegmentedButtonDefaults.itemShape(i, WeightUnits.entries.size),
+                ) { Text(u.label) }
+            }
+        }
+    }
 }

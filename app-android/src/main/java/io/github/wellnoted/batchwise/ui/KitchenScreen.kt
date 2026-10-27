@@ -21,6 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Kitchen
+import androidx.compose.material.icons.filled.LocalDrink
+import androidx.compose.material.icons.filled.WineBar
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -713,16 +716,14 @@ internal fun DrinkSettings() {
     val scope = rememberCoroutineScope()
     val state by rememberQuery { Triple(io.github.wellnoted.batchwise.data.Drinks.on(store), io.github.wellnoted.batchwise.data.Drinks.alcoholSetting(store), io.github.wellnoted.batchwise.data.Drinks.personAvoidsAlcohol(store)) }
     val (on, alcohol, avoids) = state ?: return
-    ListItem(
-        headlineContent = { Text("Drink pairings") },
-        supportingContent = { Text("On this phone. Suggests a drink to go with a recipe.") },
-        trailingContent = { Switch(on, { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setOn(c.store, v) } }) },
-    )
-    if (on) ListItem(
-        headlineContent = { Text("Include alcoholic drinks") },
-        supportingContent = { Text(if (avoids) "Off, because this phone's person avoids alcohol." else "Off, only coffee, tea, juice and other non-alcoholic drinks are suggested.") },
-        trailingContent = { Switch(alcohol && !avoids, { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setAlcohol(c.store, v) } }, enabled = !avoids) },
-    )
+    SettingSwitch(Icons.Filled.LocalDrink, Tint.Pink, "Drink pairings", "On this phone. Suggests a drink to go with a recipe.", on) { v ->
+        scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setOn(c.store, v) }
+    }
+    if (on) SettingSwitch(
+        Icons.Filled.WineBar, Tint.Purple, "Include alcoholic drinks",
+        if (avoids) "Off, because this phone's person avoids alcohol." else "Off, only coffee, tea, juice and other non-alcoholic drinks are suggested.",
+        alcohol && !avoids, enabled = !avoids,
+    ) { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setAlcohol(c.store, v) } }
 }
 
 /** "Show everyone's leftovers": a per-phone setting for whoever does the main cooking. */
@@ -731,9 +732,9 @@ internal fun ShowEveryonesLeftoversSetting() {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val on by rememberQuery { Kitchen.showEveryone(store) }
-    ListItem(
-        headlineContent = { Text("Show everyone's leftovers") },
-        supportingContent = { Text("On this phone. Off, the kitchen shows only this phone's person's prepped meals and shared ones. For whoever does the main cooking.") },
-        trailingContent = { Switch(on == true, { v -> scope.launch(Dispatchers.IO) { Kitchen.setShowEveryone(c.store, v) } }) },
-    )
+    SettingSwitch(
+        Icons.Filled.Kitchen, Tint.Teal, "Show everyone's leftovers",
+        "On this phone. Off, the kitchen shows only this phone's person's prepped meals and shared ones. For whoever does the main cooking.",
+        on == true,
+    ) { v -> scope.launch(Dispatchers.IO) { Kitchen.setShowEveryone(c.store, v) } }
 }

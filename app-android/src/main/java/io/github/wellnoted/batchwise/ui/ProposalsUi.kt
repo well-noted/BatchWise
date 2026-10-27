@@ -1,5 +1,7 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -99,21 +101,19 @@ internal fun AutoApproveSetting() {
     val scope = rememberCoroutineScope()
     val on by rememberQuery { Proposals.autoApprove(store) }
     var waiting by remember { mutableIntStateOf(0) }
-    ListItem(
-        headlineContent = { Text("Approve changes from assistants automatically") },
-        supportingContent = { Text("For everyone in the household. Their changes apply right away instead of waiting for you, and you can still undo them from History.") },
-        trailingContent = {
-            Switch(on == true, { v ->
-                scope.launch(Dispatchers.IO) {
-                    Proposals.setAutoApprove(c.store, v)
-                    // Send it now, so the server stops waiting for approval straight away.
-                    runCatching { SyncClient.configured(c.store)?.sync() }
-                    val n = if (v) SyncClient.pending(c.store).size else 0
-                    withContext(Dispatchers.Main) { waiting = n }
-                }
-            })
-        },
-    )
+    SettingSwitch(
+        Icons.Filled.DoneAll, Tint.Green, "Approve changes from assistants automatically",
+        "For everyone in the household. Their changes apply right away instead of waiting for you, and you can still undo them from History.",
+        on == true,
+    ) { v ->
+        scope.launch(Dispatchers.IO) {
+            Proposals.setAutoApprove(c.store, v)
+            // Send it now, so the server stops waiting for approval straight away.
+            runCatching { SyncClient.configured(c.store)?.sync() }
+            val n = if (v) SyncClient.pending(c.store).size else 0
+            withContext(Dispatchers.Main) { waiting = n }
+        }
+    }
     if (waiting > 0) AlertDialog(
         onDismissRequest = { waiting = 0 },
         title = { Text("Approve the $waiting waiting now?") },
