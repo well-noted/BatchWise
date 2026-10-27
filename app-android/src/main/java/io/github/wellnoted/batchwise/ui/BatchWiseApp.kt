@@ -65,9 +65,9 @@ private object Routes {
     const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
-    const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&quick={quick}"
+    const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&pickPerson={pickPerson}&quick={quick}"
     const val ALL = "recipes/all"
-    const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}"
+    const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}&person={person}"
     const val IMPORT = "import"
     const val REVIEW = "review"
     const val PERSON = "person/{id}"
@@ -83,11 +83,11 @@ private object Routes {
 
     fun detail(id: String, date: String? = null, occasion: String? = null, entry: String? = null, pick: PickTarget? = null, quick: Boolean = false) =
         "recipe/${q(id)}?date=${q(date)}&occasion=${q(occasion)}&entry=${q(entry)}" +
-            "&pickDate=${q(pick?.date)}&pickOccasion=${q(pick?.occasionId)}&replacing=${q(pick?.replacing)}&quick=${if (quick) "1" else ""}"
+            "&pickDate=${q(pick?.date)}&pickOccasion=${q(pick?.occasionId)}&replacing=${q(pick?.replacing)}&pickPerson=${q(pick?.personId)}&quick=${if (quick) "1" else ""}"
 
     fun assistant(starter: String? = null, camera: Boolean = false) = "assistant?starter=${q(starter)}&camera=${if (camera) "1" else ""}"
 
-    fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}"
+    fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}&person=${q(t.personId)}"
 }
 
 private fun NavBackStackEntry.arg(name: String): String? = arguments?.getString(name)?.ifEmpty { null }
@@ -206,14 +206,14 @@ fun BatchWiseApp() {
                 RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() })
             }
             composable(Routes.PICK) { e ->
-                val t = PickTarget(e.arg("date")!!, e.arg("occasion")!!, e.arg("replacing"))
+                val t = PickTarget(e.arg("date")!!, e.arg("occasion")!!, e.arg("replacing"), e.arg("person"))
                 RecipesScreen(pick = t, onOpen = { nav.navigate(Routes.detail(it, t.date, t.occasionId, pick = t)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() })
             }
             composable(Routes.DETAIL) { e ->
                 val pickDate = e.arg("pickDate")
                 val args = DetailArgs(
                     recipeId = e.arg("id")!!, date = e.arg("date"), occasionId = e.arg("occasion"), entryId = e.arg("entry"),
-                    pick = pickDate?.let { PickTarget(it, e.arg("pickOccasion")!!, e.arg("replacing")) },
+                    pick = pickDate?.let { PickTarget(it, e.arg("pickOccasion")!!, e.arg("replacing"), e.arg("pickPerson")) },
                 )
                 RecipeDetailScreen(
                     args,

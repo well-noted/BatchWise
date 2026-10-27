@@ -206,7 +206,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     val ordered = shown.sortedBy { d -> mealFor(d)?.let(meals::indexOf) ?: meals.size }
                     items(ordered, key = { it.id }) { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
                     item(key = "add-drink") {
-                        TextButton(onClick = { onPick(PickTarget(dateText, PlannedDrinks.DRINKS)) }, Modifier.padding(horizontal = 16.dp)) {
+                        TextButton(onClick = { onPick(PickTarget(dateText, PlannedDrinks.DRINKS, personId = who?.id)) }, Modifier.padding(horizontal = 16.dp)) {
                             Icon(Icons.Outlined.Add, null); Text(" Add a drink")
                         }
                     }
@@ -345,7 +345,7 @@ private fun DrinksRow(s: PlannedDrinks.Summary, withMeals: List<String>, open: B
     }
 }
 
-/** A drink on the day: what it is, who it's for, and how many this person had. */
+/** A drink on the person's day: what it is and how many they had. */
 @Composable
 private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: PlannedDrinks.Day, onCount: (PlannedDrink, Double) -> Unit) {
     val label = v.household.occasionsOn(d.date).firstOrNull { it.first == d.occasionId }?.second ?: d.occasionId
@@ -360,7 +360,7 @@ private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: Plan
                 val with = if (d.onItsOwn) day.sizeEach[d.id]?.let { "$it each" } else "with ${label.lowercase()}"
                 Text(listOfNotNull(with, each, d.drink.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            AvatarStack(d.people.map { v.avatar(it) })
+            // A drink is the shown person's own, so no faces: just their count.
             if (personId != null && personId in d.people) {
                 // Down to none takes them off the drink (and the card goes); undo brings it back.
                 IconButton(onClick = { onCount(d, (had - 1).coerceAtLeast(0.0)) }, enabled = had > 0) { Icon(Icons.Outlined.Remove, if (had <= 1) "Take off" else "One less") }

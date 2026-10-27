@@ -43,8 +43,11 @@ import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.RecipeSummary
 import java.io.File
 
-/** Where the browse list was opened from: plain browsing, or picking a recipe for a slot in the week. */
-data class PickTarget(val date: String, val occasionId: String, val replacing: String? = null)
+/**
+ * Where the browse list was opened from: plain browsing, or picking a recipe for a slot in the week.
+ * [personId] is whose a drink picked here is, when it was opened from their day.
+ */
+data class PickTarget(val date: String, val occasionId: String, val replacing: String? = null, val personId: String? = null)
 
 @Composable
 fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> Unit, onBack: (() -> Unit)? = null) {

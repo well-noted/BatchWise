@@ -649,15 +649,15 @@ class BatchWiseService(
     // ---- Drinks on the plan: each its own card, with what each person had (see PlannedDrink) ----
 
     /**
-     * Puts [drink] on the plan. With [entryId] it goes with that meal: its
-     * day and occasion, and by default its people. Otherwise it goes on
-     * [date], on its own ([PlannedDrink.ON_ITS_OWN]) unless [occasionId]
-     * ties it to a meal slot, for [people] or by default every household
-     * member. One drink is one serving of its recipe. Anyone who avoids
-     * alcohol is left off a drink with alcohol; when that leaves nobody, it's
-     * refused. Each person it's for has one more of it: adding the same drink
-     * to the same meal, or on its own to the same day, again adds one to their
-     * count, keeping everyone already on it.
+     * Puts [drink] on [person]'s plan: a drink is one person's own, never the
+     * household's. [person] can be left out only when there's one person it
+     * could be (the meal's, or the household's). With [entryId] it goes with
+     * that meal: its day and occasion. Otherwise it goes on [date], on its own
+     * ([PlannedDrink.ON_ITS_OWN]) unless [occasionId] ties it to a meal slot.
+     * One drink is one serving of its recipe. A drink with alcohol is refused
+     * for someone who avoids alcohol. They have one more of it: adding the same
+     * drink to the same meal, or on its own to the same day, again adds one to
+     * their count.
      */
     suspend fun addDrink(
         principal: Principal,
@@ -665,33 +665,33 @@ class BatchWiseService(
         entryId: String? = null,
         date: IsoDate? = null,
         occasionId: String? = null,
-        people: List<String> = emptyList(),
+        person: String? = null,
     ): Pair<PlannedDrink, SubmitResult> {
         val s = snapshot
         val entry = entryId?.let { id -> s.data.plan.firstOrNull { it.id == id } ?: throw NotFoundException("plan entry $id") }
         val day = requireIsoDate(entry?.date ?: date ?: throw IllegalArgumentException("say which meal (entry_id) or which day (date)"))
         val occasion = entry?.occasionId ?: occasionId?.trim()?.ifEmpty { null } ?: PlannedDrink.ON_ITS_OWN
         val household = s.data.household
-        val ids = people.ifEmpty { entry?.attendees?.map { it.personId } ?: household.people.filter { it.kind == PersonKind.MEMBER }.map { it.id } }.distinct()
-        val who = ids.map { id -> household.person(id) ?: throw IllegalArgumentException("there's no person $id") }
+        val couldBe = entry?.attendees?.map { it.personId } ?: household.people.filter { it.kind == PersonKind.MEMBER }.map { it.id }
+        val id = person?.trim()?.ifEmpty { null } ?: couldBe.singleOrNull()
+            ?: throw IllegalArgumentException("say whose drink it is (person): each person keeps their own drinks")
+        val who = household.person(id) ?: throw IllegalArgumentException("there's no person $id")
         val linked = drink.recipeId?.let { id -> s.library.recipes.firstOrNull { it.id == id } ?: throw IllegalArgumentException("there's no drink recipe $id") }
         val marked = if (Drinks.hasAlcohol(drink, linked, catalog(s))) drink.copy(alcoholic = true) else drink
-        val allowed = who.filter { it.mayHave(marked) }.map { it.id }
-        require(allowed.isNotEmpty()) { "nobody here can have ${marked.name}: it has alcohol, and everyone it's for avoids alcohol" }
-        val planned = PlannedDrink(PlannedDrink.idFor(day, occasion, marked.name), day, occasion, marked, allowed, entry?.id)
+        require(who.mayHave(marked)) { "${who.name} doesn't have alcohol, so ${marked.name} can't be theirs" }
+        val planned = PlannedDrink(PlannedDrink.idFor(day, occasion, marked.name), day, occasion, marked, listOf(who.id), entry?.id)
         val changes = DrinkChanges.add(planned, s.data.drinks.firstOrNull { it.id == planned.id }, s.data.drinkCounts)
-        val stored = (changes.first() as Change.UpsertPlannedDrink).drink
-        return stored to submit(principal, changes.first().describe(), changes)
+        return planned to submit(principal, "Add ${marked.name} to ${who.name}'s ${if (planned.onItsOwn) day else "$day $occasion"}", changes)
     }
 
     /** Puts the pairing named [name] from the recipe of the meal [entryId] on the plan with that meal (see [addDrink]). */
-    suspend fun addPairingToMeal(principal: Principal, entryId: String, name: String, people: List<String> = emptyList()): Pair<PlannedDrink, SubmitResult> {
+    suspend fun addPairingToMeal(principal: Principal, entryId: String, name: String, person: String? = null): Pair<PlannedDrink, SubmitResult> {
         val entry = snapshot.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("plan entry $entryId")
         val recipeId = (entry.source as? MealSource.FromRecipe)?.recipeId ?: throw IllegalArgumentException("that meal isn't from a recipe, so it has no pairings")
         val pairings = recipe(recipeId).pairings
         val pairing = pairings.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
             ?: throw IllegalArgumentException("${recipe(recipeId).title} has no pairing called $name" + if (pairings.isEmpty()) "" else "; it has ${pairings.joinToString { it.name }}")
-        return addDrink(principal, pairing, entryId = entryId, people = people)
+        return addDrink(principal, pairing, entryId = entryId, person = person)
     }
 
     /**

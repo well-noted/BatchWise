@@ -589,7 +589,9 @@ fun RecipeDetailScreen(
                 household = m.household,
                 initialDate = m.entry?.date ?: args.pick?.date ?: date,
                 initialOccasion = m.entry?.occasionId ?: args.pick?.occasionId ?: occasion,
-                initialAttendees = m.entry?.attendees ?: members.map { Attendee(it.id) },
+                // A drink is one person's: whose day it was picked from, else this phone's.
+                initialAttendees = if (m.isDrink) listOfNotNull((args.pick?.personId ?: m.me ?: members.firstOrNull()?.id)?.let(::Attendee))
+                else m.entry?.attendees ?: members.map { Attendee(it.id) },
                 imagePath = m.imagePath,
                 onDismiss = { adding = false },
             ) { entries ->

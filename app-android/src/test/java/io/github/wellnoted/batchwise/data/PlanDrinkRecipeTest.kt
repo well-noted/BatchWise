@@ -176,6 +176,13 @@ class PlanDrinkRecipeTest {
         PlannedDrinks.plan(store, catalog, cider, listOf(Planning.entry(day, PlannedDrinks.DRINKS, cider.id, pip)))
         assertEquals(mapOf(day to 2, "2026-10-24" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25"))
         assertTrue(PlannedDrinks.perDay(store, "2026-10-26", "2026-11-01").isEmpty())
+
+        // Drinks are each person's own: the week counts only theirs.
+        val lemon = Recipe("lemonade", "Lemonade", 1.0, listOf(RecipeIngredient("Lemonade", quantity = 250.0, unit = MeasureUnit.ML)))
+        store.commit("Lemonade", listOf(Change.UpsertRecipe(lemon)))
+        PlannedDrinks.plan(store, catalog, lemon, listOf(Planning.entry("2026-10-23", PlannedDrinks.DRINKS, lemon.id, listOf(Attendee("rowan")))))
+        assertEquals(mapOf(day to 2, "2026-10-24" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25", "pip"))
+        assertEquals(mapOf("2026-10-23" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25", "rowan"))
     }
 
     @Test

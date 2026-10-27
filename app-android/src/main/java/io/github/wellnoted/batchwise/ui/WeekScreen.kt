@@ -59,6 +59,7 @@ import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
+import io.github.wellnoted.batchwise.data.ThisPhone
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,7 +83,8 @@ fun WeekScreen(
     val monday = LocalDate.parse(mondayText)
     val sunday = monday.plusDays(6)
     val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
-    val drinks by rememberQuery(mondayText) { PlannedDrinks.perDay(store, monday.toString(), sunday.toString()) }
+    // Drinks are each person's own: the count is this phone's person's.
+    val drinks by rememberQuery(mondayText) { PlannedDrinks.perDay(store, monday.toString(), sunday.toString(), ThisPhone.personId(store)) }
     val thisWeek = monday == Dates.monday(Dates.today())
 
     ScreenScaffold(

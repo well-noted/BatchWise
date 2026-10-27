@@ -51,8 +51,12 @@ object PlannedDrinks {
     /** A day's drinks folded into one line: [drinks] different ones, [had] counted, [kcal] from those. */
     data class Summary(val drinks: Int, val had: Double, val kcal: Double)
 
-    /** How many different drinks each day from [from] to [to] has, for the Week view. Days without drinks are left out. */
-    fun perDay(store: Store, from: IsoDate, to: IsoDate): Map<IsoDate, Int> = store.plannedDrinks(from, to).groupingBy { it.date }.eachCount()
+    /**
+     * How many different drinks [personId] has each day from [from] to [to] (everyone's when null),
+     * for the Week view. Days without drinks are left out.
+     */
+    fun perDay(store: Store, from: IsoDate, to: IsoDate, personId: String? = null): Map<IsoDate, Int> =
+        store.plannedDrinks(from, to).filter { personId == null || personId in it.people }.groupingBy { it.date }.eachCount()
 
     fun day(store: Store, catalog: FoodCatalog, date: IsoDate): Day {
         val drinks = store.plannedDrinks(date, date)
