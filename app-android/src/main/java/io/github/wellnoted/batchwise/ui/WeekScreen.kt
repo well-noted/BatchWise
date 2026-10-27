@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.LocalBar
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
@@ -45,14 +46,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
@@ -64,7 +69,10 @@ private val COOK = Color(0xFFEF6F8E)
 private val EAT = Color(0xFF8CC63F)
 
 @Composable
-fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onPrepSession: (List<String>, String, String) -> Unit = { _, _, _ -> }, onCreatePlan: () -> Unit = {}) {
+fun WeekScreen(
+    onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onPrepSession: (List<String>, String, String) -> Unit = { _, _, _ -> }, onCreatePlan: () -> Unit = {},
+    onOpenDrinks: (String) -> Unit = {},
+) {
     var fabOpen by remember { mutableStateOf(false) }
     val c = appContainer()
     val context = LocalContext.current
@@ -74,6 +82,7 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
     val monday = LocalDate.parse(mondayText)
     val sunday = monday.plusDays(6)
     val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
+    val drinks by rememberQuery(mondayText) { PlannedDrinks.perDay(store, monday.toString(), sunday.toString()) }
     val thisWeek = monday == Dates.monday(Dates.today())
 
     ScreenScaffold(
@@ -128,7 +137,7 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
             }
             if (shown.isNotEmpty()) item { CookGrid(shown, monday) { ids -> onPrepSession(ids, monday.toString(), sunday.toString()) } }
             items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
-                DaySection(day, v, shown.filter { it.entry.date == day.toString() }, onOpenEntry, onPick) { e ->
+                DaySection(day, v, shown.filter { it.entry.date == day.toString() }, drinks?.get(day.toString()) ?: 0, onOpenEntry, onPick, onOpenDrinks) { e ->
                     scope.launch {
                         val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
                         UndoBus.offer("Removed ${e.title}", id)
@@ -198,7 +207,10 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
 }
 
 @Composable
-private fun DaySection(day: LocalDate, v: PlanView, entries: List<EntryView>, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onRemove: (EntryView) -> Unit) {
+private fun DaySection(
+    day: LocalDate, v: PlanView, entries: List<EntryView>, drinks: Int,
+    onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onOpenDrinks: (String) -> Unit, onRemove: (EntryView) -> Unit,
+) {
     val iso = day.toString()
     val occasions = v.household.occasionsOn(iso)
     val sorted = entries.sortedBy { e -> occasions.indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
@@ -206,6 +218,15 @@ private fun DaySection(day: LocalDate, v: PlanView, entries: List<EntryView>, on
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(dayTitle(day).let { if (it == Dates.day(day)) java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM").format(day) else it },
                 Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            // Only days with drinks get the count; it opens the day with its drinks showing.
+            if (drinks > 0) Row(
+                Modifier.clip(CircleShape).clickable(onClickLabel = "Show drinks") { onOpenDrinks(iso) }.padding(horizontal = 8.dp, vertical = 6.dp)
+                    .semantics(mergeDescendants = true) { contentDescription = if (drinks == 1) "1 drink" else "$drinks drinks" },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(Icons.Outlined.LocalBar, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("$drinks", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             IconButton(onClick = {
                 val taken = entries.map { it.entry.occasionId }.toSet()
                 onPick(PickTarget(iso, occasions.firstOrNull { it.first !in taken }?.first ?: "dinner"))

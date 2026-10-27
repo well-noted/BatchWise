@@ -30,10 +30,28 @@ object PlannedDrinks {
         /** What [personId] had to drink on the day, to add to what they ate. */
         fun intake(personId: String): Nutrients = intake[personId]?.nutrients ?: Nutrients.ZERO
 
+        /**
+         * What the folded drinks row says for [personId] (everyone when null): how many
+         * different drinks they're down for, how many they had, and the calories those brought.
+         */
+        fun summary(personId: String?): Summary {
+            val theirs = drinks.filter { personId == null || personId in it.people }
+            val ids = theirs.map { it.id }.toSet()
+            val had = counts.filter { it.drinkId in ids && (personId == null || it.personId == personId) }.sumOf { it.count }
+            val kcal = if (personId != null) intake(personId).kcal else intake.values.sumOf { it.nutrients.kcal }
+            return Summary(theirs.size, had, kcal)
+        }
+
         companion object {
             val EMPTY = Day(emptyList(), emptyList(), emptyMap(), emptyMap())
         }
     }
+
+    /** A day's drinks folded into one line: [drinks] different ones, [had] counted, [kcal] from those. */
+    data class Summary(val drinks: Int, val had: Double, val kcal: Double)
+
+    /** How many different drinks each day from [from] to [to] has, for the Week view. Days without drinks are left out. */
+    fun perDay(store: Store, from: IsoDate, to: IsoDate): Map<IsoDate, Int> = store.plannedDrinks(from, to).groupingBy { it.date }.eachCount()
 
     fun day(store: Store, catalog: FoodCatalog, date: IsoDate): Day {
         val drinks = store.plannedDrinks(date, date)

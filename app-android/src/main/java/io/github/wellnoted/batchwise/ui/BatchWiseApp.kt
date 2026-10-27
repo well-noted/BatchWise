@@ -172,6 +172,7 @@ fun BatchWiseApp() {
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onPrepSession = { ids, from, to -> nav.navigate(Routes.prep(ids, from, to)) },
                     onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
+                    onOpenDrinks = { date -> DayDrinks.show(date); nav.goTop(Destination.Day.route) },
                 )
             }
             composable(Routes.PREP) { e ->

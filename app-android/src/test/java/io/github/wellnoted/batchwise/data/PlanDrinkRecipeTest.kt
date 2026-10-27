@@ -86,6 +86,58 @@ class PlanDrinkRecipeTest {
     }
 
     @Test
+    fun theFoldedRowCountsEachPersonsDrinksAndTheirCalories() {
+        val (store, catalog) = setUp()
+        val lemon = Food("user:lemonade", "Lemonade", Nutrients(kcal = 40.0))
+        val lemonade = Recipe("lemonade", "Lemonade", 1.0, listOf(RecipeIngredient("Lemonade", foodId = lemon.id, quantity = 250.0, unit = MeasureUnit.G)))
+        store.commit("Lemonade", listOf(Change.UpsertFood(lemon), Change.UpsertRecipe(lemonade)))
+        val both = listOf(Attendee("pip"), Attendee("rowan"))
+        PlannedDrinks.plan(store, catalog, can, listOf(day, "2026-10-22").map { Planning.entry(it, "dinner", can.id, listOf(Attendee("pip"))) })
+        PlannedDrinks.plan(store, catalog, lemonade, listOf(Planning.entry(day, PlannedDrinks.DRINKS, lemonade.id, both)))
+        val drinks = store.plannedDrinks(day, day)
+        val lager = drinks.first { it.drink.recipeId == can.id }
+        val lemon1 = drinks.first { it.drink.recipeId == lemonade.id }
+
+        // Nothing counted yet: the drinks are there, with no calories.
+        assertEquals(PlannedDrinks.Summary(2, 0.0, 0.0), PlannedDrinks.day(store, catalog, day).summary("pip"))
+
+        store.setDrinkCount(lager, "pip", 2.0)
+        store.setDrinkCount(lemon1, "pip", 1.0)
+        store.setDrinkCount(lemon1, "rowan", 1.0)
+        val d = PlannedDrinks.day(store, catalog, day)
+        val pip = d.summary("pip")
+        assertEquals(2, pip.drinks)
+        assertEquals(3.0, pip.had)
+        assertEquals(394.0, pip.kcal, 2.0)
+        // The folded line and the day's totals use the same calories.
+        assertEquals(d.intake("pip").kcal, pip.kcal)
+        val rowan = d.summary("rowan")
+        assertEquals(1, rowan.drinks, "the lager isn't Rowan's")
+        assertEquals(1.0, rowan.had)
+        assertEquals(100.0, rowan.kcal, 1.0)
+        val everyone = d.summary(null)
+        assertEquals(2, everyone.drinks)
+        assertEquals(4.0, everyone.had)
+        assertEquals(pip.kcal + rowan.kcal, everyone.kcal, 0.01)
+
+        assertEquals(PlannedDrinks.Summary(0, 0.0, 0.0), PlannedDrinks.day(store, catalog, "2026-10-23").summary("pip"))
+    }
+
+    @Test
+    fun theWeekShowsHowManyDrinksEachDayHasAndNothingForDaysWithout() {
+        val (store, catalog) = setUp()
+        val cider = Recipe("cider", "Pear Cider", 2.0, listOf(RecipeIngredient("Pear cider", quantity = 660.0, unit = MeasureUnit.ML)))
+        store.commit("Cider", listOf(Change.UpsertRecipe(cider)))
+        val pip = listOf(Attendee("pip"))
+        PlannedDrinks.plan(store, catalog, can, listOf(day, "2026-10-24").map { Planning.entry(it, "dinner", can.id, pip) })
+        PlannedDrinks.plan(store, catalog, cider, listOf(Planning.entry(day, PlannedDrinks.DRINKS, cider.id, pip)))
+        // The same drink again is still one drink on the day.
+        PlannedDrinks.plan(store, catalog, cider, listOf(Planning.entry(day, PlannedDrinks.DRINKS, cider.id, pip)))
+        assertEquals(mapOf(day to 2, "2026-10-24" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25"))
+        assertTrue(PlannedDrinks.perDay(store, "2026-10-26", "2026-11-01").isEmpty())
+    }
+
+    @Test
     fun differentDrinksOnADayEachGetACardAndOneDrinkIsAServing() {
         val (store, catalog) = setUp()
         val cider = Recipe("cider", "Pear Cider", 2.0, listOf(RecipeIngredient("Pear cider", quantity = 660.0, unit = MeasureUnit.ML)))

@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LocalBar
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -39,6 +41,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +67,7 @@ import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -70,8 +75,8 @@ import java.time.LocalDate
 import kotlin.math.roundToInt
 
 /**
- * One person's day: what they've eaten against their target, and each
- * planned meal with Eaten and Swap, and the drinks that go with it.
+ * One person's day: what they've eaten against their target, each planned
+ * meal with Eaten and Swap, and the day's drinks folded into one row.
  */
 @Composable
 fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}) {
@@ -83,6 +88,9 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }
     val drinks by rememberQuery(dateText) { PlannedDrinks.day(store, catalog, dateText) }
+    // A day another screen asked for (a drink count on the Week view), once.
+    val asked by DayDrinks.showDay.collectAsState()
+    LaunchedEffect(asked) { asked?.let { dateText = it; DayDrinks.showDay.value = null } }
 
     ScreenScaffold(
         dayTitle(date),
@@ -102,7 +110,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         // This phone's person unless someone else was picked.
         val who = members.firstOrNull { it.id == personId } ?: members.firstOrNull()
         val meals = v.on(dateText).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
-        // A drink shows to the people it's for, under the meal it goes with: its own entry, else the first meal at its occasion.
+        // A drink shows to the people it's for. The meal it goes with is its own entry, else the first meal at its occasion.
         val day = drinks ?: PlannedDrinks.Day.EMPTY
         val shown = day.drinks.filter { d -> who == null || who.id in d.people }
         fun mealFor(d: PlannedDrink) = meals.firstOrNull { it.entry.id == d.entryId } ?: meals.firstOrNull { it.entry.occasionId == d.occasionId }
@@ -184,9 +192,26 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     },
                 )
-                shown.filter { mealFor(it) == e }.forEach { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
             }
-            items(shown.filter { mealFor(it) == null }, key = { it.id }) { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
+            // Drinks fold into one row after the meals; open, the cards are in meal order, then the ones on their own.
+            if (shown.isNotEmpty()) {
+                val open = DayDrinks.open
+                item(key = "drinks") {
+                    val withMeals = shown.mapNotNull { mealFor(it) }.distinct().map { e ->
+                        (v.household.occasionsOn(dateText).firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId).lowercase()
+                    }
+                    DrinksRow(day.summary(who?.id), withMeals, open) { DayDrinks.open = !open }
+                }
+                if (open) {
+                    val ordered = shown.sortedBy { d -> mealFor(d)?.let(meals::indexOf) ?: meals.size }
+                    items(ordered, key = { it.id }) { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
+                    item(key = "add-drink") {
+                        TextButton(onClick = { onPick(PickTarget(dateText, PlannedDrinks.DRINKS)) }, Modifier.padding(horizontal = 16.dp)) {
+                            Icon(Icons.Outlined.Add, null); Text(" Add a drink")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -287,6 +312,37 @@ private fun MealCard(
             value = withContext(Dispatchers.IO) { Planning.portionLines(c.store, c.catalog, e.entry, personId) }
         }
         PortionDialog(e.title, scale ?: 1.0, personId.let(e::kcalFor), lines, onDismiss = { portioning = false }) { s, amounts -> portioning = false; onPortion(s, amounts) }
+    }
+}
+
+/**
+ * The drinks row on the Day screen: folded by default, and left open or folded for as
+ * long as the app runs. Another screen can ask the Day screen to show a day with it open.
+ */
+object DayDrinks {
+    var open by mutableStateOf(false)
+    val showDay = MutableStateFlow<String?>(null)
+
+    fun show(date: String) { open = true; showDay.value = date }
+}
+
+/** A day's drinks in one line: how many, what they go with, and the calories had so far. Tapping it opens or folds the cards. */
+@Composable
+private fun DrinksRow(s: PlannedDrinks.Summary, withMeals: List<String>, open: Boolean, onToggle: () -> Unit) {
+    val had = if (s.had > 0) "${DrinkCounts.text(s.had)} had · ${s.kcal.roundToInt()} calories" else "none counted yet"
+    val with = withMeals.takeIf { it.isNotEmpty() }?.let { "with " + it.joinToString(" and ") }
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle),
+        shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.LocalBar, null)
+            Column(Modifier.weight(1f)) {
+                Text("Drinks · ${s.drinks}", style = MaterialTheme.typography.titleSmall)
+                Text(listOfNotNull(with, had).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Hide drinks" else "Show drinks")
+        }
     }
 }
 
