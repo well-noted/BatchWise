@@ -206,6 +206,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
             is Change.SetRecipePairings -> recipeIds += c.recipeId
+            is Change.SetRecipePrep -> recipeIds += c.recipeId
+            // TODO: drinks on the plan aren't stored on the phone yet (they need a table of their own), so a pulled one changes nothing here.
+            is Change.UpsertPlannedDrink, is Change.DeletePlannedDrink, is Change.SetDrinkCount -> Unit
             is Change.DeleteRecipe -> recipeIds += c.id
             is Change.UpsertFood -> foodIds += c.food.id
             is Change.DeleteFood -> foodIds += c.id

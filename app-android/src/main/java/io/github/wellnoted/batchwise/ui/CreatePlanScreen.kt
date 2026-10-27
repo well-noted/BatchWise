@@ -321,7 +321,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             (dayOccasions.firstOrNull { it.first == ch.occasionId }?.second ?: ch.occasionId) + " · " +
-                                                ch.days.joinToString { Dates.day(Dates.parse(it)) },
+                                                ch.days.joinToString { Dates.day(Dates.parse(it)) } + if (ch.fresh) " · made fresh" else "",
                                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                         )
                                         Text(ch.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)

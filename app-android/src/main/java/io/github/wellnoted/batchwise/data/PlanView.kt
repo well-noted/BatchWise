@@ -100,7 +100,9 @@ class PlanView(
                     recipe?.title ?: (e.source as? MealSource.External)?.name ?: "Missing recipe",
                     recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
                     // Once cooked, the day it was cooked; until then, the first day it's planned in view.
-                    cookDay = recipeId != null && (e.cookedOn?.let { it == e.date } ?: (firstDay[recipeId] == e.date)),
+                    // Made fresh: cooked on every day it's eaten. Otherwise, once cooked, the day it was cooked; until then the first day in view.
+                    cookDay = recipeId != null && (recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH ||
+                        (e.cookedOn?.let { it == e.date } ?: (firstDay[recipeId] == e.date))),
                     logged = external != null,
                 )
             }

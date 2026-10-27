@@ -46,6 +46,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import io.github.wellnoted.batchwise.data.ThisPhone
+import io.github.wellnoted.batchwise.core.state.Change
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -176,7 +177,9 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         household.members().mapNotNull { p ->
             val mine = planned.filter { e -> e.attendees.any { it.personId == p.id } }.sortedBy { it.date }
             if (mine.isEmpty()) return@mapNotNull null
-            val servings = mine.sumOf { e -> e.attendees.first { it.personId == p.id }.servings }
+            // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
+            val servings = if (recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH) mine.first().attendees.first { it.personId == p.id }.servings
+            else mine.sumOf { e -> e.attendees.first { it.personId == p.id }.servings }
             val portion = if (portionable) runCatching { calc.portions(mine.first().copy(attendees = listOf(Attendee(p.id))))?.portions?.firstOrNull() }.getOrNull() else null
             PersonWeek(p.id, mine.map { it.date }.distinct(), servings.roundToInt().coerceAtLeast(1), portion)
         }
@@ -328,8 +331,8 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("For", style = MaterialTheme.typography.titleSmall)
+                FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("For", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall)
                     MealCategory.entries.forEach { k ->
                         FilterChip(m.category == k, {
                             scope.launch {
@@ -341,6 +344,23 @@ fun RecipeDetailScreen(
                 }
                 Text(
                     (if (m.categorySet) "" else "Guessed from the title. ") + "Only where it shows when browsing: plan it for any meal and it's portioned for that meal.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // Prepped in bulk (cooked once, eaten over days) or made fresh (cooked each time).
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK to "Prepped in bulk", io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH to "Made fresh")
+                        .forEachIndexed { i, (style, label) ->
+                            SegmentedButton(m.recipe.prep == style, {
+                                if (m.recipe.prep != style) scope.launch {
+                                    val id = withContext(Dispatchers.IO) { c.store.commit("$label: ${m.recipe.title}", listOf(Change.SetRecipePrep(m.recipe.id, style))) }
+                                    UndoBus.offer("${m.recipe.title}: ${label.lowercase()}", id)
+                                }
+                            }, SegmentedButtonDefaults.itemShape(i, 2)) { Text(label, maxLines = 1) }
+                        }
+                }
+                Text(
+                    if (m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH) "Cooked each day it's eaten: never boxed up ahead or added to a prep session."
+                    else "Cooked once and eaten over the days it's planned, from containers.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (m.conflicts.isNotEmpty()) {
@@ -424,12 +444,17 @@ fun RecipeDetailScreen(
                 val withPortions = m.week.filter { it.portion != null }
                 if (withPortions.isNotEmpty()) {
                     val plan = BatchPlan.of(withPortions.map { PersonPortions(it.personId, it.portion!!.solution, it.containers) }, precise)
-                    val days = m.week.maxOfOrNull { it.days.size }?.coerceAtLeast(1) ?: 1
+                    val fresh = m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
+                    val days = if (fresh) 1 else m.week.maxOfOrNull { it.days.size }?.coerceAtLeast(1) ?: 1
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
                         AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
                         Text("  ${withPortions.size} ${if (withPortions.size == 1) "person" else "people"} · $days day${if (days == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium)
                     }
+                    if (fresh && m.week.any { it.days.size > 1 }) Text(
+                        "Made fresh, so these are one day's amounts. Make it again each day it's planned.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     plan.lines.forEachIndexed { i, l ->
                         val food = m.resolved.lines[i].food
                         TickRow(i in ticked, { if (i in ticked) ticked.remove(i) else ticked.add(i) }) {

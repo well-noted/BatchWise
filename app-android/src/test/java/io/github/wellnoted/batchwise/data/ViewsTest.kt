@@ -65,6 +65,11 @@ class ViewsTest {
 
         val view = PlanView.build(store, catalog, "2026-10-19", "2026-10-25")
         assertEquals(listOf(true, false), view.entries.sortedBy { it.entry.date }.map { it.cookDay })
+        // Made fresh: cooked on each day it's eaten, and undo puts it back.
+        val fresh = store.commit("Fresh", listOf(Change.SetRecipePrep("r1", io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH)))
+        assertEquals(listOf(true, true), PlanView.build(store, catalog, "2026-10-19", "2026-10-25").entries.sortedBy { it.entry.date }.map { it.cookDay })
+        store.undo(fresh!!)
+        assertEquals(listOf(true, false), PlanView.build(store, catalog, "2026-10-19", "2026-10-25").entries.sortedBy { it.entry.date }.map { it.cookDay })
         val monday = view.on("2026-10-19").single()
         assertEquals(660.0, monday.portions.getValue("thomas")!!.kcal, 660 * 0.06)
         assertEquals(360.0, monday.portions.getValue("ande")!!.kcal, 360 * 0.06)
