@@ -79,7 +79,7 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
     ) { pad ->
         val m = model ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (m.summaries.isEmpty()) {
-            return@ScreenScaffold EmptyState("No recipes yet", "Import another app's export to get started. The recipes and photos stay on this phone.", Modifier.padding(pad)) {
+            return@ScreenScaffold EmptyState("No recipes yet", "Import recipes from a BatchWise recipe file or another app's export to get started. The recipes and photos stay on this phone.", Modifier.padding(pad)) {
                 Button(onClick = onImport) { Text("Import export folder") }
             }
         }

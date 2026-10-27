@@ -71,7 +71,7 @@ fun ImportScreen(onBack: () -> Unit, onReview: () -> Unit, onBrowse: () -> Unit)
                 Text("Import recipes")
             }
             androidx.compose.material3.HorizontalDivider()
-            Text("another app's export", style = MaterialTheme.typography.titleLarge)
+            Text("From another app's export file", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Pick the export folder (the one with recipes.json and images/). Recipes and photos are copied into this app's private storage and never leave the phone. " +
                     "Importing again updates recipes in place and keeps your ingredient matches.",

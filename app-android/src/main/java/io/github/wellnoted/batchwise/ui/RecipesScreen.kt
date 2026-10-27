@@ -104,7 +104,7 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
         if (list.isEmpty()) {
             return@ScreenScaffold EmptyState(
                 "No recipes yet",
-                "Import another app's export to get started. The recipes and photos stay on this phone.",
+                "Import recipes from a BatchWise recipe file or another app's export to get started. The recipes and photos stay on this phone.",
                 Modifier.padding(pad),
             ) { Button(onClick = onImport) { Text("Import export folder") } }
         }
