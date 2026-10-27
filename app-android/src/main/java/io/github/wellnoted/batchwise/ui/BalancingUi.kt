@@ -78,7 +78,7 @@ private suspend fun AppContainer.balanceInfo(personId: String, today: String): B
     return BalanceInfo(p, r, preview)
 }
 
-/** "Calorie balancing" in Profile: each member's switch, spread and lowest day. */
+/** "Calorie balancing" in Your preferences: each member's switch, spread and lowest day. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BalancingScreen(personId: String?, onBack: () -> Unit, onWorkOut: (String) -> Unit) {
@@ -100,7 +100,7 @@ fun BalancingScreen(personId: String?, onBack: () -> Unit, onWorkOut: (String) -
 
     ScreenScaffold("Calorie balancing", onBack) { pad ->
         val ps = people ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        if (ps.isEmpty()) return@ScreenScaffold EmptyState("No one yet", "Add a person in Profile first.", Modifier.padding(pad))
+        if (ps.isEmpty()) return@ScreenScaffold EmptyState("No one yet", "Add a person in Settings → Household first.", Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
                 Text(

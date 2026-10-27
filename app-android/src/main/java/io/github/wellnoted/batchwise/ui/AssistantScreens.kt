@@ -492,7 +492,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                 }
                 if (k == ProviderKind.CLAUDE) Text("Claude Opus 5.5 is the default. Claude Haiku 5.5 is much cheaper for simple logging.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                Text("Uses the Claude or ChatGPT subscription you're already signed in to on your computer. Your BatchWise server runs Claude Code or Codex there with the BatchWise tools, and this phone syncs the results. Needs the server connected (Profile → Server sync) and the bridge enabled on it.",
+                Text("Uses the Claude or ChatGPT subscription you're already signed in to on your computer. Your BatchWise server runs Claude Code or Codex there with the BatchWise tools, and this phone syncs the results. Needs the server connected (Settings → Sync and history → Server sync) and the bridge enabled on it.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LaunchedEffect(Unit) { withContext(Dispatchers.IO) { c.agent.refreshServerAgents() } }
                 Text("Default agent", style = MaterialTheme.typography.titleMedium)

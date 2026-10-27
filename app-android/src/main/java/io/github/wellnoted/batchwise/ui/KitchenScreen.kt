@@ -25,7 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.AcUnit
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -91,7 +91,7 @@ import java.time.ZoneOffset
 
 /** What's in the fridge, freezer and pantry, and the prepped meals. */
 @Composable
-fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onInProgress: () -> Unit, onBatch: (String) -> Unit) {
+fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onInProgress: () -> Unit, onBatch: (String) -> Unit) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -111,7 +111,7 @@ fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: ()
         actions = {
             IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
             IconButton(onClick = onInProgress) { Icon(Icons.Outlined.Science, "In progress: ferments and starters") }
-            IconButton(onClick = onProfile) { Icon(Icons.Outlined.AccountCircle, "Profile and settings") }
+            IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
         },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
         inbox = true,
