@@ -5,12 +5,15 @@ import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.DrinkCount
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.Role
+import io.github.wellnoted.batchwise.core.record.MealRecords
+import io.github.wellnoted.batchwise.core.record.Slot
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.server.auth.Principal
@@ -37,6 +40,10 @@ class PlannedDrinkToolsTest {
         listOf(RecipeIngredient("Vodka", vodka.id, 45.0, MeasureUnit.ML), RecipeIngredient("Bacon", bacon.id, 15.0, MeasureUnit.G, role = Role.PROTEIN)),
         tags = setOf("meal:drink"),
     )
+    private val banana = Food("food:banana", "Banana", Nutrients(kcal = 89.0, proteinG = 1.1, carbsTotalG = 23.0))
+    private val smoothie = Recipe(
+        "smoothie", "Test Banana Smoothie", 1.0, listOf(RecipeIngredient("Banana", banana.id, 120.0, MeasureUnit.G)), tags = setOf("meal:drink"),
+    )
     private val pinot = DrinkPairing("Pinot Noir", "Soft with the beef", alcoholic = true, servingMl = 150.0, abv = 13.0, kcal = 125.0)
     private val stew = Recipe(
         "stew", "Test Beef Stew", 4.0, listOf(RecipeIngredient("Beef chuck", beef.id, 800.0, MeasureUnit.G, role = Role.PROTEIN)),
@@ -50,8 +57,8 @@ class PlannedDrinkToolsTest {
                 Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
                 Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1600.0)),
                 Change.UpsertPerson(Person("kid", "Kid", kcalOverride = 1400.0, child = true)),
-                Change.UpsertFood(vodka), Change.UpsertFood(bacon), Change.UpsertFood(beef),
-                Change.UpsertRecipe(mary), Change.UpsertRecipe(stew), Change.UpsertPlanEntry(dinner),
+                Change.UpsertFood(vodka), Change.UpsertFood(bacon), Change.UpsertFood(beef), Change.UpsertFood(banana),
+                Change.UpsertRecipe(mary), Change.UpsertRecipe(stew), Change.UpsertRecipe(smoothie), Change.UpsertPlanEntry(dinner),
             ))
         }
     }
@@ -117,6 +124,55 @@ class PlannedDrinkToolsTest {
             assertTrue(forKid.isError && "avoids alcohol" in forKid.text, forKid.text)
             assertTrue(call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Lemonade"}""").isError)
             assertTrue(call("add_drink", """{"name":"Water"}""").isError, "it needs a meal or a day")
+        }
+    }
+
+    @Test
+    fun aDrinkOnItsOwnNeedsOnlyTheDayAndTheDrink() {
+        val h = harness()
+        h.run { call, _, _ ->
+            val first = call("add_drink", """{"date":"2026-10-26","recipe_id":"smoothie"}""")
+            assertFalse(first.isError, first.text)
+            val planned = h.service.snapshot.data.drinks.single()
+            assertEquals(PlannedDrink.ON_ITS_OWN, planned.occasionId)
+            assertEquals("drinks", planned.occasionId, "the phone stores this value")
+            assertTrue(planned.onItsOwn && planned.entryId == null)
+            assertEquals("Test Banana Smoothie", planned.drink.name)
+
+            // The same drink again is still one card; a different one is a second.
+            assertFalse(call("add_drink", """{"date":"2026-10-26","recipe_id":"smoothie"}""").isError)
+            assertEquals(1, h.service.snapshot.data.drinks.size, "the same drink twice is one drink")
+            val second = call("add_drink", """{"date":"2026-10-26","recipe_id":"mary","serving_ml":250,"abv":8}""")
+            assertFalse(second.isError, second.text)
+            assertEquals(2, h.service.snapshot.data.drinks.size, "two different drinks are two drinks")
+            assertTrue(h.service.snapshot.data.drinks.all { it.onItsOwn })
+
+            val smoothieId = first.obj.str("drinkId")
+            val maryId = second.obj.str("drinkId")
+            assertFalse(call("set_drink_count", """{"drink_id":"$smoothieId","person":"thomas","count":2}""").isError)
+            assertFalse(call("set_drink_count", """{"drink_id":"$maryId","person":"thomas","count":1}""").isError)
+
+            // get_drinks shows them on their own, not at a meal called "drinks", and the day counts both.
+            val day = call("get_drinks", """{"from":"2026-10-26"}""").obj
+            val cards = day["drinks"]!!.jsonArray.map { it.jsonObject }
+            assertTrue(cards.all { it["onItsOwn"]!!.jsonPrimitive.boolean && "occasionId" !in it }, cards.toString())
+            val kcal = cards.associate { it.str("id") to it["kcalPerDrink"]!!.jsonPrimitive.double }
+            assertTrue(kcal.getValue(smoothieId) > 100, "one serving of the smoothie recipe")
+            val thomas = day["totals"]!!.jsonArray.map { it.jsonObject }.single { it.str("personId") == "thomas" }
+            assertEquals(3.0, thomas["drinks"]!!.jsonPrimitive.double)
+            assertEquals(2 * kcal.getValue(smoothieId) + kcal.getValue(maryId), thomas["kcal"]!!.jsonPrimitive.double, 0.15)
+            assertTrue(thomas["alcoholG"]!!.jsonPrimitive.double > 0, "the bloody mary's alcohol")
+
+            // The meal record puts them in a slot of their own, not a meal.
+            val record = MealRecords.fromJson(call("export_meal_record", """{"person_id":"thomas","from":"2026-10-26"}""").text)
+            val items = record.days.flatMap { it.items }
+            assertEquals(listOf("drink", "drink"), items.map { it.kind })
+            assertEquals(setOf(Slot("drinks", "On its own")), items.map { it.slot }.toSet())
+
+            // An occasion still ties a drink to a meal slot.
+            call("add_drink", """{"date":"2026-10-26","occasion":"dinner","recipe_id":"smoothie"}""")
+            val atDinner = h.service.snapshot.data.drinks.single { it.occasionId == "dinner" }
+            assertFalse(atDinner.onItsOwn)
         }
     }
 

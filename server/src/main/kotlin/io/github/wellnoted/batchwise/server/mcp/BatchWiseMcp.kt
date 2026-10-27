@@ -201,7 +201,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Drinks: suggest them only when the user asks, and never alcohol for anyone who avoids it (get_household: avoidsAlcohol, always true for a child).
 - Drink pairings (set_recipe_pairings) are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Give each one serving_ml, abv and kcal for one drink, your best estimate: a drink is counted by its calories and its alcohol, not by macros.
 - A mixed drink is tied to a drink recipe, so its nutrition counts (a bloody mary with bacon has protein): search_recipes with category drink for a close match first; if there's none, save one with save_recipe, category drink, ingredients linked to foods so it draws on the inventory, then pair it by its recipe_id.
-- Drinks on the day: add_drink puts a drink on the plan as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). Each person records how many they had with set_drink_count, for themselves only; get_drinks shows drinks, counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
+- Drinks on the day: add_drink puts a drink on the plan as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). When the user had or will have a drink that isn't tied to a meal, call add_drink with only date and the drink: no occasion, and never record it as a meal. One drink is one serving of its recipe. Different drinks get separate cards; the same drink again is counted with set_drink_count, not added twice. Each person records how many they had with set_drink_count, for themselves only; get_drinks shows drinks (onItsOwn for one not with a meal), counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
 - "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten and drinks they counted, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
@@ -735,15 +735,17 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "add_drink",
-                "Put a drink on the day's plan as its own card. From a meal: entry_id and pairing (the name of one of its recipe's pairings), or entry_id with any drink. " +
-                    "Or any drink on a day: date, occasion and the drink (name, or recipe_id of a drink recipe, with serving_ml, abv, kcal for one drink). Drinks without alcohol are fine here. " +
-                    "It's for the meal's people (or people), leaving out anyone who avoids alcohol when it has alcohol. Adding the same drink to the same meal again updates it.",
+                "Put a drink on the day's plan as its own card. A drink on its own, not with a meal, needs only date and the drink (name, or recipe_id of a drink recipe, with serving_ml, abv, kcal for one drink); " +
+                    "give occasion only to tie it to a meal slot. From a meal: entry_id and pairing (the name of one of its recipe's pairings), or entry_id with any drink. Drinks without alcohol are fine here. " +
+                    "One drink is one serving of its recipe, and each person counts how many they had with set_drink_count. " +
+                    "It's for the meal's people (or people, or the household), leaving out anyone who avoids alcohol when it has alcohol. " +
+                    "Adding the same drink to the same day again updates it rather than making a second card: to record another one, change the count.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = {
                     prop("entry_id", "string", "The plan entry of the meal it goes with")
                     prop("pairing", "string", "With entry_id: the name of a pairing saved on that meal's recipe")
                     prop("date", "string", "yyyy-MM-dd, when it isn't with a meal")
-                    prop("occasion", "string", "Occasion id, when it isn't with a meal, e.g. dinner")
+                    prop("occasion", "string", "Only to tie a drink without entry_id to a meal slot, e.g. dinner. Leave it out for a drink on its own")
                     stringArray("people", "Who it's for (default: the meal's people, or the household)")
                     drinkProps()
                 },

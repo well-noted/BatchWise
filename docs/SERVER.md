@@ -189,7 +189,10 @@ next sync. Device tokens only.
 **Drinks on the day.** A drink on the plan is its own card next to the meals
 (`PlannedDrink`, in `data.drinks`): a pairing added from the meal it goes with
 (`entryId`), or any drink added to a day, a drink recipe or not, alcoholic or
-not. It's for the meal's people, never anyone who avoids alcohol when it has
+not. A drink added to the day on its own, not with a meal, is at occasion
+`drinks` (`PlannedDrink.ON_ITS_OWN`); `get_drinks` shows it with `onItsOwn`
+and no occasion, and the meal record puts it in slot `drinks`, "On its own".
+One drink is one serving of its recipe. It's for the meal's people, never anyone who avoids alcohol when it has
 alcohol. Each person's count is its own record (`data.drinkCounts`, changed
 with `set_drink_count`), so each phone shows and changes only its own person's
 and two phones never clash. The counts sync to every device in the household
@@ -381,7 +384,7 @@ The server lists only the tools a token's scopes allow.
 | `set_recipe_prep` | Say how a recipe is made: `recipe_id` and `prep`, `bulk` (the default: cooked once and eaten over several days) or `fresh` (made each time it's eaten, never ahead). Applied or proposed as a `set_recipe_prep` change. Plans give a fresh recipe one day per cook, prep sessions leave it out, and cooking never boxes it for later days. Agents mark a recipe fresh when the user says it's made to order or not prepped ahead. |
 | `list_uncategorized`, `categorize_recipes` | Dishes still filed by a title guess, and filing dishes (every version) as breakfast, main, snack or drink. Drinks (cocktails, mocktails, smoothies, coffee drinks) are never planned as meals. |
 | `set_recipe_pairings` | Save the drinks with alcohol that go with a recipe: `recipe_id`, `pairings` `[{name, note?, serving_ml?, abv?, kcal?, recipe_id?}]`, and `add` (default false replaces the list; true adds to it, skipping names already there). A drink without alcohol is refused (it goes on the day with `add_drink`). Applied or proposed as a `set_recipe_pairings` change; `get_recipe` shows the pairings with their grams of alcohol. Agents suggest drinks only when asked and never alcohol for someone who avoids it. |
-| `add_drink`, `set_drink_count`, `remove_drink`, `get_drinks` | Drinks on the day's plan: add one from a meal's pairing (`entry_id`, `pairing`) or any drink on a day; record how many one person had; take one off with its counts (undoable); and read a range of days with calories, protein and alcohol per drink and each person's totals per day (drinks, kcal, grams of alcohol, US standard drinks). |
+| `add_drink`, `set_drink_count`, `remove_drink`, `get_drinks` | Drinks on the day's plan: add one from a meal's pairing (`entry_id`, `pairing`) or any drink on a day (`date` and the drink, on its own unless `occasion` ties it to a meal slot); record how many one person had; take one off with its counts (undoable); and read a range of days with calories, protein and alcohol per drink and each person's totals per day (drinks, kcal, grams of alcohol, US standard drinks). |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `set_meals`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch"; `set_meals` sets a whole week of chosen meals as one change |
