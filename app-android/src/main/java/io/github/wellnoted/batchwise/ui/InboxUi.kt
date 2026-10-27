@@ -237,6 +237,8 @@ private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onDismiss: () -> Unit = 
             Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3)
             // Personal notices say whose; the household's don't need to.
             n.personName?.let { Text("For $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
+            // A proposal is decided right here; tapping the rest of the row shows its changes.
+            (n.target as? Inbox.Target.Proposal)?.let { t -> ProposalButtons(t.id, n.body.substringBefore(" · from "), Modifier.padding(top = 6.dp)) }
         }
         if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
         if (n.dismissable) TextButton(onClick = onDismiss) { Text("Not now") }

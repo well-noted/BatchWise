@@ -63,6 +63,13 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
     }
 }
 
+/** One change from the server's history (GET /api/audit). */
+@Serializable
+data class ServerChange(
+    val id: String, val at: String, val actorName: String, val summary: String,
+    val proposalId: String? = null, val undone: Boolean = false, val undoable: Boolean = false, val byAssistant: Boolean = false,
+)
+
 /** GET /api/health. TODO(core): the server's own Health type isn't shared. */
 @Serializable
 data class ServerHealth(val status: String = "", val recipes: Int = 0, val people: Int = 0, val usdaFoods: Int = 0, val warnings: List<String> = emptyList())
@@ -186,9 +193,26 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
         runCatching { pendingProposals() }
     }
 
-    /** Approves or rejects. An approved proposal becomes a server event, which the next pull applies here. */
-    fun decide(id: String, approve: Boolean) {
-        transport.post("/proposals/${URLEncoder.encode(id, "UTF-8")}/${if (approve) "approve" else "reject"}", "{}")
+    /**
+     * Approves or rejects. An approved proposal becomes a server event, which the next pull applies here.
+     * Approving fails with HTTP 409 when it changed since or can't be applied; [force] approves it anyway.
+     */
+    fun decide(id: String, approve: Boolean, force: Boolean = false) {
+        transport.post("/proposals/${URLEncoder.encode(id, "UTF-8")}/${if (approve) "approve" else "reject"}" + if (force) "?force=true" else "", "{}")
+    }
+
+    /** Takes a decision back: the proposal waits again, and an approved one's change is undone on the server. */
+    fun reopen(id: String) {
+        transport.post("/proposals/${URLEncoder.encode(id, "UTF-8")}/reopen", "{}")
+    }
+
+    /** The server's recent changes, newest first (GET /api/audit). */
+    fun serverHistory(limit: Int = 50): List<ServerChange> =
+        decode(transport.get("/audit?limit=$limit"), ListSerializer(ServerChange.serializer()))
+
+    /** Undoes a change on the server; the next pull brings the undo here. */
+    fun undoOnServer(auditId: String) {
+        transport.post("/audit/${URLEncoder.encode(auditId, "UTF-8")}/undo", "{}")
     }
 
     /**

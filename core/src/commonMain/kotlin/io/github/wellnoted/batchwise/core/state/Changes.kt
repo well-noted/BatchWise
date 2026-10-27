@@ -802,6 +802,16 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = listOf(SetDislikes(before.data.household.dislikes))
     }
 
+    /** Whether assistants' changes apply without waiting for a person ([Household.autoApprove]). */
+    @Serializable @SerialName("set_auto_approve")
+    data class SetAutoApprove(val on: Boolean) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = if (on) "Approve assistants' changes automatically" else "Ask before applying assistants' changes"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(autoApprove = on)))
+        override fun keys(before: Snapshot) = setOf("auto-approve")
+        override fun inverse(before: Snapshot) = listOf(SetAutoApprove(before.data.household.autoApprove))
+    }
+
     @Serializable @SerialName("upsert_product")
     data class UpsertProduct(val product: Product, val position: Int? = null) : Change {
         override val domain get() = Domain.LISTS

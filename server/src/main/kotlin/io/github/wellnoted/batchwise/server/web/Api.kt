@@ -262,12 +262,15 @@ fun Proposal.view() = ProposalView(
 data class AuditView(
     val id: String, val seq: Long, val at: String, val actorName: String, val summary: String,
     val changes: List<String>, val proposalId: String?, val undoOf: String?, val undone: Boolean, val undoable: Boolean,
+    /** Made through the API or MCP rather than synced from a household phone: an assistant's change, or an approved proposal. */
+    val byAssistant: Boolean = false,
 ) {
     companion object {
         fun of(e: AuditEvent, undone: Boolean) = AuditView(
             e.id, e.seq, e.at, e.actorName, e.summary,
             e.changes.let { d -> if (d.size > 50) d.take(50) + "… and ${d.size - 50} more" else d },
             e.proposalId, e.undoOf, undone, undoable = !undone && e.inverse.isNotEmpty(),
+            byAssistant = e.deviceId == null && e.undoOf == null,
         )
     }
 }
@@ -760,10 +763,14 @@ fun Application.batchWiseModule(
                 call.respondJson(HttpStatusCode.OK, p, Proposal.serializer())
             }
             post("/proposals/{id}/approve") {
-                call.respondJson(HttpStatusCode.OK, service.decide(call.principal, call.parameters["id"]!!, approve = true))
+                val force = call.request.queryParameters["force"] == "true"
+                call.respondJson(HttpStatusCode.OK, service.decide(call.principal, call.parameters["id"]!!, approve = true, force = force))
             }
             post("/proposals/{id}/reject") {
                 call.respondJson(HttpStatusCode.OK, service.decide(call.principal, call.parameters["id"]!!, approve = false))
+            }
+            post("/proposals/{id}/reopen") {
+                call.respondJson(HttpStatusCode.OK, service.reopen(call.principal, call.parameters["id"]!!))
             }
             get("/audit") {
                 requireAdmin(call.principal)
