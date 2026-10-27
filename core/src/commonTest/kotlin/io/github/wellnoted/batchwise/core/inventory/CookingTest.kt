@@ -215,6 +215,47 @@ class CookingTest {
     }
 
     @Test
+    fun eatingARecipeMealNobodyCookedCountsAsMadeThatDay() {
+        val sunday = stocked.data.plan.first { it.id == "sun-dinner" }
+        val ate = Leftovers.eatenChanges(sunday, "thomas", true, stocked)
+        assertEquals(listOf(Change.SetEaten("sun-dinner", "thomas", "2026-10-25"), Change.SetCooked(listOf("sun-dinner"), "2026-10-25")), ate)
+        val after = ate.fold(stocked) { s, c -> c.apply(s) }
+        assertEquals("2026-10-25", after.data.plan.first { it.id == "sun-dinner" }.cookedOn)
+        // Nothing comes out of the inventory: it was made on the spot, not boxed.
+        assertEquals(stocked.data.inventory, after.data.inventory)
+
+        // One undo takes back the mark and the cook date.
+        var state = stocked
+        val inverses = ate.map { c -> c.inverse(state).also { state = c.apply(state) } }
+        assertEquals(stocked, inverses.asReversed().flatten().fold(after) { s, c -> c.apply(s) })
+
+        // Unmarking it leaves the cook date.
+        val unmarked = Leftovers.eatenChanges(after.data.plan.first { it.id == "sun-dinner" }, "thomas", false, after)
+        assertEquals(listOf(Change.SetEaten("sun-dinner", "thomas", "2026-10-25", false)), unmarked)
+    }
+
+    @Test
+    fun eatingAMealAlreadyCookedKeepsItsCookDate() {
+        val cooked = Cooking.cookEntries(planned.map { it.id }, "2026-10-24", stocked, catalog).changes.fold(stocked) { s, c -> c.apply(s) }
+        val monday = cooked.data.plan.first { it.id == "mon-lunch" }
+        val after = Leftovers.eatenChanges(monday, "thomas", true, cooked).also { cs -> assertTrue(cs.none { it is Change.SetCooked }) }
+            .fold(cooked) { s, c -> c.apply(s) }
+        assertEquals("2026-10-24", after.data.plan.first { it.id == "mon-lunch" }.cookedOn)
+    }
+
+    @Test
+    fun eatingAnOutsideMealOrALeftoverOnlyMarksIt() {
+        val out = PlanEntry("sat-dinner", "2026-10-31", "dinner", MealSource.External("Friend's place"), listOf(Attendee("thomas")))
+        val skipped = PlanEntry("sat-lunch", "2026-10-31", "lunch", MealSource.Skip, listOf(Attendee("thomas")))
+        val box = InventoryItem("spare", "Test spinach omelette", recipeId = omelette.id, quantity = Quantity(2.0, MeasureUnit.ITEM), location = StorageLocation.FRIDGE, added = today)
+        val leftover = PlanEntry("sat-breakfast", "2026-10-31", "breakfast", MealSource.Leftover("spare"), listOf(Attendee("thomas")))
+        val s = stocked.copy(data = stocked.data.copy(plan = stocked.data.plan + out + skipped + leftover, inventory = stocked.data.inventory + box))
+        assertEquals(listOf(Change.SetEaten(out.id, "thomas", out.date)), Leftovers.eatenChanges(out, "thomas", true, s))
+        assertEquals(listOf(Change.SetEaten(skipped.id, "thomas", skipped.date)), Leftovers.eatenChanges(skipped, "thomas", true, s))
+        assertTrue(Leftovers.eatenChanges(leftover, "thomas", true, s).none { it is Change.SetCooked })
+    }
+
+    @Test
     fun freeContainersAreWhatPlannedMealsDontAlreadyNeed() {
         val cooked = Cooking.cookEntries(planned.map { it.id }, today, stocked, catalog).changes.fold(stocked) { s, c -> c.apply(s) }
         // Every box is spoken for by the meals it was cooked for.

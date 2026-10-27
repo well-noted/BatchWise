@@ -317,6 +317,40 @@ class InventoryToolsTest {
     }
 
     @Test
+    fun aRecipeMealEatenBeforeItWasCookedCountsAsMadeThatDay() {
+        val s = seeded()
+        withServer(s) { call, get, _ ->
+            // Sunday's dinner was made on the spot; marking it eaten marks it cooked that day.
+            assertEquals("applied", call("mark_eaten", """{"entry_id":"sun"}""").obj.str("status"))
+            assertEquals("2026-10-25", s.snapshot.data.plan.first { it.id == "sun" }.cookedOn)
+            assertTrue(s.snapshot.data.inventory.isEmpty())
+            val list = Json.parseToJsonElement(get("/api/shopping-list?from=2026-10-25&to=2026-10-25")).jsonObject
+            assertTrue(list["notes"]!!.jsonArray.single().jsonPrimitive.content.contains("already cooked"))
+            // Unmarking it keeps the cook date.
+            call("mark_eaten", """{"entry_id":"sun","eaten":false}""")
+            assertEquals("2026-10-25", s.snapshot.data.plan.first { it.id == "sun" }.cookedOn)
+
+            // A meal logged after it was had, with eaten: marked eaten and cooked in one change.
+            val logged = call("set_meal", """{"date":"2026-10-24","occasion":"lunch","people":["thomas"],"recipe_id":"bowls","eaten":true}""").obj
+            val id = logged.str("entryId")
+            assertEquals("applied", logged["result"]!!.jsonObject.str("status"))
+            assertEquals("2026-10-24", s.snapshot.data.plan.first { it.id == id }.cookedOn)
+            assertTrue(s.snapshot.data.eaten.any { it.entryId == id && it.personId == "thomas" })
+
+            // Without eaten, set_meal only plans it.
+            val planned = call("set_meal", """{"date":"2026-10-28","occasion":"lunch","people":["thomas"],"recipe_id":"bowls"}""").obj.str("entryId")
+            assertNull(s.snapshot.data.plan.first { it.id == planned }.cookedOn)
+            assertTrue(s.snapshot.data.eaten.none { it.entryId == planned })
+
+            // An outside meal is only marked eaten; a skipped one can't be.
+            val out = call("set_meal", """{"date":"2026-10-24","occasion":"dinner","people":["thomas"],"external_name":"Dinner at a friend's","eaten":true}""").obj.str("entryId")
+            assertNull(s.snapshot.data.plan.first { it.id == out }.cookedOn)
+            assertTrue(s.snapshot.data.eaten.any { it.entryId == out })
+            assertTrue(call("set_meal", """{"date":"2026-10-24","occasion":"snack1","people":["thomas"],"skip":true,"eaten":true}""").isError)
+        }
+    }
+
+    @Test
     fun theCheckAndDecisions() {
         val s = seeded()
         runBlocking {
