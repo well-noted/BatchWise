@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.agent
 
 import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.Matching
+import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.InventoryItem
@@ -66,6 +67,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToInt
@@ -124,7 +126,10 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         },
         spec(
             "set_meal",
-            "Plan or log what people eat at one occasion on a date. Give exactly one of recipe_id (portions are then sized to each person's target) or external_name with estimated kcal and macros per person per serving (for logging what was actually eaten, e.g. from a photo, or eating out). Replaces any entry for the same date, occasion and people.",
+            "Plan or log what people eat at one occasion on a date. Give exactly one of recipe_id (portions are then sized to each person's target) or external_name with estimated kcal and macros per person per serving (for logging what was actually eaten, e.g. from a photo, or eating out). Replaces any entry for the same date, occasion and people, " +
+                "except a planned recipe meal it takes the place of (from today on, not eaten, a different recipe): its food was bought or cooked, so it moves to the next free slot of the same occasion, " +
+                "else the next free lunch or dinner, else just after the plan's last day, with its cook date and containers. moved says where; tell the user, and that it's past its use-by then when useBy is given. " +
+                "To take a meal off for good, use remove_meal.",
         ) {
             str("date", "yyyy-MM-dd", required = true); str("occasion", "Occasion id, e.g. lunch", required = true); strArray("people", "Person ids", required = true)
             str("recipe_id", "Cook this recipe"); str("external_name", "Or: what was eaten")
@@ -144,7 +149,11 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             num("scale", "Multiple of their whole portion (default: as it is). 1.5 is half as much again of everything")
             arr("amounts", "What they had of single ingredients, when only some changed: [{ingredient (its name, or position from 0), quantity, unit}]. Each is the total eaten, e.g. 4 ITEM for 4 eggs. An empty list clears them")
         },
-        spec("remove_meal", "Remove a planned or logged meal by its entry id (from get_plan).") { str("entry_id", "Entry id", required = true) },
+        spec(
+            "remove_meal",
+            "Take a planned or logged meal off for good, by its entry id (from get_plan); nothing moves into its place. A meal already cooked stays in the inventory as leftover containers; " +
+                "one not cooked just leaves the plan and the shopping list. When they only can't have it then, use set_meal for what they do have, and the planned meal moves to a later day.",
+        ) { str("entry_id", "Entry id", required = true) },
         spec("build_shopping_list", "The shopping list for meals planned between two dates, grouped by store and aisle, with mapped products and prices.") {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
         },
@@ -573,8 +582,25 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             val snapshot = Snapshot(data = HouseholdData(household = h, plan = listOf(entry)))
             people.flatMap { pid -> Leftovers.eatenChanges(entry, pid, true, snapshot) }.distinct()
         } else emptyList()
-        val id = store.commit((if (eaten.isEmpty()) "Assistant set" else "Assistant logged") + " $occasion on $date: $label", listOf(Change.UpsertPlanEntry(entry)) + eaten)
-        return ToolOutcome(buildJsonObject { put("entryId", entry.id); put("status", "applied") }, "Set $occasion on $date: $label", id)
+        // A recipe meal it takes the place of moves to a later day, in the same undoable step.
+        val placed = Planning.place(store, listOf(entry), (if (eaten.isEmpty()) "Assistant set" else "Assistant logged") + " $occasion on $date: $label", today = today(), then = eaten)
+        val moved = Planning.movedText(store, placed.moved)
+        return ToolOutcome(
+            buildJsonObject {
+                put("entryId", entry.id); put("status", "applied")
+                if (placed.moved.isNotEmpty()) putJsonArray("moved") {
+                    placed.moved.forEach { m ->
+                        addJsonObject {
+                            put("entryId", m.to.id); put("title", (m.to.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title ?: "?")
+                            put("fromDate", m.from.date); put("fromOccasion", m.from.occasionId); put("date", m.to.date); put("occasion", m.to.occasionId)
+                            m.useBy?.let { put("useBy", it) }
+                        }
+                    }
+                }
+                moved?.let { put("movedMessage", it) }
+            },
+            listOfNotNull("Set $occasion on $date: $label", moved).joinToString(". "), placed.id,
+        )
     }
 
     private fun getPlan(a: JsonObject): ToolOutcome {

@@ -527,6 +527,7 @@ class AgentSession(
             - Portions are sized to each person's calories. When someone says they had more or less ("I had 4 eggs", "only half"), record what they actually ate; don't change the recipe. Find the meal with get_plan and their portion with get_recipe (people, date, occasion).
             - Use set_portion: amounts for single ingredients when only some changed ("4 eggs, same toast": amounts [{ingredient: "egg", quantity: 4, unit: "ITEM"}]), scale when they had more or less of everything (1.5 is half as much again).
             - Food from a photo, eating out or fast food is logged as what's on the plate (set_meal with external_name and its kcal and macros), even when it's well over their target.
+            - Eating out, or anything else in place of a planned recipe meal: set_meal moves the planned meal to a later free slot rather than dropping it, since its food was bought or cooked. Say where it went (moved in the result), and when useBy is given, that it'll be past its use-by then. remove_meal is only for taking a meal off for good.
 
             Kitchen:
             - get_inventory shows what's in the fridge, freezer and pantry with use-by estimates; prefer recipes that use what goes off soon.

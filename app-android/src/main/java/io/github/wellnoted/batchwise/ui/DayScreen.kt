@@ -188,7 +188,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     onRemove = {
                         scope.launch {
                             val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
-                            UndoBus.offer("Removed ${e.title}", id)
+                            UndoBus.offer(Planning.removedText(e.entry, e.title), id)
                         }
                     },
                 )

@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.data
 
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
@@ -8,6 +9,15 @@ import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.planning.MealMoves
+import io.github.wellnoted.batchwise.core.state.EatenMark
+import io.github.wellnoted.batchwise.core.state.HouseholdData
+import io.github.wellnoted.batchwise.core.state.Snapshot
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 
 object Planning {
     /** The id scheme agents use too, so re-adding the same people to the same slot replaces the entry. */
@@ -21,12 +31,68 @@ object Planning {
         listOfNotNull(replacing?.takeIf { it != entry.id }?.let(Change::DeletePlanEntry), Change.UpsertPlanEntry(entry)),
     )
 
-    /** Plans one recipe on several days at once (cook once, eat over N days), as one undoable batch. */
-    fun saveAll(store: Store, entries: List<PlanEntry>, title: String, replacing: String? = null): Long? {
-        if (entries.isEmpty()) return null
-        val drop = replacing?.takeIf { r -> entries.none { it.id == r } }?.let(Change::DeletePlanEntry)
+    /** What [saveAll] and [setMeal] did: the logged batch, and the planned meals pushed to later days. */
+    data class Placed(val id: Long?, val moved: List<MealMoves.Moved>)
+
+    /**
+     * Plans one recipe on several days at once (cook once, eat over N days), as one undoable batch.
+     * A different recipe meal in a slot it takes, or the one it's [replacing], moves to a later
+     * day in the same batch rather than leaving the plan (see core's [MealMoves]).
+     */
+    fun saveAll(store: Store, entries: List<PlanEntry>, title: String, replacing: String? = null, today: IsoDate = LocalDate.now().toString()): Placed {
+        if (entries.isEmpty()) return Placed(null, emptyList())
         val label = if (entries.size == 1) "${entries[0].date} ${entries[0].occasionId}" else "${entries.size} days"
-        return store.commit("Plan $title for $label", listOfNotNull(drop) + entries.map { Change.UpsertPlanEntry(it) })
+        return place(store, entries, "Plan $title for $label", replacing, today)
+    }
+
+    /** [entries] placed as one logged batch, moving what they push out. */
+    fun place(store: Store, entries: List<PlanEntry>, summary: String, replacing: String? = null, today: IsoDate, then: List<Change> = emptyList()): Placed {
+        val p = MealMoves.place(movesSnapshot(store, entries, replacing), entries, today, replacing)
+        val moving = p.moved.joinToString("") { ", moving ${it.from.date} ${it.from.occasionId} to ${it.to.date} ${it.to.occasionId}" }
+        return Placed(store.commit(summary + moving, p.changes + then), p.moved)
+    }
+
+    /**
+     * What [MealMoves] needs to know, without loading every recipe: the plan from the earliest
+     * slot involved on, what's been eaten there, the inventory (for containers' use-by) and the
+     * recipes of the meals in those slots.
+     */
+    private fun movesSnapshot(store: Store, entries: List<PlanEntry>, replacing: String?): Snapshot {
+        val from = (entries.map { it.date } + listOfNotNull(replacing?.let(store::planEntry)?.date)).min()
+        val plan = store.planEntries(from, "9999-12-31")
+        val slots = entries.map { it.date to it.occasionId }.toSet()
+        val recipes = plan.filter { it.id == replacing || (it.date to it.occasionId) in slots }
+            .mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
+        return Snapshot(
+            BatchWiseDocument(recipes = recipes),
+            HouseholdData(
+                household = store.household() ?: Household(), plan = plan, inventory = store.inventory(),
+                eaten = store.eaten(from, "9999-12-31").map { (entry, person) -> EatenMark(entry, person, from) },
+            ),
+        )
+    }
+
+    /** "Rice bowls moved to Thursday lunch", for each meal that moved; null when none did. */
+    fun movedText(store: Store, moved: List<MealMoves.Moved>, today: LocalDate = LocalDate.now()): String? {
+        if (moved.isEmpty()) return null
+        val household = store.household()
+        fun day(iso: IsoDate): String {
+            val d = LocalDate.parse(iso)
+            val days = java.time.temporal.ChronoUnit.DAYS.between(today, d)
+            return when {
+                days == 0L -> "today"
+                days == 1L -> "tomorrow"
+                days in 2..6 -> d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+                else -> DateTimeFormatter.ofPattern("EEE d MMM").format(d)
+            }
+        }
+        return moved.joinToString(". ") { m ->
+            val title = (m.to.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title ?: "The meal"
+            val occasion = household?.templateFor(m.to.attendees.first().personId, m.to.date)?.occasions?.firstOrNull { it.id == m.to.occasionId }?.label ?: m.to.occasionId
+            val day = day(m.to.date)
+            val slot = if (day == "today" || day == "tomorrow") "$occasion ${day}".lowercase() else "$day ${occasion.lowercase()}"
+            "$title moved to $slot" + (m.useBy?.let { ", but it's best eaten by ${day(it)}" } ?: "")
+        }
     }
 
     /**
@@ -135,6 +201,15 @@ object Planning {
         }
     }
 
+    /**
+     * Takes a meal off the plan for good; nothing moves into its place. A meal already
+     * cooked leaves its containers in the inventory as leftovers; one not cooked just
+     * leaves the plan, and so the shopping list.
+     */
     fun remove(store: Store, entry: PlanEntry, title: String): Long? =
         store.commit("Remove $title from ${entry.date} ${entry.occasionId}", listOf(Change.DeletePlanEntry(entry.id)))
+
+    /** "Removed Rice bowls", and that its leftovers stay when it was cooked. */
+    fun removedText(entry: PlanEntry, title: String): String =
+        "Removed $title" + if (entry.cookedOn != null && entry.source is MealSource.FromRecipe) ". Its leftovers stay in the kitchen" else ""
 }
