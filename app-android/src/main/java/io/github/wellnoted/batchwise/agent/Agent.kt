@@ -530,6 +530,9 @@ class AgentSession(
             - Food from a photo, eating out or fast food is logged as what's on the plate (set_meal with external_name and its kcal and macros), even when it's well over their target.
             - Eating out, or anything else in place of a planned recipe meal: set_meal moves the planned meal to a later free slot rather than dropping it, since its food was bought or cooked. Say where it went (moved in the result), and when useBy is given, that it'll be past its use-by then. remove_meal is only for taking a meal off for good.
 
+            Water:
+            - Plain water is each person's own and has no calories. "I drank a bottle of water" is log_water for that person (glass, bottle or an amount; the sizes are theirs), never a meal. get_water reads their day against their goal.
+
             Kitchen:
             - get_inventory shows what's in the fridge, freezer and pantry with use-by estimates; prefer recipes that use what goes off soon.
             - When the user says they cooked, use record_cooking: it takes the ingredients out, marks the meals cooked and boxes leftovers per person. When they ate a planned meal, use mark_eaten, which takes their container out. A meal they tell you about after eating it: set_meal with eaten, so it's recorded as had (and a recipe meal as made that day, its ingredients off the shopping list).

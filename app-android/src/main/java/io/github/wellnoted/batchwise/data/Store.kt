@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.core.household.WaterDay
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.matching.Candidate
@@ -213,6 +214,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         // A deleted drink takes all its counts with it; a set count is one person's.
         val drinkCountsOf = linkedSetOf<String>()
         val drinkCountKeys = linkedSetOf<Pair<String, String>>()
+        val waterKeys = linkedSetOf<Pair<String, String>>()
         val recipes = linkedMapOf<String, Recipe>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
@@ -245,6 +247,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.UpsertPlannedDrink -> drinkIds += c.drink.id
             is Change.DeletePlannedDrink -> { drinkIds += c.id; drinkCountsOf += c.id }
             is Change.SetDrinkCount -> { drinkIds += c.drinkId; drinkCountKeys += c.drinkId to c.personId }
+            is Change.AddWater -> waterKeys += c.personId to c.date
+            is Change.RemoveWater -> waterKeys += c.personId to c.date
+            is Change.SetWater -> waterKeys += c.personId to c.date
             is Change.RememberMatch -> {
                 // Every recipe with an unmatched line of this name. search_text holds normalised names.
                 val key = IngredientMatcher.normalizeName(c.name)
@@ -279,6 +284,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                     drinkCountsOf.flatMap { id -> q.drinkCountsFor(id).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) } } +
                         drinkCountKeys.mapNotNull { (drink, person) -> q.drinkCount(drink, person).executeAsOneOrNull()?.let { DrinkCount(it.drink_id, it.person_id, it.count) } }
                     ).distinctBy { it.key },
+                water = waterKeys.mapNotNull { (person, date) -> q.waterDay(person, date).executeAsOneOrNull()?.let { WaterDay(it.person_id, it.date, decodeAdds(it.adds)) } },
             ),
         )
     }
@@ -303,6 +309,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         diff(before.data.drinks, after.data.drinks, { it.id }, { q.upsertPlannedDrink(it.id, it.date, AppJson.encodeToString(PlannedDrink.serializer(), it)) }, q::deletePlannedDrink)
         diff(before.data.drinkCounts, after.data.drinkCounts, { it.key }, { q.setDrinkCount(it.drinkId, it.personId, it.count) }) { key ->
             before.data.drinkCounts.firstOrNull { it.key == key }?.let { q.clearDrinkCount(it.drinkId, it.personId) }
+        }
+        diff(before.data.water, after.data.water, { it.key }, { q.setWaterDay(it.personId, it.date, AppJson.encodeToString(ADDS, it.addsMl)) }) { key ->
+            before.data.water.firstOrNull { it.key == key }?.let { q.clearWaterDay(it.personId, it.date) }
         }
         if (after.data.household != before.data.household) {
             q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
@@ -399,7 +408,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /** Replaces all household data with a server snapshot (first sync on an empty device). */
     fun replaceWith(snapshot: Snapshot) = write {
-        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts()
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater()
         synchronized(recipeCache) { recipeCache.clear() }
         listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
@@ -565,6 +574,12 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return commit(summary, io.github.wellnoted.batchwise.core.state.DrinkChanges.setCount(drink, drinkCounts(drink.date, drink.date), personId, count))
     }
 
+    /** The water each person logged from [from] to [to], one record per person and day. */
+    fun water(from: IsoDate, to: IsoDate): List<WaterDay> =
+        q.waterBetween(from, to).executeAsList().map { WaterDay(it.person_id, it.date, decodeAdds(it.adds)) }
+
+    private fun decodeAdds(json: String): List<Double> = AppJson.decodeFromString(ADDS, json)
+
     // ---- Extra list items ----
 
     /** Things to buy that no recipe needs, for every list they apply to. */
@@ -656,6 +671,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     companion object {
         private val CHANGES = ListSerializer(Change.serializer())
         private val KEYS = ListSerializer(String.serializer())
+        private val ADDS = ListSerializer(Double.serializer())
         private const val META_EATEN_SHARED = "eaten_shared"
 
         /** The recipe's title plus its ingredient names, each normalised like [IngredientMatcher.normalizeName]. */

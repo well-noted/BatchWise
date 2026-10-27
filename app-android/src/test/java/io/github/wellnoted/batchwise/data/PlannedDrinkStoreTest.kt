@@ -113,7 +113,7 @@ class PlannedDrinkStoreTest {
 
         AppSchema.migrate(driver, 4, AppSchema.VERSION)
         AppSchema.migrate(driver, 4, AppSchema.VERSION) // safe to run twice
-        assertEquals(5L, AppSchema.VERSION)
+        assertEquals(6L, AppSchema.VERSION)
         val s = Store(driver)
         assertEquals(listOf(dinner), s.planEntries(day, day))
         assertEquals(1, s.recentChanges(10).size)
