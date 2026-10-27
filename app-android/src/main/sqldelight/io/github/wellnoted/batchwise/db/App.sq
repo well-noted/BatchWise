@@ -127,6 +127,23 @@ CREATE TABLE eaten (
 
 CREATE INDEX eaten_date ON eaten(date);
 
+-- Drinks on the plan, each its own card on its day. json is a core PlannedDrink.
+CREATE TABLE planned_drink (
+    id TEXT NOT NULL PRIMARY KEY,
+    date TEXT NOT NULL,
+    json TEXT NOT NULL
+);
+
+CREATE INDEX planned_drink_date ON planned_drink(date);
+
+-- How many of a planned drink each person had.
+CREATE TABLE drink_count (
+    drink_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    count REAL NOT NULL,
+    PRIMARY KEY (drink_id, person_id)
+);
+
 CREATE TABLE meta (
     key TEXT NOT NULL PRIMARY KEY,
     value TEXT NOT NULL
@@ -387,6 +404,41 @@ SELECT entry_id, person_id, date FROM eaten;
 
 wipeEaten:
 DELETE FROM eaten;
+
+-- planned drinks
+
+upsertPlannedDrink:
+INSERT OR REPLACE INTO planned_drink(id, date, json) VALUES (?, ?, ?);
+
+deletePlannedDrink:
+DELETE FROM planned_drink WHERE id = ?;
+
+plannedDrinkJson:
+SELECT json FROM planned_drink WHERE id = ?;
+
+plannedDrinksBetween:
+SELECT json FROM planned_drink WHERE date BETWEEN ? AND ? ORDER BY date, id;
+
+setDrinkCount:
+INSERT OR REPLACE INTO drink_count(drink_id, person_id, count) VALUES (?, ?, ?);
+
+clearDrinkCount:
+DELETE FROM drink_count WHERE drink_id = ? AND person_id = ?;
+
+drinkCount:
+SELECT drink_id, person_id, count FROM drink_count WHERE drink_id = ? AND person_id = ?;
+
+drinkCountsFor:
+SELECT drink_id, person_id, count FROM drink_count WHERE drink_id = ?;
+
+drinkCountsBetween:
+SELECT c.drink_id, c.person_id, c.count FROM drink_count c JOIN planned_drink d ON d.id = c.drink_id WHERE d.date BETWEEN ? AND ?;
+
+wipeDrinks:
+DELETE FROM planned_drink;
+
+wipeDrinkCounts:
+DELETE FROM drink_count;
 
 -- meta
 

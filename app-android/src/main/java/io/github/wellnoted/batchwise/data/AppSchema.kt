@@ -16,7 +16,7 @@ import io.github.wellnoted.batchwise.db.AppDatabase
  * Later changes: bump [VERSION] and add a step to [migrate].
  */
 object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
-    const val VERSION = 4L
+    const val VERSION = 5L
 
     override val version: Long = VERSION
 
@@ -26,6 +26,7 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
         if (oldVersion < 2) repairToV2(driver)
         if (oldVersion < 3) upgradeToV3(driver)
         if (oldVersion < 4) driver.execute(null, "CREATE TABLE IF NOT EXISTS extra_item (id TEXT NOT NULL PRIMARY KEY, json TEXT NOT NULL)", 0)
+        if (oldVersion < 5) upgradeToV5(driver)
         callbacks.filter { it.afterVersion in oldVersion until newVersion }.forEach { it.block(driver) }
         return QueryResult.Unit
     }
@@ -53,6 +54,15 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
     fun upgradeToV3(driver: SqlDriver) {
         addColumnIfMissing(driver, "recipe", "parent_id", "TEXT")
         driver.execute(null, "UPDATE recipe SET parent_id = json_extract(json, '$.parentId') WHERE parent_id IS NULL", 0)
+    }
+
+    /** Version 5: drinks on the plan and how many each person had. */
+    fun upgradeToV5(driver: SqlDriver) {
+        listOf(
+            "CREATE TABLE IF NOT EXISTS planned_drink (id TEXT NOT NULL PRIMARY KEY, date TEXT NOT NULL, json TEXT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS planned_drink_date ON planned_drink(date)",
+            "CREATE TABLE IF NOT EXISTS drink_count (drink_id TEXT NOT NULL, person_id TEXT NOT NULL, count REAL NOT NULL, PRIMARY KEY (drink_id, person_id))",
+        ).forEach { driver.execute(null, it, 0) }
     }
 
     private fun addColumnIfMissing(driver: SqlDriver, table: String, column: String, type: String) {
