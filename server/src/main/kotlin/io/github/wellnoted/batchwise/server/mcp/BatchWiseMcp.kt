@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDates
+import io.github.wellnoted.batchwise.core.planning.MealMoves
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StockLevel
@@ -198,6 +199,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
+- When something else takes a planned recipe meal's slot (eating out, a different recipe, skipping it), use set_meal: the planned meal isn't lost, it moves to a later free slot with its cook date and containers, since its food was bought or cooked. Tell the user where it went (moved in the result), and that it's past its use-by then when useBy is given. Use remove_meal only when they want the meal gone for good.
 - When the user says which meals they want on several days ("tacos Monday, pasta Tuesday…"), set them all with one set_meals call, never one set_meal per meal.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
 - To talk someone through cooking several planned recipes at once, use prep_session.
@@ -458,14 +460,32 @@ object BatchWiseMcp {
         }
 
         // The meals, then for those already had (eaten=true) the eaten marks: a recipe meal also counts as cooked that day.
-        fun mealChanges(meals: List<Pair<PlanEntry, Boolean>>): List<Change> {
-            val sets = meals.map { (e, _) -> Change.UpsertPlanEntry(e) }
+        // With moves (set_meal), a planned recipe meal they push out goes to a later day (see MealMoves) in the same change.
+        fun mealChanges(meals: List<Pair<PlanEntry, Boolean>>, moves: MealMoves.Placing? = null): List<Change> {
+            val sets = moves?.changes ?: meals.map { (e, _) -> Change.UpsertPlanEntry(e) }
             var state = sets.fold(service.snapshot) { acc, c -> c.apply(acc) }
             val balances = if (meals.any { it.second }) service.balances() else emptyMap()
             val ate = meals.filter { it.second }.flatMap { (e, _) ->
                 markEatenChanges(state, e, e.attendees.map { it.personId }, true, service.catalog(state), containerShares(e, balances)).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
             }
             return sets + ate
+        }
+
+        // Where each pushed-out meal went, in words an agent can pass on.
+        fun movedJson(moved: List<MealMoves.Moved>) = buildJsonArray {
+            val recipes = service.snapshot.library.recipes
+            moved.forEach { m ->
+                val title = recipes.firstOrNull { it.id == (m.to.source as MealSource.FromRecipe).recipeId }?.title ?: "The meal"
+                addJsonObject {
+                    put("entryId", m.to.id); put("title", title)
+                    put("fromDate", m.from.date); put("fromOccasion", m.from.occasionId)
+                    put("date", m.to.date); put("occasion", m.to.occasionId)
+                    putJsonArray("people") { m.to.attendees.forEach { add(JsonPrimitive(it.personId)) } }
+                    m.to.cookedOn?.let { put("cookedOn", it) }
+                    m.useBy?.let { put("useBy", it) }
+                    put("message", "$title moved to ${m.to.date} ${m.to.occasionId}" + (m.useBy?.let { ", after its use-by of $it" } ?: ""))
+                }
+            }
         }
 
         return listOf(
@@ -1102,7 +1122,10 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "set_meal",
-                "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. It replaces any existing entry for the same date, occasion and people. " +
+                "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. " +
+                    "A planned recipe meal it replaces for any of these people (from today on, not eaten, a different recipe) isn't dropped: its food was bought or cooked, so it moves to the next free slot of the same occasion in the plan, " +
+                    "else the next free lunch or dinner (snack for a snack), else just after the plan's last day, keeping its cook date and containers. moved says where each went, with useBy when its containers go off before then: tell the user. " +
+                    "Anything else in the slot for the same people is replaced. To take a meal off for good, use remove_meal. " +
                     "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list. " +
                     "For more than one meal, use set_meals.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
@@ -1110,12 +1133,18 @@ object BatchWiseMcp {
                 required = listOf("date", "occasion", "people"),
             ) { a ->
                 val entry = mealEntry(a)
-                val changes = mealChanges(listOf(entry to (a.bool("eaten") == true)))
-                buildJsonObject { put("entryId", entry.id); put("result", submit("Set ${entry.occasionId} on ${entry.date}", *changes.toTypedArray())) }
+                val moves = MealMoves.place(service.snapshot, listOf(entry), service.today())
+                val changes = mealChanges(listOf(entry to (a.bool("eaten") == true)), moves)
+                val summary = "Set ${entry.occasionId} on ${entry.date}" + moves.moved.joinToString("") { ", moving ${it.from.occasionId} to ${it.to.date} ${it.to.occasionId}" }
+                buildJsonObject {
+                    put("entryId", entry.id)
+                    if (moves.moved.isNotEmpty()) put("moved", movedJson(moves.moved))
+                    put("result", submit(summary, *changes.toTypedArray()))
+                }
             },
             ToolDef(
                 "set_meals",
-                "Set many meals in one change, such as the dinners the user lists for the week. Each meal takes set_meal's fields and replaces any existing entry for its date, occasion and people. " +
+                "Set many meals in one change, such as the dinners the user lists for the week. Each meal takes set_meal's fields and replaces any existing entry for its date, occasion and people; unlike set_meal, nothing it replaces moves to another day, because you're choosing every slot. " +
                     "people at the top is used for every meal that doesn't list its own. Every meal is checked first: if any is wrong, nothing is set and the error names it. " +
                     "Use this instead of calling set_meal once per meal. To have BatchWise pick the recipes, use create_plan.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
@@ -1248,7 +1277,10 @@ object BatchWiseMcp {
                 ApiJson.encodeToJsonElement(PrepSessionView.serializer(), PrepSessionView.of(session))
             },
             ToolDef(
-                "remove_meal", "Remove a plan entry by id.", Domain.PLAN, Access.PROPOSE, readOnly = false,
+                "remove_meal",
+                "Take a meal off the plan for good, by entry id; nothing moves into its place. A meal already cooked stays in the inventory as leftover containers; one not cooked just leaves the plan, and its ingredients leave the shopping list. " +
+                    "When the user only can't have it then (eating out, plans changed), use set_meal for what they do have instead, and the planned meal moves to a later day.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = { prop("entry_id", "string", "Plan entry id from get_plan") }, required = listOf("entry_id"),
             ) { a -> submit("Remove meal", Change.DeletePlanEntry(a.str("entry_id"))) },
             ToolDef(

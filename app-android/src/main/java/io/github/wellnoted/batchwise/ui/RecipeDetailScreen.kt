@@ -624,11 +624,12 @@ fun RecipeDetailScreen(
                 adding = false
                 scope.launch {
                     val replacing = m.entry?.id ?: args.pick?.replacing
-                    val id = withContext(Dispatchers.IO) {
-                        if (!m.isDrink) Planning.saveAll(c.store, entries, m.recipe.title, replacing)
+                    // A recipe meal this one takes the place of moves to a later day; the message says where.
+                    val (id, moved) = withContext(Dispatchers.IO) {
+                        if (!m.isDrink) Planning.saveAll(c.store, entries, m.recipe.title, replacing).let { it.id to Planning.movedText(c.store, it.moved) }
                         // A drink planned as a meal before (or the meal it's picked in place of) comes off.
                         else runCatching { PlannedDrinks.plan(c.store, c.catalog, m.recipe, entries, replacing) }
-                            .getOrElse { err -> withContext(Dispatchers.Main) { context.toast(err.message ?: "Couldn't add that") }; null }
+                            .getOrElse { err -> withContext(Dispatchers.Main) { context.toast(err.message ?: "Couldn't add that") }; null } to null
                     }
                     val entry = entries.first()
                     val label = m.household.occasionsOn(entry.date).firstOrNull { it.first == entry.occasionId }?.second ?: entry.occasionId
@@ -636,7 +637,7 @@ fun RecipeDetailScreen(
                     // The meal it was planned as is gone, so this screen's entry is too.
                     else if (m.isDrink && m.entry != null) onBack()
                     val what = if (m.isDrink) "${m.recipe.title} added" else "Planned"
-                    UndoBus.offer(if (entries.size == 1) "$what for ${Dates.day(Dates.parse(entry.date))} · $label" else "$what $label on ${entries.size} days", id)
+                    UndoBus.offer(moved ?: if (entries.size == 1) "$what for ${Dates.day(Dates.parse(entry.date))} · $label" else "$what $label on ${entries.size} days", id)
                 }
             }
         }

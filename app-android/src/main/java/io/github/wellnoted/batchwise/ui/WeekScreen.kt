@@ -142,7 +142,7 @@ fun WeekScreen(
                 DaySection(day, v, shown.filter { it.entry.date == day.toString() }, drinks?.get(day.toString()) ?: 0, onOpenEntry, onPick, onOpenDrinks) { e ->
                     scope.launch {
                         val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
-                        UndoBus.offer("Removed ${e.title}", id)
+                        UndoBus.offer(Planning.removedText(e.entry, e.title), id)
                     }
                 }
             }
