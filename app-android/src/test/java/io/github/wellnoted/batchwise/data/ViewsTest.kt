@@ -75,6 +75,12 @@ class ViewsTest {
         assertEquals(360.0, monday.portions.getValue("ande")!!.kcal, 360 * 0.06)
         assertEquals(0.0, view.eatenOn("thomas", "2026-10-19").kcal)
 
+        val ate = store.setEaten(monday.entry, "thomas", true)
+        // Eaten without being cooked through the app: it was made that day, so it's marked cooked; Tuesday isn't.
+        assertEquals("2026-10-19", store.planEntry(monday.entry.id)!!.cookedOn)
+        assertNull(store.planEntries("2026-10-20", "2026-10-20").single().cookedOn)
+        store.undo(ate!!)
+        assertNull(store.planEntry(monday.entry.id)!!.cookedOn)
         store.setEaten(monday.entry, "thomas", true)
         val after = PlanView.build(store, catalog, "2026-10-19", "2026-10-25")
         assertEquals(after.on("2026-10-19").single().portions.getValue("thomas")!!.kcal, after.eatenOn("thomas", "2026-10-19").kcal)
