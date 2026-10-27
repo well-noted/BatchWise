@@ -37,18 +37,40 @@ enum class Accent(val label: String, val argb: Long) {
 }
 
 /**
+ * What sits behind everything: the page, and the cards and bars on it, each
+ * a step lighter in dark (or white on a grey page in light) so they stand
+ * apart without outlines. Each one is a whole set for light and dark.
+ * [COOL_GREY] is the default; [BLACK] is close to the app's first look, true
+ * black in dark (kind to OLED screens) and plain white in light; [CUSTOM] builds the set from
+ * one colour picked on the colour wheel ([DisplaySettings.customBackground]).
+ */
+enum class Background(val label: String) {
+    COOL_GREY("Cool grey"),
+    BLACK("Black"),
+    WARM_GREY("Warm grey"),
+    DEEP_BLUE("Deep blue"),
+    CUSTOM("Custom"),
+    ;
+
+    companion object {
+        /** The ready-made sets, shown as swatches before Custom. */
+        val Presets = entries.filter { it != CUSTOM }
+    }
+}
+
+/**
  * One colour of the app someone can set by hand on the Advanced colours
  * page. Names say where the colour shows, not Material's names for it.
  */
 enum class ColorRole(val label: String, val where: String) {
     BACKGROUND("Background", "Behind every screen"),
     ON_BACKGROUND("Text on background", "Words straight on the background"),
-    SURFACE("Surface", "Bars, sheets and menus"),
+    SURFACE("Lists", "Rows of items straight on a page"),
     ON_SURFACE("Text", "Most words in the app"),
     SURFACE_VARIANT("Muted surface", "Placeholders and quiet areas"),
     ON_SURFACE_VARIANT("Secondary text", "Hints, dates and small print"),
-    SURFACE_CONTAINER("Card background", "Cards and list panels"),
-    SURFACE_CONTAINER_HIGH("Raised card background", "Cards that stand out more"),
+    SURFACE_CONTAINER("Bars and panels", "Top and bottom bars, menus, sheets and list panels"),
+    SURFACE_CONTAINER_HIGH("Card background", "Cards and pop-up boxes"),
     PRIMARY("Main accent", "Buttons, links and switches"),
     ON_PRIMARY("Text on main accent", "Words on buttons"),
     PRIMARY_CONTAINER("Highlight", "Selected and highlighted areas"),
@@ -74,7 +96,9 @@ enum class ColorRole(val label: String, val where: String) {
  * the accessibility options. Per phone, never synced: someone's large text
  * shouldn't follow the household onto everyone else's phone.
  *
- * The defaults are what the app looked like before any of this existed.
+ * The defaults are the green accent on the cool grey background. Settings
+ * saved before there was a background choice read as cool grey too; colours
+ * set by hand still win over it.
  */
 @Serializable
 data class DisplaySettings(
@@ -82,6 +106,9 @@ data class DisplaySettings(
     val accent: Accent = Accent.GREEN,
     /** The colour picked for [Accent.CUSTOM], as ARGB; kept when another accent is chosen, so going back finds it. */
     val customAccent: Long? = null,
+    val background: Background = Background.COOL_GREY,
+    /** The colour picked for [Background.CUSTOM], as ARGB; kept like [customAccent]. */
+    val customBackground: Long? = null,
     /** Colours set by hand for the light theme, by [ColorRole] name, as ARGB. */
     val lightColors: Map<String, Long> = emptyMap(),
     /** The same for the dark theme. */

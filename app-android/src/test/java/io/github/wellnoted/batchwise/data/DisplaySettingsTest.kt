@@ -39,6 +39,26 @@ class DisplaySettingsTest {
         assertEquals(1, s.resetColors(dark = false).darkColors.size)
     }
 
+    @Test fun `settings saved before the background choice get cool grey and keep hand-set colours`() {
+        val store = memoryStore()
+        store.setMeta("display_settings", """{"theme":"DARK","accent":"BLUE","lightColors":{},"darkColors":{"BACKGROUND":4278190080},"textScale":1.0}""")
+        val s = DisplaySettings.load(store)
+        assertEquals(Background.COOL_GREY, s.background)
+        assertNull(s.customBackground)
+        assertEquals(Accent.BLUE, s.accent)
+        assertEquals(mapOf("BACKGROUND" to 4278190080L), s.darkColors)
+        // Untouched settings are the new default.
+        store.setMeta("display_settings", """{"theme":"SYSTEM","accent":"GREEN"}""")
+        assertEquals(DisplaySettings(), DisplaySettings.load(store))
+    }
+
+    @Test fun `a picked background round-trips`() {
+        val store = memoryStore()
+        val s = DisplaySettings(background = Background.CUSTOM, customBackground = 0xFF1A2440)
+        DisplaySettings.save(store, s)
+        assertEquals(s, DisplaySettings.load(store))
+    }
+
     @Test fun `unreadable or out-of-range values fall back safely`() {
         val store = memoryStore()
         store.setMeta("display_settings", "not json")

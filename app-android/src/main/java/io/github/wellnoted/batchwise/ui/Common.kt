@@ -174,6 +174,11 @@ fun ScreenScaffold(
                     }
                 },
                 actions = { actions(); if (inbox) InboxBell() },
+                // The bars' shade, like the bottom bar, a step up from the page.
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
             )
         },
         snackbarHost = { if (snackbar != null) androidx.compose.material3.SnackbarHost(snackbar) },

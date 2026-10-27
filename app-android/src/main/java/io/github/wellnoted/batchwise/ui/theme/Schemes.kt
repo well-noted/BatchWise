@@ -6,6 +6,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import io.github.wellnoted.batchwise.data.Accent
+import io.github.wellnoted.batchwise.data.Background
 import io.github.wellnoted.batchwise.data.ColorRole
 import io.github.wellnoted.batchwise.data.DisplaySettings
 import kotlin.math.PI
@@ -21,7 +22,8 @@ import kotlin.math.sqrt
 
 /**
  * Builds the app's colour scheme from [DisplaySettings]: the accent's
- * palettes, then high contrast, then any colours set by hand, which always win.
+ * palettes, then the background's page, cards and bars, then high contrast,
+ * then any colours set by hand, which always win.
  */
 object Schemes {
     /**
@@ -29,12 +31,13 @@ object Schemes {
      * has one (Android 12+); without it the wallpaper accent falls back to green.
      */
     fun build(settings: DisplaySettings, dark: Boolean, wallpaper: ColorScheme? = null): ColorScheme {
-        val base = when {
+        val accented = when {
             settings.accent == Accent.WALLPAPER && wallpaper != null -> wallpaper
             settings.accent == Accent.CUSTOM && settings.customAccent != null -> fromSeed(settings.customAccent.toInt(), dark)
             settings.accent in setOf(Accent.GREEN, Accent.WALLPAPER, Accent.CUSTOM) -> if (dark) BrandDark else BrandLight
             else -> fromSeed(settings.accent.argb.toInt(), dark)
         }
+        val base = background(accented, settings, dark)
         val contrasted = if (settings.highContrast) highContrast(base, dark) else base
         return settings.colors(dark).entries.fold(contrasted) { s, (role, argb) ->
             ColorRole.entries.firstOrNull { it.name == role }?.let { s.with(it, Color(argb.toInt())) } ?: s
@@ -85,30 +88,105 @@ object Schemes {
     }
 
     /**
-     * Stronger contrast on top of any scheme: pure white or black behind,
-     * black or white words, outlines as strong as the words, and accents
-     * pushed until words on them and they on the background read at 7:1
-     * (WCAG's AAA level). Cards keep a slightly different shade so they still
+     * A background's colour and how light its page is, for light or dark.
+     * [exact] is a picked colour used as the page as it is.
+     */
+    internal data class Tint(val hue: Double, val chroma: Double, val page: Int, val exact: Color? = null)
+
+    /**
+     * The tint of [b] for [dark]. A [custom] colour that is dark enough for the
+     * dark theme (or light enough for the light one) is that theme's page as
+     * picked; otherwise its hue is laid on the usual page tone, so one colour
+     * gives both themes.
+     */
+    internal fun tint(b: Background, custom: Int?, dark: Boolean): Tint {
+        if (b == Background.CUSTOM && custom != null) {
+            val (_, c, h) = Oklch.of(custom)
+            val t = tone(Color(custom))
+            return when {
+                dark && t <= 24 -> Tint(h, c, t.roundToInt(), Color(custom))
+                !dark && t >= 88 -> Tint(h, c, t.roundToInt(), Color(custom))
+                else -> Tint(h, min(c, if (dark) 0.06 else 0.03), if (dark) 14 else 94)
+            }
+        }
+        return when (b) {
+            Background.BLACK -> Tint(0.0, 0.0, if (dark) 0 else 100)
+            Background.WARM_GREY -> Tint(70.0, if (dark) 0.012 else 0.01, if (dark) 14 else 94)
+            Background.DEEP_BLUE -> Tint(262.0, if (dark) 0.05 else 0.018, if (dark) 12 else 94)
+            // Cool grey, and Custom before a colour is picked.
+            else -> Tint(255.0, if (dark) 0.016 else 0.007, if (dark) 14 else 94)
+        }
+    }
+
+    /**
+     * [s] with the page, cards and bars of [settings]' background, and words,
+     * dividers and outlines tuned to them. Dark climbs from the page in clear
+     * steps: sheets, then bars and list panels, then cards, then raised cards.
+     * Light puts white cards and bars on a grey page, or grey ones a step down
+     * on a page that is already white. Words reach 7:1 on every surface,
+     * secondary words 4.5:1, outlines 3:1.
+     */
+    fun background(s: ColorScheme, settings: DisplaySettings, dark: Boolean): ColorScheme {
+        val t = tint(settings.background, settings.customBackground?.toInt(), dark)
+        val p = Palette(t.hue, t.chroma)
+        val words = Palette(t.hue, min(t.chroma, 0.012))
+        val muted = Palette(t.hue, min(t.chroma * 1.5, 0.03))
+        fun at(tone: Int) = p(tone.coerceIn(0, 100))
+        val n = t.page
+        val page = t.exact ?: at(n)
+        val whiteCards = !dark && n <= 96
+        // Lowest, low (sheets), container (bars, panels), high (cards), highest (default cards), dim, bright, variant, dividers.
+        val tones = when {
+            dark -> listOf(n - 4, n + 3, n + 5, n + 7, n + 9, n, n + 14, n + 14, n + 16)
+            whiteCards -> listOf(100, n + (100 - n) / 2, 100, 100, 100, n - 6, 100, n - 6, n - 14)
+            else -> listOf(100, n - 3, n - 6, n - 7, n - 8, n - 12, 100, n - 10, n - 20)
+        }
+        val (lowest, low, container, high, highest) = tones.take(5).map(::at)
+        val variant = muted(tones[7].coerceIn(0, 100))
+        val surfaces = arrayOf(page, low, container, high, highest, variant)
+        fun readable(c: Color, ratio: Double, on: Array<Color>) = on.fold(c) { acc, bg -> ensureContrast(acc, bg, ratio) }
+        val text = readable(words(if (dark) 90 else 10), 7.0, surfaces)
+        return s.copy(
+            background = page, surface = page, surfaceDim = if (dark) page else at(tones[5]), surfaceBright = at(tones[6]),
+            surfaceContainerLowest = lowest, surfaceContainerLow = low, surfaceContainer = container,
+            surfaceContainerHigh = high, surfaceContainerHighest = highest,
+            surfaceVariant = variant,
+            onBackground = text, onSurface = text,
+            onSurfaceVariant = readable(muted(if (dark) 78 else 30), 4.5, surfaces),
+            outline = readable(muted(if (dark) 60 else 50), 3.0, arrayOf(page, highest)),
+            outlineVariant = muted(tones[8].coerceIn(0, 100)),
+            inverseSurface = words(if (dark) 90 else 20), inverseOnSurface = words(if (dark) 20 else 95),
+        )
+    }
+
+    /**
+     * Stronger contrast on top of any scheme: black or white words, outlines
+     * as strong as the words, the background's surfaces darkened (or
+     * lightened) where they need to be for words to read at 7:1 (WCAG's AAA
+     * level), and accents pushed until words on them and they on the page
+     * and cards read at 7:1 too. Cards keep their own shade so they still
      * stand apart, and get outlines too ([LocalDisplay]).
      */
     fun highContrast(s: ColorScheme, dark: Boolean): ColorScheme {
-        val bg = if (dark) Color.Black else Color.White
         val fg = if (dark) Color.White else Color.Black
-        fun accent(c: Color) = ensureContrast(c, bg, 7.0)
-        fun container(c: Color) = mix(c, bg, 0.35f)
+        fun surface(c: Color) = ensureContrast(c, fg, 7.0)
+        val bg = surface(s.background)
+        val cards = surface(s.surfaceContainerHighest)
+        fun accent(c: Color) = ensureContrast(ensureContrast(c, bg, 7.0), cards, 7.0)
+        fun container(c: Color) = ensureContrast(mix(c, bg, 0.35f), fg, 7.0)
         val primary = accent(s.primary)
         val secondary = accent(s.secondary)
         val tertiary = accent(s.tertiary)
         val error = accent(s.error)
         return s.copy(
-            background = bg, onBackground = fg, surface = bg, onSurface = fg,
-            surfaceVariant = if (dark) Color(0xFF1C1C1C) else Color(0xFFEDEDED), onSurfaceVariant = fg,
-            surfaceDim = bg, surfaceBright = bg,
-            surfaceContainerLowest = bg,
-            surfaceContainerLow = if (dark) Color(0xFF0E0E0E) else Color(0xFFF7F7F7),
-            surfaceContainer = if (dark) Color(0xFF141414) else Color(0xFFF2F2F2),
-            surfaceContainerHigh = if (dark) Color(0xFF1C1C1C) else Color(0xFFEBEBEB),
-            surfaceContainerHighest = if (dark) Color(0xFF242424) else Color(0xFFE3E3E3),
+            background = bg, onBackground = fg, surface = surface(s.surface), onSurface = fg,
+            surfaceVariant = surface(s.surfaceVariant), onSurfaceVariant = fg,
+            surfaceDim = surface(s.surfaceDim), surfaceBright = surface(s.surfaceBright),
+            surfaceContainerLowest = surface(s.surfaceContainerLowest),
+            surfaceContainerLow = surface(s.surfaceContainerLow),
+            surfaceContainer = surface(s.surfaceContainer),
+            surfaceContainerHigh = surface(s.surfaceContainerHigh),
+            surfaceContainerHighest = cards,
             primary = primary, onPrimary = onColor(primary), surfaceTint = primary,
             secondary = secondary, onSecondary = onColor(secondary),
             tertiary = tertiary, onTertiary = onColor(tertiary),
@@ -144,6 +222,9 @@ object Schemes {
         val lb = luminance(b)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
+
+    /** How light [c] looks, 0 (black) to 100 (white): CIE lightness, the tone of [Palette]. */
+    fun tone(c: Color): Double = luminance(c).let { if (it > 216 / 24389.0) 116 * cbrt(it) - 16 else it * 24389 / 27 }
 
     /** WCAG relative luminance. */
     fun luminance(c: Color): Double {
