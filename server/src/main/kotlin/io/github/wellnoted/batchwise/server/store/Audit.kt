@@ -17,6 +17,10 @@ data class Proposal(
     val createdAt: String,
     val decidedAt: String? = null,
     val decidedBy: String? = null,
+    /** The last audit event when it was proposed, so approving can tell whether its records changed since. */
+    val baseSeq: Long? = null,
+    /** The event an approval made, for undoing it. */
+    val auditId: String? = null,
 )
 
 /**

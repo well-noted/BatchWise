@@ -65,6 +65,7 @@ class UndoSyncTest {
             Change.SetSchedule("thomas", Schedule("16_8")),
             Change.UpsertProduct(Product("lentils", "walmart", "Lentils 4 lb", Quantity(4.0, MeasureUnit.LB), sku = "2")), Change.DeleteProduct("lentils", "walmart"),
             Change.RouteFood("gochujang", null), Change.RouteFood("tofu", "hmart"),
+            Change.SetAutoApprove(true),
         )
         val before = s.snapshot
         for (c in changes) {

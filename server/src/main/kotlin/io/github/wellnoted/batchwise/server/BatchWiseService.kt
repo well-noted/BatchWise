@@ -354,22 +354,28 @@ class BatchWiseService(
     /**
      * Applies or proposes [changes]. Each change needs at least PROPOSE on its
      * domain. The batch applies directly only when the principal has DIRECT on
-     * every domain it touches. Otherwise the whole batch becomes one proposal,
-     * so a multi-part edit is never half-applied.
+     * every domain it touches, or when the household approves assistants'
+     * changes automatically ([Household.autoApprove]). Otherwise the whole
+     * batch becomes one proposal, so a multi-part edit is never half-applied.
+     *
+     * [alwaysPropose] makes a person confirm the change even when the caller
+     * could apply it directly. Automatic approval covers it too: that switch
+     * is the household saying it doesn't want to confirm anything.
      */
-    /** [alwaysPropose] makes a person confirm the change even when the caller could apply it directly. */
     suspend fun submit(principal: Principal, summary: String, changes: List<Change>, alwaysPropose: Boolean = false): SubmitResult {
         require(changes.isNotEmpty()) { "nothing to change" }
         changes.forEach { c ->
             if (!principal.can(c.domain, Access.PROPOSE)) throw ForbiddenException("${principal.name} may not change ${c.domain.name.lowercase()}")
+            if (c is Change.SetAutoApprove && !principal.admin) throw ForbiddenException("only household devices can change how assistants' changes are approved")
         }
         checkAmounts(changes)
         val described = changes.map { it.describe() }
-        return if (!alwaysPropose && changes.all { principal.can(it.domain, Access.DIRECT) }) {
+        val direct = !alwaysPropose && changes.all { principal.can(it.domain, Access.DIRECT) }
+        return if (direct || snapshot.data.household.autoApprove) {
             val e = store.commit(principal.id, principal.name, summary, changes, now())
             SubmitResult("applied", changes = described, auditId = e.id, seq = e.seq)
         } else {
-            val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now())
+            val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now(), baseSeq = store.lastSeq)
             store.updateProposals { it + p }
             SubmitResult("proposed", proposalId = p.id, changes = described)
         }
@@ -391,10 +397,18 @@ class BatchWiseService(
         }
     }
 
-    suspend fun decide(principal: Principal, proposalId: String, approve: Boolean): Proposal {
+    /**
+     * Approves or rejects a waiting proposal. Approving refuses (ConflictException)
+     * when something it changes was edited after it was proposed, unless [force],
+     * and when it can't be applied to the data as it is now.
+     */
+    suspend fun decide(principal: Principal, proposalId: String, approve: Boolean, force: Boolean = false): Proposal {
         if (!principal.admin) throw ForbiddenException("only household devices can approve or reject proposals")
         val p = store.proposals.firstOrNull { it.id == proposalId } ?: throw NotFoundException("proposal $proposalId")
         require(p.status == ProposalStatus.PENDING) { "proposal is already ${p.status.name.lowercase()}" }
+        if (approve && !force) laterEdits(p).takeIf { it.isNotEmpty() }?.let { later ->
+            throw ConflictException("changed since it was proposed: " + later.joinToString("; ") { "${it.summary} (${it.actorName})" })
+        }
         val decided = p.copy(
             status = if (approve) ProposalStatus.APPROVED else ProposalStatus.REJECTED,
             decidedAt = now(), decidedBy = principal.name,
@@ -402,11 +416,54 @@ class BatchWiseService(
         val mark = { list: List<Proposal> -> list.map { if (it.id == p.id) decided else it } }
         if (approve) {
             // Audited under the agent's name, since it authored the change, with the approver recorded on the proposal.
-            store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id, proposalsUpdate = mark)
-        } else {
-            store.updateProposals(mark)
+            val e = try {
+                store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id, proposalsUpdate = mark)
+            } catch (e: Exception) {
+                if (e is ForbiddenException) throw e
+                throw ConflictException("can't be applied any more: ${e.message ?: e::class.simpleName}")
+            }
+            val withEvent = decided.copy(auditId = e.id)
+            store.updateProposals { list -> list.map { if (it.id == p.id) withEvent else it } }
+            return withEvent
         }
+        store.updateProposals(mark)
         return decided
+    }
+
+    /**
+     * Later edits by someone else to the records [p] changes, since it was made.
+     * Changes that merge (taking one from a count) don't count, and an edit
+     * that was undone doesn't either.
+     */
+    private fun laterEdits(p: Proposal): List<FileStore.AuditIndex> {
+        val base = p.baseSeq ?: return emptyList()
+        var s = snapshot
+        val keys = mutableSetOf<String>()
+        for (c in p.changes) {
+            if (!c.mergeable) keys += runCatching { c.keys(s) }.getOrDefault(emptySet())
+            s = runCatching { c.apply(s) }.getOrDefault(s)
+        }
+        val index = store.auditIndex
+        val undone = index.mapNotNull { it.undoOf }.toSet()
+        return index.filter { it.seq > base && it.undoOf == null && it.id !in undone && it.keys.any(keys::contains) }
+    }
+
+    /**
+     * Takes back a decision: a rejected proposal waits again, and an approved
+     * one is undone (refused, like any undo, when later edits touched the same
+     * records) and waits again.
+     */
+    suspend fun reopen(principal: Principal, proposalId: String): Proposal {
+        if (!principal.admin) throw ForbiddenException("only household devices can approve or reject proposals")
+        val p = store.proposals.firstOrNull { it.id == proposalId } ?: throw NotFoundException("proposal $proposalId")
+        if (p.status == ProposalStatus.PENDING) return p
+        if (p.status == ProposalStatus.APPROVED) {
+            val auditId = p.auditId ?: throw ConflictException("this approval was made before it could be taken back; undo it from History")
+            undo(principal, auditId)
+        }
+        val waiting = p.copy(status = ProposalStatus.PENDING, decidedAt = null, decidedBy = null, auditId = null, baseSeq = store.lastSeq)
+        store.updateProposals { list -> list.map { if (it.id == p.id) waiting else it } }
+        return waiting
     }
 
     /**

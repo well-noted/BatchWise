@@ -249,6 +249,11 @@ data class Household(
     val compensation: CompensationSettings = CompensationSettings(),
     /** Words that rule a recipe out of generated plans ("mushroom", "olives"), lowercase. */
     val dislikes: List<String> = emptyList(),
+    /**
+     * Assistants' changes apply at once instead of waiting for approval. Still
+     * audited and undoable. Only a household device can switch it.
+     */
+    val autoApprove: Boolean = false,
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 
