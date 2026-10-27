@@ -6,6 +6,7 @@ import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
@@ -416,17 +417,26 @@ suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
 /**
  * Marks a planned meal eaten (or not) by [people] (default everyone at it),
  * taking each person's container out of the fridge when it was cooked ahead
- * or is a leftover, as one change.
+ * or is a leftover, as one change. A recipe meal nobody cooked yet counts as
+ * cooked on its day.
  */
 suspend fun BatchWiseService.markEaten(p: Principal, entryId: String, people: List<String>, eaten: Boolean): SubmitResult {
     val s = snapshot
     val entry = s.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("plan entry $entryId; get_plan lists them")
-    val who = people.ifEmpty { entry.attendees.map { it.personId } }.distinct()
-    who.forEach { pid -> require(entry.attendees.any { it.personId == pid }) { "$pid isn't at $entryId" } }
-    var state = s
-    val changes = who.flatMap { pid -> Leftovers.eatenChanges(entry, pid, eaten, state).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } } }
     val summary = (if (eaten) "Ate " else "Didn't eat ") + "${entry.occasionId} on ${entry.date}"
-    return submit(p, summary, changes)
+    return submit(p, summary, markEatenChanges(s, entry, people, eaten))
+}
+
+/** [Leftovers.eatenChanges] for each of [people] (default everyone at [entry]) in turn, each seeing the ones before. */
+internal fun markEatenChanges(s: Snapshot, entry: PlanEntry, people: List<String>, eaten: Boolean): List<Change> {
+    val who = people.ifEmpty { entry.attendees.map { it.personId } }.distinct()
+    who.forEach { pid -> require(entry.attendees.any { it.personId == pid }) { "$pid isn't at ${entry.id}" } }
+    var state = s
+    return who.flatMap { pid ->
+        // Re-read the entry, so the cook date the first person's mark set isn't set again.
+        val now = state.data.plan.firstOrNull { it.id == entry.id } ?: entry
+        Leftovers.eatenChanges(now, pid, eaten, state).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
+    }
 }
 
 /** Thaw plans cover at most this many days. */

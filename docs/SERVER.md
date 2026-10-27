@@ -571,7 +571,11 @@ freezer), and "still have it" is `mark_inventory_checked`.
 
 `mark_eaten` (or `POST /api/plan/{id}/eaten`) takes each person's container
 out when they eat a meal cooked ahead or a leftover. The last container
-removes its item.
+removes its item. A recipe meal nobody cooked through the app (made on the
+spot, or logged afterwards) is marked cooked on its own day when it's
+eaten, so its ingredients come off the shopping list and it stays out of
+prep sessions and thawing. Unmarking it leaves the cook date. `set_meal`
+with `eaten: true` does the same for a meal logged after it was had.
 
 **What can I cook.** `what_can_i_cook` checks each recipe against what's at
 home: `READY`, `ALMOST` (one or two things missing, listed with what's

@@ -22,6 +22,7 @@ import io.github.wellnoted.batchwise.server.PurchaseResult
 import io.github.wellnoted.batchwise.server.addPurchases
 import io.github.wellnoted.batchwise.server.adjustInventory
 import io.github.wellnoted.batchwise.server.cook
+import io.github.wellnoted.batchwise.server.markEatenChanges
 import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
@@ -153,6 +154,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Never assume anything was eaten, used up or thrown out. Change the inventory only when the user says so: adjust_inventory for counts ("used 2 eggs" is by -2), set_inventory_level for opened, low or out, move_inventory to freeze or thaw something.
 - "I just bought…", a receipt or a scanned barcode: add_purchase, one call for the whole trip. lookup_barcode says what a barcode is.
 - When the user cooks, call record_cooking: it takes what the recipes used out of the inventory, marks the planned meals cooked, and boxes portions for later days as leftovers (frozen when they'd outlast the fridge). When they eat a meal cooked ahead or a leftover, call mark_eaten so its container comes out.
+- A recipe meal the user tells you about after they've had it (made on the spot, or not cooked through the app): record it with set_meal and eaten=true, or mark_eaten if it's already planned. Either way it counts as made that day, so its ingredients stay off the shopping list. Outside meals (external_name) never add to the shopping list, so log them as before.
 - "What can I make tonight?": what_can_i_cook (ready, or one or two things missing). Before planning, look at expiring_soon and favour recipes that use those items; create_plan does too, and fills meals from leftovers nobody has planned. Suggest freezing what won't be used in time.
 - Thawing: thaw_plan lists what to move from the freezer to the fridge and by when (the evening before, earlier for a whole bird or a roast). Pass the user's local time as now. In the evening, or when asked "what do I need to take out?", tell them what's due; once they've moved it, apply each step with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice instead.
 - Things being made (kombucha, sauerkraut, kimchi, hot sauce, yogurt, sprouts, cures, a sourdough starter) are inventory items with a process. Start one with start_process: a template (process_templates), a recipe that makes one, or a kind with its stages (day ranges, where it sits, how often to check or feed it). Don't invent stages the user didn't describe when a template fits.
@@ -861,7 +863,8 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "set_meal",
-                "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. It replaces any existing entry for the same date, occasion and people.",
+                "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. It replaces any existing entry for the same date, occasion and people. " +
+                    "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = {
                     prop("date", "string", "yyyy-MM-dd")
@@ -876,6 +879,7 @@ object BatchWiseMcp {
                     prop("skip", "boolean", "Or: nobody eats at this occasion")
                     prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
                     prop("note", "string", "Optional note")
+                    prop("eaten", "boolean", "They've already had it (default false)")
                 },
                 required = listOf("date", "occasion", "people"),
             ) { a ->
@@ -896,7 +900,10 @@ object BatchWiseMcp {
                     id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
                     attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
                 )
-                buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", Change.UpsertPlanEntry(entry))) }
+                if (a.bool("eaten") == true && source == MealSource.Skip) throw ToolInputException("a skipped meal can't be eaten")
+                val set = Change.UpsertPlanEntry(entry)
+                val ate = if (a.bool("eaten") == true) markEatenChanges(set.apply(service.snapshot), entry, people, true) else emptyList()
+                buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", set, *ate.toTypedArray())) }
             },
             ToolDef(
                 "set_portion",
