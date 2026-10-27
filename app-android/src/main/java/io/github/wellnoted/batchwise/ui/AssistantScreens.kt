@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -71,6 +72,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.agent.AgentMode
 import io.github.wellnoted.batchwise.agent.ChatItem
@@ -87,15 +89,26 @@ import kotlin.math.max
 /** A picked or captured photo, ready to send: the model's copy and a local thumbnail. */
 private class Attachment(val image: Part.Image, val thumb: String)
 
-/** Downscales a photo to a 1568 px long edge (enough detail for vision models) and base64-encodes it. */
+/**
+ * Downscales a photo to a 1568 px long edge (enough detail for vision models) and base64-encodes it.
+ * It's turned the right way up first: a camera saves its photos sideways with a note saying how to turn
+ * them, and re-encoding drops the note, so the chat and a recipe made from the photo would show it sideways.
+ */
 private fun encodePhoto(resolver: ContentResolver, uri: Uri, cacheDir: File): Attachment? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     resolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
     var sample = 1
     while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1568) sample *= 2
     val bmp = resolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }!!
+    val rotation = runCatching { resolver.openInputStream(uri)!!.use { ExifInterface(it).rotationDegrees } }.getOrDefault(0)
     val k = 1568f / max(bmp.width, bmp.height)
-    val scaled = if (k < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true) else bmp
+    val scaled = if (k >= 1f && rotation == 0) bmp else {
+        val m = Matrix().apply {
+            if (k < 1f) postScale(k, k)
+            if (rotation != 0) postRotate(rotation.toFloat())
+        }
+        Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+    }
     val bytes = ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
     val thumb = File(cacheDir, "assistant-${System.nanoTime()}.jpg").also { it.writeBytes(bytes) }
     Attachment(Part.Image(Base64.encodeToString(bytes, Base64.NO_WRAP)), thumb.path)
