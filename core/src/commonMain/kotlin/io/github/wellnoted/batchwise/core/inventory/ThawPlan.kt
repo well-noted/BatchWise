@@ -234,7 +234,11 @@ object ThawPlan {
         val stock = inventory.filter { !it.isLeftover && it.level != StockLevel.OUT }
         val fridgeLeft = mutableMapOf<String, Double>()
         val frozenLeft = mutableMapOf<String, Double>()
-        val toCook = entries.filter { e -> e.cookedOn == null && e.source is MealSource.FromRecipe && e.attendees.any { (e.id to it.personId) !in eaten } }
+        // Ready to eat: nothing to cook, so nothing to thaw for it.
+        val toCook = entries.filter { e ->
+            e.cookedOn == null && e.source is MealSource.FromRecipe && e.attendees.any { (e.id to it.personId) !in eaten } &&
+                recipes[e.source.recipeId]?.prep != PrepStyle.READY_TO_EAT
+        }
         val batches = toCook.groupBy { (it.source as MealSource.FromRecipe).recipeId }.flatMap { (id, list) ->
             val fresh = recipes[id]?.prep == PrepStyle.FRESH
             list.fold(mutableListOf<MutableList<PlanEntry>>()) { acc, e ->

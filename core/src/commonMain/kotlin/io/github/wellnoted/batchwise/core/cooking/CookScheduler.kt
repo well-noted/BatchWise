@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.cooking
 
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.steps.Equipment
 import io.github.wellnoted.batchwise.core.steps.Phase
@@ -58,9 +59,10 @@ data class CookSchedule(
  */
 object CookScheduler {
 
+    /** Recipes that are ready to eat ([PrepStyle.READY_TO_EAT]) have nothing to cook, so none of their steps are scheduled or listed. */
     fun schedule(recipes: List<Recipe>, kitchen: KitchenSetup = KitchenSetup()): CookSchedule {
         val excluded = mutableListOf<CookTask>()
-        val chains = recipes.map { r ->
+        val chains = recipes.filter { it.prep != PrepStyle.READY_TO_EAT }.map { r ->
             var seenCook = false
             r.steps.mapIndexedNotNull { i, step ->
                 val a = step.annotation ?: StepAnnotator.annotate(step.text)

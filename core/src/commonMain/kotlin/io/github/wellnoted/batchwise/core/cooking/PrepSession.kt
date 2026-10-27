@@ -55,7 +55,9 @@ data class PrepSession(
          * A session for these recipes, cooked for all their [plan] entries
          * between [from] and [to]. Recipes with no entries in the range are left out,
          * and so are recipes made fresh ([PrepStyle.FRESH]): they're cooked on
-         * the day, not ahead, so a note names them instead.
+         * the day, not ahead, so a note names them instead. Recipes that are
+         * ready to eat ([PrepStyle.READY_TO_EAT]) have nothing to prepare, so
+         * they're left out without a word.
          */
         fun build(
             recipeIds: List<String>,
@@ -68,8 +70,9 @@ data class PrepSession(
         ): PrepSession {
             val calc = PlanCalculator(household, load, catalog)
             val problems = mutableListOf<PlanProblem>()
-            val fresh = recipeIds.distinct().mapNotNull(load).filter { it.prep == PrepStyle.FRESH }
-            val freshIds = fresh.map { it.id }.toSet()
+            val onTheDay = recipeIds.distinct().mapNotNull(load).filter { it.prep.onTheDay }
+            val fresh = onTheDay.filter { it.prep == PrepStyle.FRESH }
+            val freshIds = onTheDay.map { it.id }.toSet()
             val inRange = plan.filter { it.date in from..to && (it.source as? MealSource.FromRecipe)?.recipeId in recipeIds }
             val freshNote = fresh.filter { r -> inRange.any { (it.source as MealSource.FromRecipe).recipeId == r.id } }
                 .takeIf { it.isNotEmpty() }?.let { listOf("Made fresh on the day: ${it.joinToString { r -> r.title }}.") }.orEmpty()

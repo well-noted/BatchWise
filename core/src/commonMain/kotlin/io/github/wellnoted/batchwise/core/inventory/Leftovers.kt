@@ -1,10 +1,12 @@
 package io.github.wellnoted.batchwise.core.inventory
 
+import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlin.math.floor
@@ -38,10 +40,24 @@ object Leftovers {
      * afterwards, or made on the spot) also counts as cooked on its own day,
      * so its ingredients come off the shopping list and it stays out of prep
      * and thawing. Unmarking leaves the cook date; undo reverts both.
+     *
+     * A recipe that's ready to eat ([PrepStyle.READY_TO_EAT]) is never cooked,
+     * so eating it is when it leaves the kitchen: with [catalog], its
+     * ingredients come out of the inventory then, the way
+     * [Cooking.cookEntries] takes them out of a cook. [s] needs the recipe
+     * and the inventory for that.
      */
-    fun eatenChanges(entry: PlanEntry, personId: String, eaten: Boolean, s: Snapshot): List<Change> {
+    fun eatenChanges(entry: PlanEntry, personId: String, eaten: Boolean, s: Snapshot, catalog: FoodCatalog? = null): List<Change> {
         val mark = Change.SetEaten(entry.id, personId, entry.date, eaten)
-        val made = listOfNotNull(mark, if (eaten && entry.source is MealSource.FromRecipe && entry.cookedOn == null) Change.SetCooked(listOf(entry.id), entry.date) else null)
+        val src = entry.source
+        val cook = if (eaten && src is MealSource.FromRecipe && entry.cookedOn == null) {
+            val ready = s.library.recipes.firstOrNull { it.id == src.recipeId }?.prep == PrepStyle.READY_TO_EAT
+            if (ready && catalog != null) {
+                val withEntry = if (s.data.plan.any { it.id == entry.id }) s else s.copy(data = s.data.copy(plan = s.data.plan + entry))
+                Cooking.cookEntries(listOf(entry.id), entry.date, withEntry, catalog).changes.ifEmpty { listOf(Change.SetCooked(listOf(entry.id), entry.date)) }
+            } else listOf(Change.SetCooked(listOf(entry.id), entry.date))
+        } else emptyList()
+        val made = listOf(mark) + cook
         val was = s.data.eaten.any { it.entryId == entry.id && it.personId == personId }
         if (was == eaten) return made
         val item = containerFor(entry, personId, s.data.inventory)
