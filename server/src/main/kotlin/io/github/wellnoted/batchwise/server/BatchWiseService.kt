@@ -490,11 +490,26 @@ class BatchWiseService(
                 return@forEachIndexed
             }
             if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
-            // Older apps write whole items without the process field; keep the batch's process.
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepProcesses(batch.changes, now), batch.at, push.deviceId)
+            // Older apps write whole items without the process field, and whole recipes without prep; keep both.
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(batch.changes, now), now), batch.at, push.deviceId)
         }
         val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
         return SyncPushResult(applied, conflicts, store.lastSeq)
+    }
+
+    /**
+     * Whole-recipe writes from a device that would turn a fresh recipe back
+     * to bulk keep it fresh. App versions from before [PrepStyle] read recipes
+     * without the field, so an edit made there comes back as bulk; prep only
+     * changes through [Change.SetRecipePrep], so nothing else means to.
+     */
+    private fun keepRecipePrep(changes: List<Change>, s: Snapshot): List<Change> {
+        val fresh = s.library.recipes.filter { it.prep != PrepStyle.BULK }.associateBy { it.id }
+        if (fresh.isEmpty()) return changes
+        return changes.map { c ->
+            val had = (c as? Change.UpsertRecipe)?.takeIf { it.recipe.prep == PrepStyle.BULK }?.let { fresh[it.recipe.id] }
+            if (had != null) c.copy(recipe = c.recipe.copy(prep = had.prep)) else c
+        }
     }
 
     private fun requireDevice(p: Principal) {

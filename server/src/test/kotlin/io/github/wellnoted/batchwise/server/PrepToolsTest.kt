@@ -11,6 +11,8 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.SyncBatch
+import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.assistant.AssistantService
@@ -101,6 +103,22 @@ class PrepToolsTest {
             assertTrue(bad.isError && "bulk or fresh" in bad.text, bad.text)
             assertTrue(call("set_recipe_prep", """{"recipe_id":"nope","prep":"fresh"}""").isError)
         }
+    }
+
+    @Test
+    fun aPhoneThatDoesntKnowPrepCantTurnAFreshRecipeBackToBulk() = runBlocking<Unit> {
+        val h = harness()
+        h.service.setPrep(admin, "egg-toast", PrepStyle.FRESH)
+        // An older app reads the recipe without prep, renames it, and pushes the whole recipe back.
+        val renamed = toast.copy(title = "Test Poached Eggs on Rye")
+        val pushed = h.service.syncPush(admin, SyncPush("old-phone", h.service.store.lastSeq, listOf(SyncBatch("Rename", "2026-10-26T08:00:00Z", listOf(Change.UpsertRecipe(renamed))))))
+        assertEquals(1, pushed.applied.size, pushed.toString())
+        assertEquals("Test Poached Eggs on Rye", h.service.recipe("egg-toast").title)
+        assertEquals(PrepStyle.FRESH, prep(h))
+        // A bulk recipe's upserts go through as they are.
+        h.service.syncPush(admin, SyncPush("old-phone", h.service.store.lastSeq, listOf(SyncBatch("Rename", "2026-10-26T08:05:00Z", listOf(Change.UpsertRecipe(chili.copy(title = "Test Chili")))))))
+        assertEquals("Test Chili", h.service.recipe("chili").title)
+        assertEquals(PrepStyle.BULK, prep(h, "chili"))
     }
 
     @Test
