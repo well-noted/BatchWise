@@ -150,16 +150,18 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
                 if (page.unknown > 0) unknownKinds += page.unknown
                 if (page.events.isEmpty()) break
-                for (e in page.events) {
-                    val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
-                    if (own != null && own.none(touched::contains)) {
-                        skipped++
-                    } else {
-                        touched += store.applyRemote(e.changes)
-                        pulled++
+                store.batched {
+                    for (e in page.events) {
+                        val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
+                        if (own != null && own.none(touched::contains)) {
+                            skipped++
+                        } else {
+                            touched += store.applyRemote(e.changes)
+                            pulled++
+                        }
+                        lastSeq = e.seq
+                        store.setMeta(META_LAST_SEQ, e.seq.toString())
                     }
-                    lastSeq = e.seq
-                    store.setMeta(META_LAST_SEQ, e.seq.toString())
                 }
             }
             if (store.outboxSize() == 0L) return report()
@@ -174,7 +176,10 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
     // ---- Proposals (agents' changes awaiting approval) ----
 
     fun pendingProposals(): List<ProposalView> =
-        decode(transport.get("/proposals?status=pending"), ListSerializer(ProposalView.serializer())).also { setPendingCount(store, it.size) }
+        decode(transport.get("/proposals?status=pending"), ListSerializer(ProposalView.serializer())).also { list ->
+            setPendingCount(store, list.size)
+            setPending(store, list.map { Pending(it.id, it.summary, it.actorName) })
+        }
 
     /** Keeps the number waiting on the phone, for the Shopping tab's badge. */
     fun refreshProposals() {
@@ -234,9 +239,28 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
         const val META_WARNINGS = "sync_server_warnings"
 
         const val META_PENDING = "sync_pending_proposals"
+        private const val META_PENDING_LIST = "pending_proposals"
 
         /** Proposals waiting for a person when the phone last asked (prices from receipts, agents' edits). */
         fun pendingCount(store: Store): Int = store.meta(META_PENDING)?.toIntOrNull() ?: 0
+
+        /** A proposal waiting for approval, as last seen from the server. */
+        @kotlinx.serialization.Serializable
+        data class Pending(val id: String, val summary: String, val actorName: String)
+
+        fun pending(store: Store): List<Pending> = store.meta(META_PENDING_LIST)?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { AppJson.decodeFromString(ListSerializer(Pending.serializer()), it) }.getOrNull() }.orEmpty()
+
+        fun setPending(store: Store, list: List<Pending>) {
+            val json = AppJson.encodeToString(ListSerializer(Pending.serializer()), list)
+            if (store.meta(META_PENDING_LIST) != json) store.setMeta(META_PENDING_LIST, json)
+        }
+
+        /** Forgets one locally once it's decided, before the server is asked again. */
+        fun dropPending(store: Store, id: String) {
+            setPending(store, pending(store).filter { it.id != id })
+            setPendingCount(store, pending(store).size)
+        }
 
         fun setPendingCount(store: Store, n: Int) {
             if (pendingCount(store) != n) store.setMeta(META_PENDING, n.toString())

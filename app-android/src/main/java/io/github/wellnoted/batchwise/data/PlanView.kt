@@ -92,14 +92,17 @@ class PlanView(
                     a.personId to (
                         // An outside meal's nutrition is per person per serving.
                         external?.let { it * a.servings }
-                            ?: ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p -> p.solution.rounded(servings = p.attendee.servings).nutrients }
+                            ?: ep?.portions?.firstOrNull { it.attendee.personId == a.personId }?.let { p -> p.solution.rounded(servings = p.attendee.servings, amounts = p.attendee.amounts).nutrients }
                         )
                 }
                 EntryView(
                     e, recipeId,
                     recipe?.title ?: (e.source as? MealSource.External)?.name ?: "Missing recipe",
                     recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
-                    cookDay = recipeId != null && firstDay[recipeId] == e.date,
+                    // Once cooked, the day it was cooked; until then, the first day it's planned in view.
+                    // Made fresh: cooked on every day it's eaten. Otherwise, once cooked, the day it was cooked; until then the first day in view.
+                    cookDay = recipeId != null && (recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH ||
+                        (e.cookedOn?.let { it == e.date } ?: (firstDay[recipeId] == e.date))),
                     logged = external != null,
                 )
             }

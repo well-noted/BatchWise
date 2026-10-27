@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Kitchen
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.WbSunny
@@ -20,6 +20,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -45,11 +49,19 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
     Week("week", "Week", Icons.Outlined.CalendarMonth),
     Recipes("recipes", "Recipes", Icons.Outlined.Restaurant),
     Lists("list", "Shopping", Icons.Outlined.ShoppingCart),
-    More("more", "Profile", Icons.Outlined.AccountCircle),
+    Kitchen("kitchen", "Kitchen", Icons.Outlined.Kitchen),
 }
 
 private object Routes {
     const val SETUP = "setup"
+    const val PROFILE = "more"
+    const val PREPPED = "kitchen/prepped"
+    const val WHAT_TO_COOK = "kitchen/cook"
+    const val NAME_THIS = "kitchen/name"
+    const val IN_PROGRESS = "kitchen/batches"
+    const val INBOX = "inbox"
+    const val BATCH = "kitchen/batch/{id}"
+    fun batch(id: String) = "kitchen/batch/${q(id)}"
     const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
@@ -91,6 +103,11 @@ fun BatchWiseApp() {
     val back by nav.currentBackStackEntryAsState()
     val current = back?.destination
     val snackbar = remember { SnackbarHostState() }
+    if (QueryTiming.on) DisposableEffect(nav) {
+        val l = NavController.OnDestinationChangedListener { _, d, _ -> QueryTiming.log("nav ${d.route}") }
+        nav.addOnDestinationChangedListener(l)
+        onDispose { nav.removeOnDestinationChangedListener(l) }
+    }
 
     LaunchedEffect(Unit) {
         UndoBus.offers.collect { offer ->
@@ -104,6 +121,12 @@ fun BatchWiseApp() {
                 }
             }
         }
+    }
+
+    // A tap on a phone notification opens the panel.
+    val openInbox by FocusBus.openInbox.collectAsState()
+    LaunchedEffect(openInbox, ready) {
+        if (openInbox && ready) { FocusBus.openInbox.value = false; nav.navigate(Routes.INBOX) { launchSingleTop = true } }
     }
 
     val showBar = Destination.entries.any { d -> current?.hierarchy?.any { it.route == d.route } == true }
@@ -128,6 +151,7 @@ fun BatchWiseApp() {
             }
         },
     ) { padding ->
+      CompositionLocalProvider(LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } }) {
         NavHost(nav, startDestination = if (ready) Destination.Day.route else Routes.SETUP, modifier = Modifier.padding(padding)) {
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {
@@ -139,6 +163,7 @@ fun BatchWiseApp() {
                     onAssistant = { nav.navigate(Routes.assistant()) },
                     onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
                     onPick = { nav.navigate(Routes.pick(it)) },
+                    onBatch = { nav.navigate(Routes.batch(it)) },
                 )
             }
             composable(Destination.Week.route) {
@@ -153,6 +178,7 @@ fun BatchWiseApp() {
                 PrepSessionScreen(
                     e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from")!!, e.arg("to")!!,
                     onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) },
+                    onOpenChat = { nav.navigate(Routes.assistant()) },
                 )
             }
             composable(Destination.Recipes.route) {
@@ -194,6 +220,8 @@ fun BatchWiseApp() {
                     onReview = { nav.navigate(Routes.REVIEW) },
                     onSwap = { nav.navigate(Routes.pick(it)) },
                     onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
+                    onAsk = { nav.navigate(Routes.assistant(it)) },
+                    onBatch = { nav.navigate(Routes.batch(it)) },
                     onVersion = { id ->
                         // Another version of the dish replaces this screen, keeping the day and meal it was opened for.
                         nav.popBackStack()
@@ -205,10 +233,40 @@ fun BatchWiseApp() {
                 ShoppingScreen(
                     onAddPrices = { storeName -> nav.navigate(Routes.assistant("Here's a receipt from $storeName. Save its prices.", camera = true)) },
                     onProposals = { nav.navigate(Routes.PROPOSALS) },
+                    onReview = { nav.navigate(Routes.REVIEW) },
                 )
             }
-            composable(Destination.More.route) {
+            composable(Destination.Kitchen.route) {
+                KitchenScreen(
+                    onProfile = { nav.navigate(Routes.PROFILE) }, onPrepped = { nav.navigate(Routes.PREPPED) },
+                    onWhatToCook = { nav.navigate(Routes.WHAT_TO_COOK) },
+                    onInProgress = { nav.navigate(Routes.IN_PROGRESS) }, onBatch = { nav.navigate(Routes.batch(it)) },
+                )
+            }
+            composable(Routes.INBOX) {
+                InboxScreen(onBack = { nav.popBackStack() }) { target ->
+                    // The screen it lands on takes the target, scrolls to the item and flashes it.
+                    FocusBus.request(target)
+                    nav.popBackStack()
+                    when (target) {
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem -> nav.goTop(Destination.Kitchen.route)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Prepped -> nav.navigate(Routes.PREPPED)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Batch -> nav.navigate(Routes.batch(target.itemId))
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.NameThis -> nav.navigate(Routes.NAME_THIS)
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Proposal -> nav.navigate(Routes.PROPOSALS)
+                    }
+                }
+            }
+            composable(Routes.WHAT_TO_COOK) { WhatToCookScreen(onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) }) }
+            composable(Routes.NAME_THIS) { NameThisScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.IN_PROGRESS) { InProgressScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate(Routes.batch(it)) }) }
+            composable(Routes.BATCH) { e -> BatchDetailScreen(e.arg("id")!!, onBack = { nav.popBackStack() }) }
+            composable(Routes.PREPPED) {
+                PreppedMealsScreen(onBack = { nav.popBackStack() })
+            }
+            composable(Routes.PROFILE) {
                 MoreScreen(
+                    onBack = { nav.popBackStack() },
                     onPerson = { nav.navigate(if (it == null) "person/new" else "person/${Uri.encode(it)}") },
                     onImport = { nav.navigate(Routes.IMPORT) },
                     onReview = { nav.navigate(Routes.REVIEW) },
@@ -241,6 +299,7 @@ fun BatchWiseApp() {
             composable(Routes.PROPOSALS) { ProposalsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PRODUCTS) { ProductsScreen(onBack = { nav.popBackStack() }) }
         }
+      }
     }
 }
 

@@ -53,6 +53,7 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ASSISTANT_CLAUDE_MODEL`, `…_CODEX_MODEL` | *(CLI default)* | Model a chat uses when the phone doesn't pick one, e.g. `sonnet` |
 | `BATCHWISE_ASSISTANT_CLAUDE_MODELS` | `opus,sonnet,haiku` | Models offered in the phone's picker for Claude Code. Codex lists its own. |
 | `BATCHWISE_BARCODE_LOOKUPS` | `true` | Look scanned barcodes up on Open Food Facts (only the barcode is sent). `false` turns it off. |
+| `BATCHWISE_MCP_TOOLS` | *(all)* | Comma-separated tool names `/mcp` offers, e.g. `mobile,add_store`. `mobile` stands for the `/mcp/mobile` set. The phone chat uses `/mcp` too. |
 
 ## Food database
 
@@ -356,6 +357,10 @@ with the bearer token in the `Authorization` header. Clients that only speak
 stdio can use a bridge such as `mcp-remote` that forwards to the URL with that
 header.
 
+Assistants that send every tool's schema on every turn (Gemini, phone
+assistants) can use `/mcp/mobile` instead: the same server with only inventory,
+meal planning, recipe search and the shopping list (`BatchWiseMcp.MOBILE_TOOLS`).
+
 Cloud-hosted connectors (claude.ai and the mobile apps) connect from the
 provider's servers, so they can't reach a tailnet-only server. Supporting them
 needs a public HTTPS endpoint and OAuth, which isn't implemented yet.
@@ -379,7 +384,7 @@ The server lists only the tools a token's scopes allow.
 | `add_drink`, `set_drink_count`, `remove_drink`, `get_drinks` | Drinks on the day's plan: add one from a meal's pairing (`entry_id`, `pairing`) or any drink on a day; record how many one person had; take one off with its counts (undoable); and read a range of days with calories, protein and alcohol per drink and each person's totals per day (drinks, kcal, grams of alcohol, US standard drinks). |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
-| `get_plan`, `set_meal`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch" |
+| `get_plan`, `set_meal`, `set_meals`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch"; `set_meals` sets a whole week of chosen meals as one change |
 | `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days (never a recipe made fresh), favouring what's at home and going off soon, and filling meals from leftovers nobody has planned. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
 | `swap_plan_chunk` | Put another recipe on all the days of one applied chunk, as one change |
 | `prep_session` | Cook several planned recipes together: a merged gather list, prep grouped by food across recipes, one timeline that starts slow hands-free steps first, steps left for serving time, and each person's containers per batch. Recipes made fresh are left out, with a note ("Made fresh on the day: …"). |

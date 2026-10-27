@@ -92,6 +92,7 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
                 }
             }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${u?.summary ?: ""}") }
         },
+        inbox = true,
         floating = {
             // As in another meal-prep app: + opens Create plan and Add meal.
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {

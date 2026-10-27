@@ -58,6 +58,16 @@ class AgentSettings(private val store: Store) {
     /** API providers usable now: a key is saved, or none is needed. */
     fun readyProviders() = ProviderKind.entries.filter { !it.needsKey || hasKey(it) }
 
+    /** Read replies aloud when speaking to the assistant from a recipe or prep session. */
+    var voiceReadAloud: Boolean
+        get() = store.meta("agent_voice_read_aloud") == "1"
+        set(v) { store.setMeta("agent_voice_read_aloud", if (v) "1" else "") }
+
+    /** Send what was heard as soon as the person stops talking, rather than waiting for a tap. On unless turned off. */
+    var voiceAutoSend: Boolean
+        get() = store.meta("agent_voice_auto_send") != "0"
+        set(v) { store.setMeta("agent_voice_auto_send", if (v) "" else "0") }
+
     fun setKey(kind: ProviderKind, key: String?) = store.setMeta("agent_key_${kind.name}", key?.trim()?.takeIf { it.isNotEmpty() }?.let(Secrets::encrypt) ?: "")
 
     /** A provider for the current settings, or an explanation of what's missing. */
@@ -102,7 +112,8 @@ object Secrets {
 
 /** What the chat screen shows. */
 sealed interface ChatItem {
-    data class User(val text: String, val images: List<String>) : ChatItem
+    /** [about] names what was on screen when it was spoken from a recipe or prep session ("Stir fry"). */
+    data class User(val text: String, val images: List<String>, val about: String? = null) : ChatItem
     /** [by] labels who answered, e.g. "Claude Code · sonnet"; [agent] is the provider or agent id, for handing the chat to another one. */
     data class Assistant(val text: String, val by: String? = null, val agent: String? = null) : ChatItem
     /** A tool the assistant used, with an undo when it changed data. */
@@ -193,11 +204,16 @@ class AgentSession(
     private val store: Store,
     catalog: io.github.wellnoted.batchwise.data.AppCatalog,
     matching: io.github.wellnoted.batchwise.data.Matching,
+    /** Where recipe pictures live; a photo sent with a turn becomes the picture of a recipe saved in it. */
+    private val imagesDir: java.io.File? = null,
     /** Which provider to use; tests pass a scripted one. */
     private val providerFor: (AgentSettings, ProviderKind) -> Result<ChatProvider> = { s, k -> s.provider(k) },
 ) {
     val settings = AgentSettings(store)
     private val tools = AgentTools(store, catalog, matching)
+
+    /** Recipes the assistant saved in the turn now running. */
+    private val savedThisTurn = mutableListOf<String>()
     private val history = mutableListOf<Turn>()
     private var bridgeSession: String? = null
 
@@ -300,15 +316,27 @@ class AgentSession(
         return url to token
     }
 
-    /** Sends a message (and photos) and runs until the assistant has answered. Blocking: call off the main thread. */
-    fun send(text: String, images: List<Part.Image>, thumbnails: List<String>) {
-        if (_busy.value) return
+    /**
+     * Sends a message (and photos) and runs until the assistant has answered. Blocking: call off the main thread.
+     * [onScreen] is what the person was looking at; the model gets it as a note ahead of [text].
+     * Returns the ids of recipes saved in this turn.
+     */
+    fun send(text: String, images: List<Part.Image>, thumbnails: List<String>, onScreen: OnScreen? = null): List<String> {
+        if (_busy.value) return emptyList()
         _busy.value = true
         val prior = transcript()
-        emit(ChatItem.User(text, thumbnails))
+        emit(ChatItem.User(text, thumbnails, onScreen?.label))
+        savedThisTurn.clear()
+        val sent = OnScreenNotes.withPreamble(onScreen, text)
         try {
             val c = _choice.value
-            if (c.mode == AgentMode.SERVER) sendViaServer(c, text, images, prior) else sendViaApi(c, text, images)
+            if (c.mode == AgentMode.SERVER) sendViaServer(c, sent, images, prior) else sendViaApi(c, sent, images)
+            // The photo sent with the message becomes the picture of a recipe saved in this turn.
+            val photo = thumbnails.firstOrNull()?.let { java.io.File(it) }
+            if (photo != null && imagesDir != null && savedThisTurn.isNotEmpty()) {
+                io.github.wellnoted.batchwise.data.ChatPhotos.attach(store, imagesDir, savedThisTurn, photo)
+                    .forEach { emit(ChatItem.Action("Used your photo for $it", null, false)) }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -318,6 +346,7 @@ class AgentSession(
         } finally {
             _busy.value = false
         }
+        return savedThisTurn.toList()
     }
 
     private fun sendViaApi(c: Choice, text: String, images: List<Part.Image>) {
@@ -336,6 +365,9 @@ class AgentSession(
                     val results = calls.map { call ->
                         val out = tools.execute(call.name, call.input)
                         emit(ChatItem.Action(out.summary, out.undoId, out.isError))
+                        if (call.name == "save_recipe" && !out.isError) {
+                            ((out.result as? kotlinx.serialization.json.JsonObject)?.get("saved") as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { savedThisTurn += it }
+                        }
                         out.prices?.let { emit(ChatItem.Prices(System.nanoTime(), it)) }
                         Part.ToolResult(call.id, call.name, out.result.toString(), out.isError)
                     }
@@ -423,6 +455,8 @@ class AgentSession(
     private fun deliver(res: BridgeTurnResponse, c: Choice) {
         bridgeSession = res.sessionId
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
+        res.actions.filter { !it.isError && (it.tool?.endsWith("save_recipe") == true || it.tool?.endsWith("fork_recipe") == true || it.summary.startsWith("Save recipe")) }
+            .mapNotNullTo(savedThisTurn) { io.github.wellnoted.batchwise.data.ChatPhotos.savedIdFromSummary(it.summary) }
         // The server saves prices as a proposal, never directly.
         if (res.actions.any { it.tool?.endsWith("record_prices") == true && !it.isError }) emit(ChatItem.Notice("The prices are waiting for approval in Proposals."))
         val agent = res.agent ?: c.provider
@@ -481,11 +515,28 @@ class AgentSession(
             - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
 
             Recipes:
+            - Steps say what to do, never how much ("toast the bread", "crack the eggs"): quantities live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make steps fit. Keep steps short, one action each.
+            - A message can start with a note in brackets saying what's on the person's screen (a recipe, a prep session); "this recipe" means the one it names.
+            - A photo sent with the message becomes the picture of a recipe you save in that turn, so there's no need to ask for one.
             - You can create recipes (save_recipe), and variations of an existing dish: save_recipe with variant_of and variant_label, so it shows as a version of that dish rather than a new one.
             - Dishes are filed as breakfast, main (lunch/dinner) or snack. That only decides where they show when browsing; any recipe can be planned for any meal and is portioned for it, e.g. a lunch-sized portion of a snack. When asked to sort the library, page through list_uncategorized and file dishes with categorize_recipes in batches. If you notice a dish that looks misfiled, or one that would make a good variation, suggest it and make the change once the user agrees.
 
+            @SWAPS@
+
+            Eating more or less than planned:
+            - Portions are sized to each person's calories. When someone says they had more or less ("I had 4 eggs", "only half"), record what they actually ate; don't change the recipe. Find the meal with get_plan and their portion with get_recipe (people, date, occasion).
+            - Use set_portion: amounts for single ingredients when only some changed ("4 eggs, same toast": amounts [{ingredient: "egg", quantity: 4, unit: "ITEM"}]), scale when they had more or less of everything (1.5 is half as much again).
+            - Food from a photo, eating out or fast food is logged as what's on the plate (set_meal with external_name and its kcal and macros), even when it's well over their target.
+
+            Kitchen:
+            - get_inventory shows what's in the fridge, freezer and pantry with use-by estimates; prefer recipes that use what goes off soon.
+            - When the user says they cooked, use record_cooking: it takes the ingredients out, marks the meals cooked and boxes leftovers per person. When they ate a planned meal, use mark_eaten, which takes their container out. A meal they tell you about after eating it: set_meal with eaten, so it's recorded as had (and a recipe meal as made that day, its ingredients off the shopping list).
+            - thaw_plan says what to move from the freezer to the fridge and by when. In the evening, or when asked what to take out, say what's due tonight; once they've moved it, apply it with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice.
+            - Bought, used or opened something: add_purchase, adjust_inventory, set_inventory_level. Never ask for use-by dates.
+            - Things in progress (kombucha, sauerkraut, a starter, kimchi): once a day, or when asked what needs doing, check process_attention and say what's due in one message. Log what the user did with log_process, move it on with advance_process, and finish_process when it's done. discard_process only when they say it's gone wrong.
+
             Keep replies short and plain. After logging or saving, state what you did and the estimate (kcal and P/C/F).
-        """.trimIndent()
+        """.trimIndent().replace("@SWAPS@", OnScreenNotes.SUBSTITUTIONS + "\n" + OnScreenNotes.PREP_SWAPS)
     }
 
     companion object {

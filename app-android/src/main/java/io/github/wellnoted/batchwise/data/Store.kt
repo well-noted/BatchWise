@@ -3,12 +3,15 @@ package io.github.wellnoted.batchwise.data
 import app.cash.sqldelight.db.SqlDriver
 import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.household.DrinkCount
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.matching.Candidate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -22,6 +25,7 @@ import io.github.wellnoted.batchwise.db.Match_review
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -63,6 +67,11 @@ data class LoggedBatch(val localId: Long, val at: String, val summary: String, v
 
 class UndoRefused(message: String) : Exception(message)
 
+object DrinkCounts {
+    /** A count as people say it: "1", "2", "1.5". */
+    fun text(count: Double): String = if (count % 1.0 == 0.0) count.toLong().toString() else count.toString()
+}
+
 /**
  * Everything the app keeps on the device.
  *
@@ -74,7 +83,10 @@ class UndoRefused(message: String) : Exception(message)
  * Device bookkeeping (list checkoffs, cart pushes, photo paths, the matching
  * review queue) is written directly and isn't logged.
  *
- * [changes] ticks after every write so screens can reload.
+ * [changes] ticks after every write so screens can reload. What screens and
+ * sync read over and over (the recipe list and its dishes, user foods, the
+ * household, confirmed matches) is kept between writes and dropped only when
+ * its own table changes.
  */
 class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) {
     val db = AppDatabase(driver)
@@ -87,14 +99,58 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Recipe>?) = size > 256
     }
 
+    private val index = Cached { RecipeIndex(loadSummaries()) }
+    private val userFoodMap = Cached { userFoods().associateBy { it.id } }
+    private val householdRow = Cached { q.householdJson().executeAsOneOrNull()?.let { AppJson.decodeFromString(Household.serializer(), it) } }
+    private val matches = Cached { q.allMatches().executeAsList().associate { it.name to it.food_id } }
+
+    /** Caches this thread's open write has dropped, to drop again once it ends. */
+    private val dropped = ThreadLocal.withInitial { mutableSetOf<Cached<*>>() }
+    private val writeDepth = ThreadLocal.withInitial { 0 }
+
+    private val batchDepth = ThreadLocal.withInitial { 0 }
+    private val batchChanged = ThreadLocal.withInitial { false }
+
     private fun changed() {
-        _changes.value++
+        if (batchDepth.get() > 0) batchChanged.set(true) else _changes.update { it + 1 }
+    }
+
+    /**
+     * Runs [block] with one [changes] tick for all its writes, at the end,
+     * rather than one per write. Only writes on this thread wait: a person's
+     * edit on another thread still shows at once. A sync applies each page of
+     * events this way, so open screens reload once a page instead of twice an event.
+     */
+    fun <T> batched(block: () -> T): T {
+        batchDepth.set(batchDepth.get() + 1)
+        try {
+            return block()
+        } finally {
+            batchDepth.set(batchDepth.get() - 1)
+            if (batchDepth.get() == 0 && batchChanged.get()) {
+                batchChanged.set(false)
+                _changes.update { it + 1 }
+            }
+        }
+    }
+
+    /** Called on each write that changes what [cache] was worked out from. */
+    private fun drop(cache: Cached<*>) {
+        cache.invalidate()
+        dropped.get() += cache
     }
 
     private fun <T> write(body: () -> T): T = writeThen(null, body)
 
     private fun <T> writeThen(after: (() -> Unit)?, body: () -> T): T {
-        val result = db.transactionWithResult { body() }
+        writeDepth.set(writeDepth.get() + 1)
+        val result = try {
+            db.transactionWithResult { body() }
+        } finally {
+            writeDepth.set(writeDepth.get() - 1)
+            // Again now the transaction has ended: another thread may have cached the rows from before the commit.
+            if (writeDepth.get() == 0) dropped.get().apply { forEach { it.invalidate() }; clear() }
+        }
         changed()
         after?.invoke()
         return result
@@ -153,9 +209,15 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val inventoryIds = linkedSetOf<String>()
         val extraIds = linkedSetOf<String>()
         val eatenKeys = linkedSetOf<Pair<String, String>>()
+        val drinkIds = linkedSetOf<String>()
+        // A deleted drink takes all its counts with it; a set count is one person's.
+        val drinkCountsOf = linkedSetOf<String>()
+        val drinkCountKeys = linkedSetOf<Pair<String, String>>()
         val recipes = linkedMapOf<String, Recipe>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
+            is Change.SetRecipePairings -> recipeIds += c.recipeId
+            is Change.SetRecipePrep -> recipeIds += c.recipeId
             is Change.DeleteRecipe -> recipeIds += c.id
             is Change.UpsertFood -> foodIds += c.food.id
             is Change.DeleteFood -> foodIds += c.id
@@ -163,9 +225,26 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.DeletePlanEntry -> planIds += c.id
             is Change.UpsertInventoryItem -> inventoryIds += c.item.id
             is Change.DeleteInventoryItem -> inventoryIds += c.id
+            // Targeted inventory edits and batches in progress: the items they touch.
+            // A partial move may add to (or create) the item at newId.
+            is Change.AdjustInventory -> inventoryIds += c.id
+            is Change.SetInventoryLevel -> inventoryIds += c.id
+            is Change.MoveInventory -> { inventoryIds += c.id; c.newId?.let { inventoryIds += it } }
+            is Change.SetInventoryExpiry -> inventoryIds += c.id
+            is Change.MarkInventoryChecked -> inventoryIds += c.ids
+            is Change.StartProcess -> inventoryIds += c.item.id
+            is Change.LogProcess -> inventoryIds += c.id
+            is Change.AdvanceProcess -> inventoryIds += c.id
+            is Change.FinishProcess -> inventoryIds += c.id
+            is Change.DiscardProcess -> inventoryIds += c.id
+            is Change.SetCooked -> planIds += c.entryIds
+            is Change.SetAttendeeAmounts -> planIds += c.entryId
             is Change.UpsertExtraItem -> extraIds += c.item.id
             is Change.DeleteExtraItem -> extraIds += c.id
             is Change.SetEaten -> eatenKeys += c.entryId to c.personId
+            is Change.UpsertPlannedDrink -> drinkIds += c.drink.id
+            is Change.DeletePlannedDrink -> { drinkIds += c.id; drinkCountsOf += c.id }
+            is Change.SetDrinkCount -> { drinkIds += c.drinkId; drinkCountKeys += c.drinkId to c.personId }
             is Change.RememberMatch -> {
                 // Every recipe with an unmatched line of this name. search_text holds normalised names.
                 val key = IngredientMatcher.normalizeName(c.name)
@@ -195,6 +274,11 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 ingredientMatches = confirmedMatches(),
                 extras = extraIds.mapNotNull { id -> q.extraJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(ExtraItem.serializer(), it) } },
                 eaten = eatenKeys.mapNotNull { (entry, person) -> q.eatenMark(entry, person).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) } },
+                drinks = drinkIds.mapNotNull { id -> q.plannedDrinkJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlannedDrink.serializer(), it) } },
+                drinkCounts = (
+                    drinkCountsOf.flatMap { id -> q.drinkCountsFor(id).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) } } +
+                        drinkCountKeys.mapNotNull { (drink, person) -> q.drinkCount(drink, person).executeAsOneOrNull()?.let { DrinkCount(it.drink_id, it.person_id, it.count) } }
+                    ).distinctBy { it.key },
             ),
         )
     }
@@ -204,22 +288,34 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         diff(before.library.recipes, after.library.recipes, { it.id }, ::putRecipe) { id ->
             q.deleteRecipe(id)
             synchronized(recipeCache) { recipeCache.remove(id) }
+            drop(index)
         }
-        diff(before.library.foods, after.library.foods, { it.id }, { q.upsertFood(it.id, AppJson.encodeToString(Food.serializer(), it)) }, q::deleteFood)
+        diff(before.library.foods, after.library.foods, { it.id }, { q.upsertFood(it.id, AppJson.encodeToString(Food.serializer(), it)); drop(userFoodMap) }) { id ->
+            q.deleteFood(id)
+            drop(userFoodMap)
+        }
         diff(before.data.plan, after.data.plan, { it.id }, { q.upsertPlanEntry(it.id, it.date, it.occasionId, AppJson.encodeToString(PlanEntry.serializer(), it)) }, q::deletePlanEntry)
         diff(before.data.inventory, after.data.inventory, { it.id }, { q.upsertInventory(it.id, AppJson.encodeToString(InventoryItem.serializer(), it)) }, q::deleteInventory)
         diff(before.data.extras, after.data.extras, { it.id }, { q.upsertExtra(it.id, AppJson.encodeToString(ExtraItem.serializer(), it)) }, q::deleteExtra)
         diff(before.data.eaten, after.data.eaten, { it.key }, { q.markEaten(it.entryId, it.personId, it.date) }) { key ->
             before.data.eaten.firstOrNull { it.key == key }?.let { q.unmarkEaten(it.entryId, it.personId) }
         }
-        if (after.data.household != before.data.household) q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
+        diff(before.data.drinks, after.data.drinks, { it.id }, { q.upsertPlannedDrink(it.id, it.date, AppJson.encodeToString(PlannedDrink.serializer(), it)) }, q::deletePlannedDrink)
+        diff(before.data.drinkCounts, after.data.drinkCounts, { it.key }, { q.setDrinkCount(it.drinkId, it.personId, it.count) }) { key ->
+            before.data.drinkCounts.firstOrNull { it.key == key }?.let { q.clearDrinkCount(it.drinkId, it.personId) }
+        }
+        if (after.data.household != before.data.household) {
+            q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
+            drop(householdRow)
+        }
         val m0 = before.data.ingredientMatches
         val m1 = after.data.ingredientMatches
-        (m0.keys - m1.keys).forEach(q::forgetMatch)
+        (m0.keys - m1.keys).forEach { q.forgetMatch(it); drop(matches) }
         m1.forEach { (name, foodId) ->
             if (m0[name] != foodId) {
                 q.confirmMatch(name, foodId)
                 q.deleteReview(name)
+                drop(matches)
             }
         }
     }
@@ -303,9 +399,12 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /** Replaces all household data with a server snapshot (first sync on an empty device). */
     fun replaceWith(snapshot: Snapshot) = write {
-        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten()
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts()
         synchronized(recipeCache) { recipeCache.clear() }
+        listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
+        // Every Eaten mark now came from the server, so there's nothing local left to share back.
+        q.setMeta(META_EATEN_SHARED, "1")
     }
 
     // ---- Recipes ----
@@ -339,6 +438,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             ),
         )
         synchronized(recipeCache) { recipeCache[recipe.id] = recipe }
+        drop(index)
     }
 
     /** Recipes from one source kind (e.g. "app-export"), by id. */
@@ -359,7 +459,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun recipeCount(): Long = q.recipeCount().executeAsOne()
 
-    fun summaries(): List<RecipeSummary> = q.recipeSummaries().executeAsList().map {
+    /** Every recipe as the browse list needs it, sorted by title. Kept until a recipe changes. */
+    fun summaries(): List<RecipeSummary> = index.get().summaries
+
+    /** [summaries] and the dishes they make. Kept until a recipe changes. */
+    fun recipeIndex(): RecipeIndex = index.get()
+
+    private fun loadSummaries(): List<RecipeSummary> = q.recipeSummaries().executeAsList().map {
         RecipeSummary(
             id = it.id, title = it.title, searchText = it.search_text,
             tags = it.tags.split('|').filter(String::isNotEmpty).toSet(),
@@ -370,12 +476,16 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun imagePath(id: String): String? = q.imagePath(id).executeAsOneOrNull()?.image_path
 
-    fun setImagePath(id: String, path: String?) = write { q.setImagePath(path, id) }
+    fun setImagePath(id: String, path: String?) = write {
+        q.setImagePath(path, id)
+        drop(index)
+    }
 
     /** Replaces all size-variant links: variant id → canonical id. */
     fun setVariants(links: Map<String, String>) = write {
         q.clearVariants()
         links.forEach { (variant, canonical) -> q.setVariantOf(canonical, variant) }
+        drop(index)
     }
 
     // ---- Foods (user-defined and overrides) ----
@@ -384,10 +494,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun userFoods(): List<Food> = q.allFoodJson().executeAsList().map { AppJson.decodeFromString(Food.serializer(), it) }
 
+    /** [userFoods] by id. Kept until a food changes. */
+    fun userFoodsById(): Map<String, Food> = userFoodMap.get()
+
     // ---- Matching ----
 
     /** Confirmed matches, keyed by [IngredientMatcher.normalizeName]. */
-    fun confirmedMatches(): Map<String, String> = q.allMatches().executeAsList().associate { it.name to it.food_id }
+    fun confirmedMatches(): Map<String, String> = matches.get()
 
     fun reviewQueue(): List<ReviewItem> = q.reviewQueue().executeAsList().map {
         ReviewItem(
@@ -424,12 +537,30 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     // ---- Household ----
 
-    fun household(): Household? = q.householdJson().executeAsOneOrNull()?.let { AppJson.decodeFromString(Household.serializer(), it) }
+    /** Kept until the household changes: nearly every screen reads it. */
+    fun household(): Household? = householdRow.get()
 
     // ---- Plan ----
 
     fun planEntries(from: IsoDate, to: IsoDate): List<PlanEntry> =
         q.planEntriesBetween(from, to).executeAsList().map { AppJson.decodeFromString(PlanEntry.serializer(), it) }
+
+    fun planEntry(id: String): PlanEntry? = q.planEntryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlanEntry.serializer(), it) }
+
+    /** Drinks on the plan in the range, by date. */
+    fun plannedDrinks(from: IsoDate, to: IsoDate): List<PlannedDrink> =
+        q.plannedDrinksBetween(from, to).executeAsList().map { AppJson.decodeFromString(PlannedDrink.serializer(), it) }
+
+    /** How many of each drink in the range each person had. */
+    fun drinkCounts(from: IsoDate, to: IsoDate): List<DrinkCount> =
+        q.drinkCountsBetween(from, to).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) }
+
+    /** Records how many of a planned drink [personId] had (0 clears it), as a logged change that syncs and can be undone. */
+    fun setDrinkCount(drink: PlannedDrink, personId: String, count: Double): Long? {
+        val name = household()?.person(personId)?.name ?: personId
+        val summary = if (count == 0.0) "$name had no ${drink.drink.name}" else "$name had ${DrinkCounts.text(count)} ${drink.drink.name}"
+        return commit(summary, listOf(Change.SetDrinkCount(drink.id, personId, count)))
+    }
 
     // ---- Extra list items ----
 
@@ -468,9 +599,27 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun eaten(from: IsoDate, to: IsoDate): Set<Pair<String, String>> =
         q.eatenBetween(from, to).executeAsList().map { it.entry_id to it.person_id }.toSet()
 
-    /** Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone. */
-    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? =
-        commit(if (on) "Ate ${entry.occasionId} on ${entry.date}" else "Hadn't eaten ${entry.occasionId} on ${entry.date}", listOf(Change.SetEaten(entry.id, personId, entry.date, on)))
+    /**
+     * Marks a meal eaten (or not) as a logged change, so it syncs to the household's other phones and can be undone.
+     * A meal cooked ahead takes its container out of the fridge too (core's [Leftovers.eatenChanges]); unmarking puts it back.
+     */
+    fun setEaten(entry: PlanEntry, personId: String, on: Boolean): Long? {
+        // The stored entry, so a cook since the screen loaded counts.
+        val current = planEntry(entry.id) ?: entry
+        val snapshot = Snapshot(
+            data = HouseholdData(
+                household = household() ?: Household(),
+                plan = listOf(current),
+                inventory = inventory(),
+                eaten = listOfNotNull(q.eatenMark(current.id, personId).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) }),
+            ),
+        )
+        // Core also marks a never-cooked recipe meal cooked that day, so its ingredients leave the shopping list.
+        val changes = Leftovers.eatenChanges(current, personId, on, snapshot)
+        val fromContainer = changes.any { it is Change.AdjustInventory || it is Change.DeleteInventoryItem }
+        val container = if (fromContainer) if (on) " from a container" else ", container back" else ""
+        return commit((if (on) "Ate ${current.occasionId} on ${current.date}" else "Hadn't eaten ${current.occasionId} on ${current.date}") + container, changes)
+    }
 
     /**
      * Marks made before they synced lived only on this phone. Logs them once as changes so

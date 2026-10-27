@@ -47,7 +47,7 @@ data class PickTarget(val date: String, val occasionId: String, val replacing: S
 
 @Composable
 fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> Unit, onBack: (() -> Unit)? = null) {
-    val all by rememberQuery { store.summaries().let { it to RecipeGroups.of(it) } }
+    val all by rememberQuery { store.recipeIndex().let { it.summaries to it.groups } }
     var query by rememberSaveable { mutableStateOf("") }
     var mealPrepOnly by rememberSaveable { mutableStateOf(false) }
     var needsMatching by rememberSaveable { mutableStateOf(false) }

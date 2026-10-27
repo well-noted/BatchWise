@@ -1,0 +1,734 @@
+package io.github.wellnoted.batchwise.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Kitchen
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.wellnoted.batchwise.AppContainer
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.inventory.Purchase
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.units.Dimension
+import io.github.wellnoted.batchwise.data.Barcodes
+import io.github.wellnoted.batchwise.data.Kitchen
+import io.github.wellnoted.batchwise.data.KitchenCheck
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+/** What's in the fridge, freezer and pantry, and the prepped meals. */
+@Composable
+fun KitchenScreen(onProfile: () -> Unit, onPrepped: () -> Unit, onWhatToCook: () -> Unit, onInProgress: () -> Unit, onBatch: (String) -> Unit) {
+    val c = appContainer()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val view by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) }
+    var scanned by remember { mutableStateOf<Scanned?>(null) }
+    var open by remember { mutableStateOf<Kitchen.Row?>(null) }
+    // A check question from a notice, shown at the top of the item's sheet.
+    var question by remember { mutableStateOf<io.github.wellnoted.batchwise.core.inventory.CheckQuestion?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var showOut by rememberSaveable { mutableStateOf(false) }
+    var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var flashId by remember { mutableStateOf<String?>(null) }
+
+    ScreenScaffold(
+        "Kitchen",
+        actions = {
+            IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
+            IconButton(onClick = onInProgress) { Icon(Icons.Outlined.Science, "In progress: ferments and starters") }
+            IconButton(onClick = onProfile) { Icon(Icons.Outlined.AccountCircle, "Profile and settings") }
+        },
+        floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
+        inbox = true,
+    ) { pad ->
+        val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        if (v.isEmpty) return@ScreenScaffold EmptyState(
+            "Nothing in the kitchen yet",
+            "Add what's in your fridge, freezer and pantry. Counts are enough: nobody needs to weigh anything or type dates.",
+            Modifier.padding(pad),
+        ) { OutlinedButton(onClick = { adding = true }) { Text("Add something") } }
+
+        val actions = RowActions(
+            onOpen = { open = it },
+            onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
+            onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
+        )
+        val batchActions = RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)
+        // Each section is one card; a notice's item is found by the card it's in.
+        val sections = buildList {
+            if (v.useSoon.isNotEmpty()) add("soon" to v.useSoon)
+            if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) add("prepped" to (v.prepped + v.others.flatMap { it.rows }))
+            StorageLocation.entries.forEach { loc -> v.byLocation[loc].orEmpty().takeIf { it.isNotEmpty() }?.let { add("loc:${loc.name}" to it) } }
+            if (v.inProgress.isNotEmpty()) add("proc" to v.inProgress)
+            if (v.out.isNotEmpty()) add("out" to v.out)
+        }
+        // Taking the target clears it, which would restart this effect: the scroll and flash run in their own.
+        val pendingFocus by FocusBus.pending.collectAsState()
+        var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem?>(null) }
+        LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem }?.let { target = it } }
+        LaunchedEffect(target) {
+            val t = target ?: return@LaunchedEffect
+            val row = sections.firstNotNullOfOrNull { (_, rows) -> rows.firstOrNull { it.item.id == t.itemId } }
+            if (t.check && row != null) {
+                question = withContext(Dispatchers.IO) { KitchenCheck.questions(c.store, c.catalog, v.today, limit = 50).firstOrNull { it.itemId == t.itemId } }
+                open = row
+            }
+            // Out items are folded away; open the section so the item can be seen.
+            if (v.out.any { it.item.id == t.itemId }) showOut = true
+            v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
+            scrollAndFlash(listState, { sections.map { it.first } }, { k -> sections.first { it.first == k }.second.any { it.item.id == t.itemId } }) { k -> flashId = if (k == null) null else t.itemId }
+            target = null
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+            if (v.useSoon.isNotEmpty()) item(key = "soon") {
+                SectionCard("Use soon") { v.useSoon.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+            }
+            if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) item(key = "prepped") {
+                SectionCard("Prepped meals", action = { TextButton(onClick = onPrepped) { Text("See all") } }) {
+                    v.prepped.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) }
+                    v.others.forEach { g ->
+                        OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
+                            ItemRow(r, v, actions, flashing = flashId == r.item.id)
+                        }
+                    }
+                }
+            }
+            StorageLocation.entries.forEach { loc ->
+                val rows = v.byLocation[loc].orEmpty()
+                if (rows.isNotEmpty()) item(key = "loc:${loc.name}") {
+                    SectionCard(loc.title) { rows.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+                }
+            }
+            if (v.inProgress.isNotEmpty()) item(key = "proc") {
+                // A batch opens its own page: stages, log, check, move on.
+                SectionCard("In progress", action = { TextButton(onClick = onInProgress) { Text("See all") } }) {
+                    v.inProgress.forEach { ItemRow(it, v, batchActions, flashing = flashId == it.item.id) }
+                }
+            }
+            if (v.out.isNotEmpty()) item(key = "out") {
+                SectionCard(
+                    "Out (${v.out.size})",
+                    action = { IconButton(onClick = { showOut = !showOut }) { Icon(if (showOut) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (showOut) "Hide" else "Show") } },
+                ) { if (showOut) v.out.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+            }
+        }
+        open?.let { r ->
+            // Follow the item through edits made in the sheet; close it when the item goes.
+            val live = sections.flatMap { it.second }.firstOrNull { it.item.id == r.item.id }
+            if (live == null) {
+                open = null
+                question = null
+            } else {
+                ItemSheet(
+                    live, v.today, question?.takeIf { it.itemId == live.item.id },
+                    onDismiss = { open = null; question = null },
+                    onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) },
+                )
+            }
+        }
+    }
+    if (adding) AddItemSheet(
+        scanned,
+        onScan = { scanProduct(context) { code -> scope.launch { scanned = lookUp(c, code) } } },
+        onDismiss = { adding = false; scanned = null },
+    ) { p ->
+        adding = false
+        val s = scanned
+        scanned = null
+        scope.launch {
+            val today = Dates.today().toString()
+            val id = withContext(Dispatchers.IO) {
+                val changes = if (s == null) Kitchen.addChanges(c.store, c.catalog, p, today)
+                else Barcodes.changes(c.store, c.catalog, p.copy(barcode = s.code), s.product, today)
+                c.store.commit("Add ${p.name}", changes)
+            }
+            UndoBus.offer("Added ${p.name}", id)
+        }
+    }
+}
+
+/** Someone else's containers, folded to "Ande · 3 meals" until opened. */
+@Composable
+private fun OthersGroup(g: Kitchen.OthersGroup, expanded: Boolean, onToggle: () -> Unit, row: @Composable (Kitchen.Row) -> Unit) {
+    ListItem(
+        headlineContent = { Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}") },
+        supportingContent = { Text(g.rows.firstOrNull()?.let { "Soonest: ${it.useByText()}" } ?: "") },
+        trailingContent = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show") },
+        colors = cardRowColors(),
+        modifier = Modifier.clickable(onClick = onToggle),
+    )
+    if (expanded) g.rows.forEach { row(it) }
+}
+
+/**
+ * The prepped meals: every container this phone shows, in the fridge and the
+ * freezer, who it's for, a use-by colour and one-tap freeze or thaw. Other
+ * people's (with "Show everyone's leftovers" on) are folded per person.
+ */
+@Composable
+fun PreppedMealsScreen(onBack: () -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) to WeightUnits.of(store) }
+    var open by remember { mutableStateOf<Kitchen.Row?>(null) }
+    var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var flashId by remember { mutableStateOf<String?>(null) }
+
+    ScreenScaffold("Prepped meals", onBack) { pad ->
+        val (v, units) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        if (v.prepped.isEmpty() && v.others.isEmpty()) return@ScreenScaffold EmptyState(
+            "No prepped meals",
+            "Portion a recipe in a prep session, or from a recipe's portion calculator, and its containers show here.",
+            Modifier.padding(pad),
+        )
+        val actions = RowActions(
+            onOpen = { open = it },
+            onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
+            onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
+        )
+        val sections = buildList {
+            listOf(StorageLocation.FRIDGE, StorageLocation.FREEZER).forEach { loc -> v.prepped.filter { it.item.location == loc }.takeIf { it.isNotEmpty() }?.let { add(loc.name to it) } }
+            v.prepped.filter { it.item.location != StorageLocation.FRIDGE && it.item.location != StorageLocation.FREEZER }.takeIf { it.isNotEmpty() }?.let { add("ELSEWHERE" to it) }
+            if (v.others.isNotEmpty()) add("OTHERS" to v.others.flatMap { it.rows })
+        }
+        val pendingFocus by FocusBus.pending.collectAsState()
+        var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.Prepped?>(null) }
+        LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.Prepped }?.let { target = it } }
+        LaunchedEffect(target) {
+            val t = target ?: return@LaunchedEffect
+            v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
+            scrollAndFlash(listState, { sections.map { it.first } }, { k -> sections.first { it.first == k }.second.any { it.item.id == t.itemId } }) { k -> flashId = if (k == null) null else t.itemId }
+            target = null
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
+            sections.forEach { (key, rows) ->
+                item(key = key) {
+                    val n = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
+                    if (key == "OTHERS") {
+                        SectionCard("Everyone else") {
+                            v.others.forEach { g ->
+                                OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
+                                    ItemRow(r, v, actions, who = true, units = units, flashing = flashId == r.item.id)
+                                }
+                            }
+                        }
+                    } else {
+                        val title = if (key == "ELSEWHERE") "Elsewhere" else StorageLocation.valueOf(key).title
+                        SectionCard("$title · $n meal${if (n == 1) "" else "s"}") {
+                            rows.forEach { ItemRow(it, v, actions, who = true, units = units, flashing = flashId == it.item.id) }
+                        }
+                    }
+                }
+            }
+        }
+        open?.let { r ->
+            val live = (v.prepped + v.others.flatMap { it.rows }).firstOrNull { it.item.id == r.item.id }
+            if (live == null) open = null else ItemSheet(live, v.today, null, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
+        }
+    }
+}
+
+private class RowActions(
+    val onOpen: (Kitchen.Row) -> Unit,
+    val onAdjust: (Kitchen.Row, Double) -> Unit,
+    val onMove: (Kitchen.Row, StorageLocation) -> Unit,
+)
+
+/** Commits [changes] off the main thread, offering undo when there's a [summary] to show. */
+private fun CoroutineScope.commit(c: AppContainer, summary: String?, vararg changes: Change) = launch {
+    val text = summary ?: changes.first().describe()
+    val id = withContext(Dispatchers.IO) { c.store.commit(text, changes.toList()) }
+    if (summary != null) UndoBus.offer(summary, id)
+}
+
+
+internal val StorageLocation.title: String get() = when (this) {
+    StorageLocation.FRIDGE -> "Fridge"
+    StorageLocation.FREEZER -> "Freezer"
+    StorageLocation.PANTRY -> "Pantry"
+    StorageLocation.OTHER -> "Elsewhere"
+}
+
+private val StorageLocation.place: String get() = if (this == StorageLocation.OTHER) "other place" else name.lowercase()
+
+/** What to call a row: a leftover by its recipe. */
+private val Kitchen.Row.label: String get() = recipeTitle ?: item.name
+
+/** "2 cans", "3", "500 g"; null when nobody counted. */
+internal fun amountText(item: InventoryItem): String? {
+    val q = item.quantity ?: return null
+    val n = InventoryStock.fmt(q.amount)
+    return when {
+        q.unit == MeasureUnit.ITEM -> n
+        q.unit.dimension == Dimension.COUNT -> "$n ${q.unit.symbol}${if (q.amount == 1.0) "" else "s"}"
+        else -> "$n ${q.unit.symbol}"
+    }
+}
+
+/** "use today", "2 days past", "use by Thu"; the basis is left to the sheet. */
+internal fun Kitchen.Row.useByText(): String {
+    if (item.inProgress) return "in progress"
+    val d = daysLeft ?: return if (useBy.basis == "ongoing") "kept going" else "use-by unknown"
+    return when {
+        d < -1 -> "${-d} days past use-by"
+        d == -1 -> "a day past use-by"
+        d == 0 -> "use today"
+        d == 1 -> "use by tomorrow"
+        d <= 6 -> "use by " + LocalDate.parse(useBy.date!!).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault())
+        d <= 300 -> "use by " + Dates.short(LocalDate.parse(useBy.date!!))
+        // Cans and dry goods keep for years: the month is enough.
+        else -> "use by " + LocalDate.parse(useBy.date!!).format(java.time.format.DateTimeFormatter.ofPattern("MMM yyyy"))
+    }
+}
+
+/** Use-by colour: green, orange, red. Grey when it isn't known or doesn't apply. Colour never stands for a person. */
+@Composable
+internal fun useByColor(r: Kitchen.Row): Color {
+    val d = r.daysLeft ?: return MaterialTheme.colorScheme.outlineVariant
+    return when {
+        d <= 0 -> Color(0xFFD93025)
+        d <= Kitchen.SOON_DAYS -> Color(0xFFF29900)
+        else -> Color(0xFF1E8E3E)
+    }
+}
+
+/**
+ * One row. [who] always names whose container a leftover is (the prepped-meals
+ * screen); otherwise only when everyone's show. [units] adds a container's weight.
+ */
+@Composable
+private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null, flashing: Boolean = false) {
+    val item = r.item
+    val counted = item.count != null
+    ListItem(
+        leadingContent = { Box(Modifier.size(12.dp).background(useByColor(r), CircleShape)) },
+        headlineContent = { Text(r.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            val parts = listOfNotNull(
+                // Whose it is, wherever more than this phone's own can show.
+                if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
+                units?.let { u -> item.portionGrams?.let { Measures.weight(it, u) + " each" } },
+                // In the use-soon and prepped lists the place isn't in a header.
+                if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true) item.location.title else null,
+                levelText(item.level),
+                r.useByText(),
+            )
+            Column {
+                Text(parts.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (item.restock || item.inProgress) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
+                    if (item.inProgress) Chip("In progress")
+                    if (item.restock) Chip("Regular")
+                }
+            }
+        },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.isLeftover) {
+                    // One-tap freeze or thaw for prepped meals.
+                    val to = if (item.location == StorageLocation.FREEZER) StorageLocation.FRIDGE else StorageLocation.FREEZER
+                    IconButton(onClick = { a.onMove(r, to) }) {
+                        Icon(if (to == StorageLocation.FREEZER) Icons.Outlined.AcUnit else Icons.Outlined.Kitchen, if (to == StorageLocation.FREEZER) "Freeze" else "Thaw in the fridge")
+                    }
+                }
+                if (counted && !item.inProgress) {
+                    IconButton(onClick = { a.onAdjust(r, -1.0) }, enabled = (item.count ?: 0.0) > 0) { Icon(Icons.Outlined.Remove, "One fewer") }
+                    Text(amountText(item) ?: "", style = MaterialTheme.typography.titleSmall)
+                    IconButton(onClick = { a.onAdjust(r, 1.0) }) { Icon(Icons.Outlined.Add, "One more") }
+                } else amountText(item)?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
+            }
+        },
+        colors = cardRowColors(),
+        modifier = Modifier.padding(horizontal = 4.dp).flash(flashing).clickable { a.onOpen(r) },
+    )
+}
+
+private fun levelText(level: StockLevel): String? = when (level) {
+    StockLevel.IN_STOCK -> null
+    StockLevel.OPENED -> "Opened"
+    StockLevel.LOW -> "Low"
+    StockLevel.OUT -> "Out"
+}
+
+private fun basisText(r: Kitchen.Row): String = when (r.useBy.basis) {
+    "given" -> "a date you gave"
+    "estimate" -> "someone's estimate"
+    "opened" -> "estimated from when it was opened"
+    "fridge", "freezer", "pantry" -> "estimated for ${r.useBy.category.label.lowercase()} in the ${r.useBy.basis}"
+    "unknown" -> "no date known"
+    else -> r.useBy.basis
+}
+
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnoted.batchwise.core.inventory.CheckQuestion?, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
+    val item = r.item
+    var moving by remember { mutableStateOf<StorageLocation?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(r.label, style = MaterialTheme.typography.titleLarge)
+            Text(
+                listOfNotNull(amountText(item), item.location.title, if (item.isLeftover) (if (r.shared) "Shared" else r.personName) else null).joinToString(" · "),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            r.useBy.hint?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            // The quick check that brought you here, answered with a tap.
+            question?.let { q ->
+                var asked by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { asked = true }
+                Column(
+                    Modifier.fillMaxWidth().flash(asked)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(q.question, style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KitchenCheck.answers(q).forEach { ans ->
+                            OutlinedButton(onClick = { onCommit("${q.name}: ${ans.label.lowercase()}", KitchenCheck.changes(q, ans, today)); onDismiss() }) { Text(ans.label) }
+                        }
+                    }
+                }
+            }
+
+            if (Kitchen.canSwitch(item)) {
+                val size = item.unitSize!!
+                val byWeight = Kitchen.tracksWeight(item)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (byWeight) "Tracked by weight" else "Counted in packs", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Packs of ${InventoryStock.fmt(size.amount)} ${size.unit.symbol}. " +
+                                if (byWeight) "Using some takes off what was used." else "Using part of one marks it opened.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = {
+                        Kitchen.switched(item)?.let { onCommit(if (byWeight) "Count ${item.name} in packs" else "Track ${item.name} by weight", listOf(Change.UpsertInventoryItem(it))) }
+                    }) { Text(if (byWeight) "Count packs" else "Track weight") }
+                }
+            }
+            if (!item.inProgress) {
+                Text("How much is left", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StockLevel.entries.forEach { lvl ->
+                        FilterChip(
+                            selected = item.level == lvl,
+                            onClick = { if (item.level != lvl) onCommit(Change.SetInventoryLevel(item.id, lvl, today, item.name).describe(), listOf(Change.SetInventoryLevel(item.id, lvl, today, item.name))) },
+                            label = { Text(levelText(lvl) ?: "In stock") },
+                        )
+                    }
+                }
+
+                Text("Use by", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r.useBy.date?.let { LocalDate.parse(it) }?.let { d -> Dates.day(d) + if (d.year != Dates.today().year) " ${d.year}" else "" } ?: "Not known")
+                        Text(basisText(r), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { picking = true }) { Text("Change") }
+                    if (item.expires != null) TextButton(onClick = {
+                        onCommit("Estimate when ${item.name} goes off", listOf(Change.SetInventoryExpiry(item.id, null, name = item.name)))
+                    }) { Text("Use estimate") }
+                }
+
+                Text("Move to", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StorageLocation.entries.filter { it != item.location }.forEach { loc ->
+                        OutlinedButton(onClick = {
+                            if ((item.count ?: 0.0) > 1.0) moving = loc
+                            else onCommit("Move ${r.label} to the ${loc.place}", listOf(Change.MoveInventory(item.id, loc, today, name = item.name)))
+                        }) {
+                            Text(when (loc) { StorageLocation.FREEZER -> "Freeze"; StorageLocation.FRIDGE -> if (item.location == StorageLocation.FREEZER) "Thaw in fridge" else "Fridge"; else -> loc.title })
+                        }
+                    }
+                }
+            }
+
+            if (!item.isLeftover) Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("A regular")
+                    Text("Goes on the shopping list when it's low or out", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(item.restock, { on -> onCommit(if (on) "Keep ${item.name} stocked" else "Stop restocking ${item.name}", listOf(Change.UpsertInventoryItem(item.copy(restock = on)))) })
+            }
+
+            HorizontalDivider()
+            TextButton(onClick = { confirmDelete = true }) { Text("Remove from the kitchen", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    moving?.let { to ->
+        MoveSomeDialog(r, to, onDismiss = { moving = null }) { n ->
+            moving = null
+            val all = n >= (item.count ?: 0.0)
+            onCommit(
+                "Move ${if (all) "" else InventoryStock.fmt(n) + " of "}${r.label} to the ${to.place}",
+                listOf(Change.MoveInventory(item.id, to, today, count = if (all) null else n, newId = if (all) null else Kitchen.newId(), name = item.name)),
+            )
+        }
+    }
+    if (picking) {
+        val initial = r.useBy.date?.let { LocalDate.parse(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+        val state = rememberDatePickerState(initialSelectedDateMillis = initial)
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    picking = false
+                    state.selectedDateMillis?.let { ms ->
+                        val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
+                        onCommit("${item.name}: use by $d", listOf(Change.SetInventoryExpiry(item.id, d, name = item.name)))
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) { DatePicker(state) }
+    }
+    if (confirmDelete) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Remove ${r.label}?") },
+        text = { Text("To say it's used up instead, mark it Out: it stays here so it can be restocked.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; onDismiss(); onCommit("Remove ${r.label}", listOf(Change.DeleteInventoryItem(item.id))) }) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+    )
+}
+
+/** How many units to freeze, thaw or move, defaulting to all of them. */
+@Composable
+private fun MoveSomeDialog(r: Kitchen.Row, to: StorageLocation, onDismiss: () -> Unit, onMove: (Double) -> Unit) {
+    val max = r.item.count ?: 1.0
+    var n by remember { mutableStateOf(max) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("How many to move to the ${to.place}?") },
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = { n = (n - 1).coerceAtLeast(1.0) }, enabled = n > 1) { Icon(Icons.Outlined.Remove, "Fewer") }
+                Text("${InventoryStock.fmt(n)} of ${InventoryStock.fmt(max)}", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = { n = (n + 1).coerceAtMost(max) }, enabled = n < max) { Icon(Icons.Outlined.Add, "More") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onMove(n) }) { Text("Move") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Units offered when adding by hand: counts first, since nobody needs to weigh anything. */
+/** Units to add in, the phone's measurement system first. */
+private fun addUnits(imperial: Boolean): List<MeasureUnit> {
+    val counts = listOf(MeasureUnit.ITEM, MeasureUnit.CAN)
+    val us = listOf(MeasureUnit.OZ, MeasureUnit.LB, MeasureUnit.FL_OZ)
+    val metric = listOf(MeasureUnit.G, MeasureUnit.KG, MeasureUnit.ML, MeasureUnit.L)
+    return counts + if (imperial) us + metric else metric + us
+}
+
+/** One block of the Add sheet: a rounded card with a small title. */
+@Composable
+private fun AddCard(title: String?, content: @Composable () -> Unit) {
+    androidx.compose.material3.Card(
+        Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            content()
+        }
+    }
+}
+
+/**
+ * Add something: what it is (typed or scanned), how much, and where (its
+ * usual place unless picked). Weights and volumes are kept as they are, so
+ * 24 oz of rice is 24 oz until some is used.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun AddItemSheet(scanned: Scanned?, onScan: () -> Unit, onDismiss: () -> Unit, onAdd: (Purchase) -> Unit) {
+    val imperial by rememberQuery { WeightUnits.of(store) == WeightUnits.OUNCES }
+    var name by rememberSaveable(scanned?.code) { mutableStateOf(scanned?.name.orEmpty()) }
+    var count by rememberSaveable { mutableStateOf("1") }
+    var unit by rememberSaveable { mutableStateOf(MeasureUnit.ITEM) }
+    var where by rememberSaveable { mutableStateOf<StorageLocation?>(null) }
+    val amount = count.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
+    val counted = unit.dimension == Dimension.COUNT
+    fun go() { if (name.isNotBlank() && amount != null) onAdd(Purchase(name.trim(), quantity = Quantity(amount, unit), location = where)) }
+    fun step(by: Double) {
+        val now = count.replace(',', '.').toDoubleOrNull() ?: 0.0
+        count = InventoryStock.fmt((now + by).coerceAtLeast(if (counted) 1.0 else 0.0))
+    }
+    val field = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Add to the kitchen", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
+
+            AddCard(null) {
+                OutlinedTextField(
+                    name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, shape = field,
+                    placeholder = { Text("What is it? Rice, milk, black beans…") },
+                    trailingIcon = { IconButton(onClick = onScan) { Icon(Icons.Outlined.QrCodeScanner, "Scan a barcode") } },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                )
+                scanned?.let { s ->
+                    Text(
+                        when {
+                            s.known != null || s.product != null -> "Scanned ${s.code}" + (s.product?.quantityText?.let { " · $it" } ?: "")
+                            s.offline -> "Couldn't look up ${s.code} without a connection. Name it and it's remembered."
+                            else -> "Open Food Facts doesn't know ${s.code}. Name it and it's remembered."
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            AddCard(if (counted) "How many" else "How much") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.FilledTonalIconButton(onClick = { step(if (counted) -1.0 else -1.0) }) { Icon(Icons.Outlined.Remove, "Less") }
+                    OutlinedTextField(
+                        count, { count = it }, Modifier.weight(1f), singleLine = true, shape = field,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                        suffix = { Text(if (unit == MeasureUnit.ITEM) "" else unit.symbol) },
+                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = ImeAction.Done),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { go() }),
+                    )
+                    androidx.compose.material3.FilledTonalIconButton(onClick = { step(1.0) }) { Icon(Icons.Outlined.Add, "More") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    addUnits(imperial == true).forEach { u ->
+                        FilterChip(unit == u, { unit = u }, label = { Text(if (u == MeasureUnit.ITEM) "items" else u.symbol) })
+                    }
+                }
+            }
+
+            AddCard("Where") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(where == null, { where = null }, label = { Text("Usual place") })
+                    StorageLocation.entries.forEach { loc -> FilterChip(where == loc, { where = loc }, label = { Text(loc.title) }) }
+                }
+            }
+
+            Text(
+                "Dated today. How long it keeps is estimated from what it is and where it goes.",
+                Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            androidx.compose.material3.Button(
+                onClick = ::go, enabled = name.isNotBlank() && amount != null,
+                modifier = Modifier.fillMaxWidth().height(52.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
+            ) { Text("Add") }
+        }
+    }
+}
+
+/**
+ * Drink pairings: off unless turned on, and alcohol only with its own switch.
+ * Both are this phone's, so they suit whoever uses it.
+ */
+@Composable
+internal fun DrinkSettings() {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val state by rememberQuery { Triple(io.github.wellnoted.batchwise.data.Drinks.on(store), io.github.wellnoted.batchwise.data.Drinks.alcoholSetting(store), io.github.wellnoted.batchwise.data.Drinks.personAvoidsAlcohol(store)) }
+    val (on, alcohol, avoids) = state ?: return
+    ListItem(
+        headlineContent = { Text("Drink pairings") },
+        supportingContent = { Text("On this phone. Suggests a drink to go with a recipe.") },
+        trailingContent = { Switch(on, { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setOn(c.store, v) } }) },
+    )
+    if (on) ListItem(
+        headlineContent = { Text("Include alcoholic drinks") },
+        supportingContent = { Text(if (avoids) "Off, because this phone's person avoids alcohol." else "Off, only coffee, tea, juice and other non-alcoholic drinks are suggested.") },
+        trailingContent = { Switch(alcohol && !avoids, { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setAlcohol(c.store, v) } }, enabled = !avoids) },
+    )
+}
+
+/** "Show everyone's leftovers": a per-phone setting for whoever does the main cooking. */
+@Composable
+internal fun ShowEveryonesLeftoversSetting() {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val on by rememberQuery { Kitchen.showEveryone(store) }
+    ListItem(
+        headlineContent = { Text("Show everyone's leftovers") },
+        supportingContent = { Text("On this phone. Off, the kitchen shows only this phone's person's prepped meals and shared ones. For whoever does the main cooking.") },
+        trailingContent = { Switch(on == true, { v -> scope.launch(Dispatchers.IO) { Kitchen.setShowEveryone(c.store, v) } }) },
+    )
+}

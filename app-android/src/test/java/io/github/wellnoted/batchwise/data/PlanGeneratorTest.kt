@@ -1,6 +1,10 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.planning.PlanRequest
+import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
@@ -68,5 +72,38 @@ class PlanGeneratorTest {
         // The generator reads them from the household: the mushroom dish is left out.
         val plan = PlanGenerator.generate(store, catalog, PlanRequest(listOf("2026-10-26"), listOf("dinner"), mapOf("a" to listOf("dinner")), portionsPerCook = 1))
         assertEquals("m1", plan.chunks.single().recipeId)
+    }
+
+    @Test
+    fun whatGoesOffSoonPicksTheRecipeThatUsesIt() {
+        val (store, catalog) = setup()
+        store.commit("Beans", listOf(Change.UpsertRecipe(Recipe("m3", "Bean rice", 2.0, listOf(
+            RecipeIngredient("Black beans", "usda:8", 300.0, MeasureUnit.G, role = Role.PROTEIN),
+            RecipeIngredient("White rice, cooked", "usda:2", 300.0, MeasureUnit.G, role = Role.CARB),
+        ), tags = setOf("meal:main")))))
+        store.commit("Kitchen", listOf(Change.UpsertInventoryItem(InventoryItem(
+            "beans", "Black beans", foodId = "usda:8", quantity = Quantity(1.0, MeasureUnit.CAN), location = StorageLocation.FRIDGE,
+            level = StockLevel.OPENED, opened = "2026-10-24", added = "2026-10-20", expires = "2026-10-27",
+        ))))
+        val req = PlanRequest(listOf("2026-10-27"), listOf("dinner"), mapOf("a" to listOf("dinner")), portionsPerCook = 1, seed = 3)
+        val chunk = PlanGenerator.generate(store, catalog, req, today = "2026-10-26").chunks.single()
+        assertEquals("m3", chunk.recipeId)
+        assertEquals(listOf("Black beans"), chunk.usesUp)
+        // Without the kitchen it's just a pick among equals.
+        assertTrue(PlanGenerator.generate(store, catalog, req.copy(useInventory = false), today = "2026-10-26").chunks.single().usesUp.isEmpty())
+    }
+
+    @Test
+    fun aPlanOfOnlyLeftoversStillSaves() {
+        val (store, catalog) = setup()
+        store.commit("Box", listOf(Change.UpsertInventoryItem(InventoryItem(
+            "box", "Chicken rice", recipeId = "m1", personId = "a", quantity = Quantity(2.0, MeasureUnit.ITEM), location = StorageLocation.FRIDGE, added = "2026-10-25",
+        ))))
+        val req = PlanRequest(listOf("2026-10-26", "2026-10-27"), listOf("dinner"), mapOf("a" to listOf("dinner")), portionsPerCook = 2, seed = 1, useLeftovers = true)
+        val plan = PlanGenerator.generate(store, catalog, req, today = "2026-10-26")
+        assertTrue(plan.leftovers.isNotEmpty(), plan.toString())
+        val onlyLeftovers = plan.copy(chunks = emptyList())
+        assertTrue(PlanGenerator.save(store, onlyLeftovers) != null, "entries(), not chunks, decide whether there's anything to save")
+        assertEquals(plan.leftovers.size, store.planEntries("2026-10-26", "2026-10-27").size)
     }
 }

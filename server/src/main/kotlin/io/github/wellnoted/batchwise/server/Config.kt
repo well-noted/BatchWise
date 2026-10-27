@@ -32,6 +32,12 @@ data class Config(
     val maxImageBytes: Int = DEFAULT_MAX_IMAGE_BYTES,
     /** Look barcodes up on Open Food Facts (only the barcode is sent). */
     val barcodeLookups: Boolean = true,
+    /**
+     * The tools `/mcp` offers, by name, or null for all of them. `mobile` stands for
+     * the phone set that `/mcp/mobile` always serves. Fewer tools mean smaller
+     * tool lists for every turn of a remote assistant.
+     */
+    val mcpTools: Set<String>? = null,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -54,6 +60,7 @@ data class Config(
             assistant = AssistantConfig.fromEnv(env),
             maxImageBytes = env["BATCHWISE_MAX_IMAGE_BYTES"]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_MAX_IMAGE_BYTES,
             barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
+            mcpTools = env["BATCHWISE_MCP_TOOLS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet().takeIf { it.isNotEmpty() },
         )
     }
 }

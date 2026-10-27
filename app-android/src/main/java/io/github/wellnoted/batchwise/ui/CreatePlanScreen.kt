@@ -99,6 +99,8 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
     var keepExisting by rememberSaveable { mutableStateOf(true) }
     var favoritesFirst by rememberSaveable { mutableStateOf(true) }
     var quickOnly by rememberSaveable { mutableStateOf(false) }
+    var useInventory by rememberSaveable { mutableStateOf(true) }
+    var useLeftovers by rememberSaveable { mutableStateOf(false) }
     val dislikes = remember { mutableStateListOf<String>() }
     var seed by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
     var plan by remember { mutableStateOf<GeneratedPlan?>(null) }
@@ -116,7 +118,10 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
         occasions.addAll(last?.occasions?.filter { o -> dayOccasions.any { it.first == o } } ?: dayOccasions.map { it.first }.filter { it in setOf("lunch", "dinner") })
         members.forEach { p -> people[p.id] = (last?.people?.get(p.id)?.toSet() ?: occasions.toSet()) }
         (0L..6L).map { thisMonday.plusWeeks(1).plusDays(it).toString() }.forEach(days::add)
-        last?.let { portions = it.portionsPerCook.toFloat(); keepExisting = it.keepExisting; favoritesFirst = it.favoritesFirst; quickOnly = it.maxPrepMinutes != null }
+        last?.let {
+            portions = it.portionsPerCook.toFloat(); keepExisting = it.keepExisting; favoritesFirst = it.favoritesFirst; quickOnly = it.maxPrepMinutes != null
+            useInventory = it.useInventory; useLeftovers = it.useLeftovers
+        }
         dislikes.addAll(savedDislikes)
     }
 
@@ -124,6 +129,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
         days.sorted(), dayOccasions.map { it.first }.filter { it in occasions },
         people.filterValues { it.isNotEmpty() }.mapValues { (_, os) -> os.filter { it in occasions } }.filterValues { it.isNotEmpty() },
         portions.roundToInt(), keepExisting, favoritesFirst, if (quickOnly) 30 else null, seed,
+        useInventory = useInventory, useLeftovers = useLeftovers,
     )
     fun generate() = scope.launch {
         plan = null
@@ -153,7 +159,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                 PlanStep.PEOPLE -> "$eaters ${if (eaters == 1) "person" else "people"}" to (eaters > 0)
                 PlanStep.BATCH -> portionsLabel(portions.roundToInt()) to true
                 PlanStep.TOUCHES -> "Work that magic" to true
-                PlanStep.PREVIEW -> "Add to my plan" to (plan?.chunks?.isNotEmpty() == true)
+                PlanStep.PREVIEW -> "Add to my plan" to (plan?.entries()?.isNotEmpty() == true)
             }
             Button(
                 enabled = enabled,
@@ -162,7 +168,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                     else plan?.let { p ->
                         scope.launch {
                             val undo = withContext(Dispatchers.IO) { PlanGenerator.save(c.store, p) }
-                            UndoBus.offer("Planned ${p.chunks.size} recipes", undo)
+                            UndoBus.offer(p.summary().removePrefix("Create plan: ").replaceFirstChar { it.uppercase() }, undo)
                             onDone()
                         }
                     }
@@ -295,6 +301,10 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                         ToggleRow("Favourites first", favoritesFirst) { favoritesFirst = it }
                         HorizontalDivider()
                         ToggleRow("Quick recipes only (30 min or less)", quickOnly) { quickOnly = it }
+                        HorizontalDivider()
+                        ToggleRow("Use up what's in the kitchen", useInventory) { useInventory = it }
+                        HorizontalDivider()
+                        ToggleRow("Eat up leftovers first", useLeftovers) { useLeftovers = it }
                     }
                 }
 
@@ -311,11 +321,12 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             (dayOccasions.firstOrNull { it.first == ch.occasionId }?.second ?: ch.occasionId) + " · " +
-                                                ch.days.joinToString { Dates.day(Dates.parse(it)) },
+                                                ch.days.joinToString { Dates.day(Dates.parse(it)) } + if (ch.fresh) " · made fresh" else "",
                                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                         )
                                         Text(ch.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         AvatarStack(ch.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, 20)
+                                        if (ch.usesUp.isNotEmpty()) Text("Uses up " + ch.usesUp.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                                 Row(Modifier.padding(start = 8.dp, bottom = 4.dp)) {
@@ -333,6 +344,25 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                         }
                                     }) { Text("Swap") }
                                     TextButton(onClick = { plan = p.copy(chunks = p.chunks.filterIndexed { j, _ -> j != i }) }) { Text("Remove") }
+                                }
+                            }
+                        }
+                        if (p.leftovers.isNotEmpty()) {
+                            Text("From leftovers", style = MaterialTheme.typography.titleMedium)
+                            p.leftovers.forEachIndexed { i, lo ->
+                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        RecipeThumb(lo.recipeId?.let { images[it] }, 40)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                (dayOccasions.firstOrNull { it.first == lo.occasionId }?.second ?: lo.occasionId) + " · " + Dates.day(Dates.parse(lo.date)),
+                                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(lo.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            AvatarStack(lo.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, 20)
+                                        }
+                                        TextButton(onClick = { plan = p.copy(leftovers = p.leftovers.filterIndexed { j, _ -> j != i }) }) { Text("Remove") }
+                                    }
                                 }
                             }
                         }

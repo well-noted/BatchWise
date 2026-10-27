@@ -78,6 +78,7 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
+import io.github.wellnoted.batchwise.core.record.MealRecords
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
@@ -89,6 +90,7 @@ import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.server.PlanPreview
 import io.github.wellnoted.batchwise.server.MatchReport
+import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.server.UnmappedFood
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import kotlin.math.roundToLong
@@ -109,16 +111,41 @@ import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import io.github.wellnoted.batchwise.server.web.principal
 import io.github.wellnoted.batchwise.server.web.today
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.install
+import io.ktor.server.application.pluginOrNull
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.header
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.modelcontextprotocol.kotlin.sdk.server.DnsRebindingProtection
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
-import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
+import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
+import io.modelcontextprotocol.kotlin.sdk.server.StreamableHttpServerTransport
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.ListToolsRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ListToolsResult
+import io.modelcontextprotocol.kotlin.sdk.types.McpJson
+import io.modelcontextprotocol.kotlin.sdk.types.Method
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import io.modelcontextprotocol.kotlin.sdk.types.ToolAnnotations
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -139,6 +166,9 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.UUID
+
+/** The most meals one set_meals call takes: a month of several meals a day for a household. */
+private const val MAX_MEALS = 200
 
 private const val INSTRUCTIONS = """
 BatchWise is a household meal-prep planner. Use these tools to read and change its recipes, meal plan, inventory and shopping lists.
@@ -162,6 +192,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
+- When the user says which meals they want on several days ("tacos Monday, pasta Tuesday…"), set them all with one set_meals call, never one set_meal per meal.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
 - To talk someone through cooking several planned recipes at once, use prep_session.
 - A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep. When the user says a recipe is made to order, cooked on the day, or not something they prep ahead, mark it with set_recipe_prep prep=fresh. Don't batch a fresh recipe when planning: create_plan already gives it one day per cook, so don't stretch it over days with set_meal or swap_plan_chunk either. Prep sessions leave fresh recipes out, and record_cooking never boxes them for later days.
@@ -171,6 +202,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Drink pairings (set_recipe_pairings) are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Give each one serving_ml, abv and kcal for one drink, your best estimate: a drink is counted by its calories and its alcohol, not by macros.
 - A mixed drink is tied to a drink recipe, so its nutrition counts (a bloody mary with bacon has protein): search_recipes with category drink for a close match first; if there's none, save one with save_recipe, category drink, ingredients linked to foods so it draws on the inventory, then pair it by its recipe_id.
 - Drinks on the day: add_drink puts a drink on the plan as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). Each person records how many they had with set_drink_count, for themselves only; get_drinks shows drinks, counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
+- "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten and drinks they counted, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
 - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
@@ -196,8 +228,11 @@ private class ToolDef(
     val required: List<String> = emptyList(),
     /** Its results depend on the food database, so they carry a warning when it's missing. */
     val needsFoods: Boolean = false,
-    val handler: suspend (Args) -> JsonElement,
+    val handler: suspend Caller.(Args) -> JsonElement,
 )
+
+/** Who a tool call runs for. Tools are built once at startup, so the caller arrives with each call. */
+private class Caller(val p: Principal)
 
 private class Args(private val o: JsonObject) {
     fun str(k: String): String = strOrNull(k) ?: throw ToolInputException("'$k' is required")
@@ -245,52 +280,186 @@ private fun drinkFrom(a: Args, name: String? = null): DrinkPairing {
 private fun JsonObjectBuilder.stringArray(name: String, description: String) =
     putJsonObject(name) { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", description) }
 
-object BatchWiseMcp {
+/** A tool with its MCP description built once, at startup. */
+private class BuiltTool(val def: ToolDef, val tool: Tool) {
+    fun visibleTo(p: Principal) = def.domain == null || p.can(def.domain, def.access)
+}
 
-    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config, images: ImageStore? = null) {
-        app.mcpStatelessStreamableHttp(
-            path = "/mcp",
-            enableDnsRebindingProtection = config.dnsRebindingProtection,
-            allowedHosts = config.allowedHosts,
-        ) {
-            // The /mcp intercept has already authenticated this call.
-            server(call.principal, service, fetcher, images)
+/**
+ * A fixed set of tools, built once and shared by every request.
+ *
+ * MCP over stateless HTTP serves each POST with a fresh session, and the SDK's
+ * [Server] re-registers tools and starts a list-changed notification job for each
+ * one. Nothing here changes after startup and a stateless client can't receive
+ * notifications anyway, so each request gets a bare [ServerSession] that answers
+ * from this list instead.
+ */
+private class McpToolset(private val service: BatchWiseService, private val byName: Map<String, BuiltTool>) {
+    val names: Set<String> get() = byName.keys
+
+    /** Only the named tools. Unknown names are ignored. */
+    fun only(names: Set<String>) = McpToolset(service, byName.filterKeys { it in names })
+
+    /** Answers one stateless MCP POST and closes its session before returning, so nothing outlives the response. */
+    suspend fun serve(call: ApplicationCall, principal: Principal) {
+        val transport = StreamableHttpServerTransport(StreamableHttpServerTransport.Configuration(enableJsonResponse = true))
+        transport.setSessionIdGenerator(null)
+        val session = ServerSession(SERVER_INFO, SERVER_OPTIONS, INSTRUCTIONS.trim() + (service.foodDatabaseWarning?.let { "\n\nWARNING: $it" } ?: ""))
+        session.setRequestHandler<ListToolsRequest>(Method.Defined.ToolsList) { _, _ ->
+            ListToolsResult(tools = byName.values.filter { it.visibleTo(principal) }.map { it.tool }, nextCursor = null)
+        }
+        session.setRequestHandler<CallToolRequest>(Method.Defined.ToolsCall) { request, _ -> call(principal, request) }
+        session.connect(transport)
+        try {
+            transport.handleRequest(null, call)
+        } finally {
+            session.close()
         }
     }
 
-    /** Builds an MCP server exposing only the tools this principal's scopes allow. */
-    fun server(principal: Principal, service: BatchWiseService, fetcher: PageFetcher, images: ImageStore? = null): Server {
-        val server = Server(
-            Implementation(name = "batchwise", version = "0.1.0"),
-            ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
-            instructionsProvider = { INSTRUCTIONS.trim() + (service.foodDatabaseWarning?.let { "\n\nWARNING: $it" } ?: "") },
+    private suspend fun call(principal: Principal, request: CallToolRequest): CallToolResult {
+        val t = byName[request.params.name]?.takeIf { it.visibleTo(principal) }?.def
+            ?: return CallToolResult(content = listOf(TextContent("Tool ${request.params.name} not found")), isError = true)
+        return try {
+            val out = t.handler(Caller(principal), Args(request.arguments ?: JsonObject(emptyMap())))
+            val warning = if (t.needsFoods) service.foodDatabaseWarning else null
+            CallToolResult(
+                content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
+                    listOfNotNull(warning?.let { TextContent("Warning: $it") }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
+        }
+    }
+
+    companion object {
+        private val SERVER_INFO = Implementation(name = "batchwise", version = "0.1.0")
+        private val SERVER_OPTIONS = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false)))
+
+        fun of(service: BatchWiseService, defs: List<ToolDef>) = McpToolset(
+            service,
+            defs.associate { t ->
+                t.name to BuiltTool(
+                    t,
+                    Tool(
+                        name = t.name,
+                        description = t.description,
+                        inputSchema = ToolSchema(properties = buildJsonObject(t.schema), required = t.required),
+                        annotations = ToolAnnotations(readOnlyHint = t.readOnly),
+                    ),
+                )
+            },
         )
-        for (t in tools(principal, service, fetcher, images)) {
-            if (t.domain != null && !principal.can(t.domain, t.access)) continue
-            server.addTool(
-                name = t.name,
-                description = t.description,
-                inputSchema = ToolSchema(properties = buildJsonObject(t.schema), required = t.required),
-                toolAnnotations = ToolAnnotations(readOnlyHint = t.readOnly),
-            ) { request ->
-                try {
-                    val out = t.handler(Args(request.arguments ?: JsonObject(emptyMap())))
-                    val warning = if (t.needsFoods) service.foodDatabaseWarning else null
-                    CallToolResult(
-                        content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
-                            listOfNotNull(warning?.let { TextContent("Warning: $it") }),
-                    )
-                } catch (e: Exception) {
-                    CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
+    }
+}
+
+object BatchWiseMcp {
+    /**
+     * What `/mcp/mobile` serves: inventory, meal planning, recipe search and the
+     * shopping list. Phone assistants pay for every tool schema on every turn, and
+     * these cover what people ask them for.
+     */
+    val MOBILE_TOOLS = setOf(
+        "get_household", "search_recipes", "get_recipe",
+        "get_plan", "set_meal", "set_meals", "set_portion", "create_plan", "swap_plan_chunk", "remove_meal",
+        "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory",
+        "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "mark_eaten", "thaw_plan",
+        "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
+    )
+
+    /**
+     * Serves `/mcp` (every tool, or [Config.mcpTools]) and `/mcp/mobile` ([MOBILE_TOOLS])
+     * over stateless Streamable HTTP. Tools are built here, once, not per request.
+     */
+    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config, images: ImageStore? = null) {
+        val all = McpToolset.of(service, tools(service, fetcher, images))
+        val main = config.mcpTools?.let { names ->
+            val wanted = names.flatMap { if (it == "mobile") MOBILE_TOOLS else setOf(it) }.toSet()
+            (wanted - all.names).takeIf { it.isNotEmpty() }?.let { app.environment.log.warn("BATCHWISE_MCP_TOOLS names unknown tools: {}", it.sorted()) }
+            all.only(wanted)
+        } ?: all
+        val mobile = all.only(MOBILE_TOOLS)
+        app.environment.log.info("MCP ready: {} tools on /mcp, {} on /mcp/mobile", main.names.size, mobile.names.size)
+
+        if (app.pluginOrNull(ContentNegotiation) == null) app.install(ContentNegotiation) { json(McpJson) }
+        app.routing {
+            route("/mcp") {
+                if (config.dnsRebindingProtection) install(DnsRebindingProtection) { allowedHosts = config.allowedHosts }
+                // The /mcp intercept has already authenticated these calls.
+                post { main.serve(call, call.principal) }
+                get { call.rejectUnsupportedMethod() }
+                delete { call.rejectUnsupportedMethod() }
+                route("/mobile") {
+                    post { mobile.serve(call, call.principal) }
+                    get { call.rejectUnsupportedMethod() }
+                    delete { call.rejectUnsupportedMethod() }
                 }
             }
         }
-        return server
     }
 
-    private fun tools(p: Principal, service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
-        suspend fun submit(summary: String, vararg changes: Change) =
+    /** Stateless MCP has no SSE stream to open and no session to delete. */
+    private suspend fun ApplicationCall.rejectUnsupportedMethod() {
+        response.header(HttpHeaders.Allow, HttpMethod.Post.value)
+        respondText(
+            """{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Method not allowed."}}""",
+            ContentType.Application.Json, HttpStatusCode.MethodNotAllowed,
+        )
+    }
+
+    private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
+        suspend fun Caller.submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
+
+        // What set_meal takes, and set_meals takes for each meal.
+        val mealFields: JsonObjectBuilder.() -> Unit = {
+            prop("date", "string", "yyyy-MM-dd")
+            prop("occasion", "string", "Occasion id, e.g. lunch")
+            stringArray("people", "Person ids eating this")
+            prop("recipe_id", "string", "Cook this recipe")
+            prop("external_name", "string", "Or: an outside meal")
+            prop("kcal", "number", "Estimated kcal for external_name")
+            prop("protein_g", "number", "Estimated protein")
+            prop("carbs_g", "number", "Estimated carbs")
+            prop("fat_g", "number", "Estimated fat")
+            prop("skip", "boolean", "Or: nobody eats at this occasion")
+            prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
+            prop("note", "string", "Optional note")
+            prop("eaten", "boolean", "They've already had it (default false)")
+        }
+
+        fun mealEntry(a: Args): PlanEntry {
+            val people = a.strings("people").sorted().ifEmpty { throw ToolInputException("people is required") }
+            val chosen = listOfNotNull(a.strOrNull("recipe_id"), a.strOrNull("external_name"), a.bool("skip")?.takeIf { it }?.toString())
+            if (chosen.size != 1) throw ToolInputException("give exactly one of recipe_id, external_name, skip")
+            val source = when {
+                a.strOrNull("recipe_id") != null -> MealSource.FromRecipe(service.recipe(a.str("recipe_id")).id)
+                a.strOrNull("external_name") != null -> MealSource.External(
+                    a.str("external_name"),
+                    a.num("kcal")?.let { Nutrients(kcal = it, proteinG = a.num("protein_g") ?: 0.0, carbsTotalG = a.num("carbs_g") ?: 0.0, fatG = a.num("fat_g") ?: 0.0) },
+                )
+                else -> MealSource.Skip
+            }
+            if (a.bool("eaten") == true && source == MealSource.Skip) throw ToolInputException("a skipped meal can't be eaten")
+            val date = a.str("date")
+            val occasion = a.str("occasion")
+            return PlanEntry(
+                id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
+                attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
+            )
+        }
+
+        // The meals, then for those already had (eaten=true) the eaten marks: a recipe meal also counts as cooked that day.
+        fun mealChanges(meals: List<Pair<PlanEntry, Boolean>>): List<Change> {
+            val sets = meals.map { (e, _) -> Change.UpsertPlanEntry(e) }
+            var state = sets.fold(service.snapshot) { acc, c -> c.apply(acc) }
+            val ate = meals.filter { it.second }.flatMap { (e, _) ->
+                markEatenChanges(state, e, e.attendees.map { it.personId }, true).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
+            }
+            return sets + ate
+        }
 
         return listOf(
             ToolDef(
@@ -629,6 +798,29 @@ object BatchWiseMcp {
                 ApiJson.encodeToJsonElement(DrinksView.serializer(), service.drinks(from, a.strOrNull("to") ?: from))
             },
             ToolDef(
+                "export_meal_record",
+                "What one person ate and drank between two dates, for a doctor or dietitian to read: each meal marked eaten (and outside meals logged with nutrition) " +
+                    "with its amounts for that person's portion and its nutrients, each drink they counted, day totals against their targets, and estimates flagged. " +
+                    "Meals only planned are left out and counted. The format is versioned (batchwise-meal-record v1) and described in docs/meal-record-format.md. " +
+                    "Give the JSON as it is; don't summarise it unless asked.",
+                Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
+                schema = {
+                    prop("person_id", "string", "Whose record (get_household lists people)")
+                    prop("from", "string", "yyyy-MM-dd, first day")
+                    prop("to", "string", "yyyy-MM-dd, last day, inclusive (default = from; at most 366 days)")
+                    prop("format", "string", "json (default) or csv: one row per meal or drink, without ingredients")
+                },
+                required = listOf("person_id", "from"),
+            ) { a ->
+                val from = a.str("from")
+                val record = service.mealRecord(a.str("person_id"), from, a.strOrNull("to") ?: from)
+                when (a.strOrNull("format")?.lowercase() ?: "json") {
+                    "json" -> MealRecords.json.parseToJsonElement(MealRecords.toJson(record))
+                    "csv" -> buildJsonObject { put("format", "csv"); put("csv", MealRecords.toCsv(record)) }
+                    else -> throw ToolInputException("format is json or csv")
+                }
+            },
+            ToolDef(
                 "set_recipe_prep",
                 "Say how a recipe is made: bulk (the default: cooked once and eaten over several days, so prep sessions cook it ahead and cooking boxes later days) " +
                     "or fresh (made each time it's eaten, never ahead, like a fried egg on toast). Use fresh when the user says a recipe is made to order, cooked on the day, or not prepped ahead. " +
@@ -864,46 +1056,63 @@ object BatchWiseMcp {
             ToolDef(
                 "set_meal",
                 "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. It replaces any existing entry for the same date, occasion and people. " +
-                    "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list.",
+                    "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list. " +
+                    "For more than one meal, use set_meals.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
-                schema = {
-                    prop("date", "string", "yyyy-MM-dd")
-                    prop("occasion", "string", "Occasion id, e.g. lunch")
-                    stringArray("people", "Person ids eating this")
-                    prop("recipe_id", "string", "Cook this recipe")
-                    prop("external_name", "string", "Or: an outside meal")
-                    prop("kcal", "number", "Estimated kcal for external_name")
-                    prop("protein_g", "number", "Estimated protein")
-                    prop("carbs_g", "number", "Estimated carbs")
-                    prop("fat_g", "number", "Estimated fat")
-                    prop("skip", "boolean", "Or: nobody eats at this occasion")
-                    prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
-                    prop("note", "string", "Optional note")
-                    prop("eaten", "boolean", "They've already had it (default false)")
-                },
+                schema = mealFields,
                 required = listOf("date", "occasion", "people"),
             ) { a ->
-                val people = a.strings("people").sorted().ifEmpty { throw ToolInputException("people is required") }
-                val chosen = listOfNotNull(a.strOrNull("recipe_id"), a.strOrNull("external_name"), a.bool("skip")?.takeIf { it }?.toString())
-                if (chosen.size != 1) throw ToolInputException("give exactly one of recipe_id, external_name, skip")
-                val source = when {
-                    a.strOrNull("recipe_id") != null -> MealSource.FromRecipe(service.recipe(a.str("recipe_id")).id)
-                    a.strOrNull("external_name") != null -> MealSource.External(
-                        a.str("external_name"),
-                        a.num("kcal")?.let { Nutrients(kcal = it, proteinG = a.num("protein_g") ?: 0.0, carbsTotalG = a.num("carbs_g") ?: 0.0, fatG = a.num("fat_g") ?: 0.0) },
-                    )
-                    else -> MealSource.Skip
+                val entry = mealEntry(a)
+                val changes = mealChanges(listOf(entry to (a.bool("eaten") == true)))
+                buildJsonObject { put("entryId", entry.id); put("result", submit("Set ${entry.occasionId} on ${entry.date}", *changes.toTypedArray())) }
+            },
+            ToolDef(
+                "set_meals",
+                "Set many meals in one change, such as the dinners the user lists for the week. Each meal takes set_meal's fields and replaces any existing entry for its date, occasion and people. " +
+                    "people at the top is used for every meal that doesn't list its own. Every meal is checked first: if any is wrong, nothing is set and the error names it. " +
+                    "Use this instead of calling set_meal once per meal. To have BatchWise pick the recipes, use create_plan.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("meals") {
+                        put("type", "array")
+                        put("description", "The meals, at most $MAX_MEALS")
+                        putJsonObject("items") {
+                            put("type", "object")
+                            putJsonObject("properties", mealFields)
+                            putJsonArray("required") { add(JsonPrimitive("date")); add(JsonPrimitive("occasion")) }
+                        }
+                    }
+                    stringArray("people", "Person ids for the meals that don't list their own")
+                },
+                required = listOf("meals"),
+            ) { a ->
+                val meals = a.array("meals")?.takeIf { it.isNotEmpty() } ?: throw ToolInputException("'meals' is required")
+                if (meals.size > MAX_MEALS) throw ToolInputException("at most $MAX_MEALS meals at a time, got ${meals.size}")
+                val people = a.all["people"]
+                val parsed = meals.mapIndexed { i, el ->
+                    val o = el as? JsonObject ?: throw ToolInputException("meal ${i + 1} is not an object")
+                    val withPeople = if (o["people"] == null && people != null) JsonObject(o + ("people" to people)) else o
+                    try {
+                        mealEntry(Args(withPeople)) to ((o["eaten"] as? JsonPrimitive)?.booleanOrNull == true)
+                    } catch (e: Exception) {
+                        val what = listOfNotNull((o["date"] as? JsonPrimitive)?.contentOrNull, (o["occasion"] as? JsonPrimitive)?.contentOrNull).joinToString(" ")
+                        val why = if (e is NotFoundException) "no ${e.message}" else e.message
+                        throw ToolInputException("meal ${i + 1}${if (what.isEmpty()) "" else " ($what)"}: $why")
+                    }
                 }
-                val date = a.str("date")
-                val occasion = a.str("occasion")
-                val entry = PlanEntry(
-                    id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
-                    attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
-                )
-                if (a.bool("eaten") == true && source == MealSource.Skip) throw ToolInputException("a skipped meal can't be eaten")
-                val set = Change.UpsertPlanEntry(entry)
-                val ate = if (a.bool("eaten") == true) markEatenChanges(set.apply(service.snapshot), entry, people, true) else emptyList()
-                buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", set, *ate.toTypedArray())) }
+                val eaten = parsed.associate { (e, had) -> e.id to had }
+                val entries = parsed.map { it.first }
+                entries.groupBy { it.id }.values.firstOrNull { it.size > 1 }?.first()?.let { e ->
+                    throw ToolInputException("${e.occasionId} on ${e.date} for ${e.attendees.joinToString { it.personId }} is in meals more than once")
+                }
+                val dates = entries.map { it.date }.sorted()
+                val span = if (dates.first() == dates.last()) dates.first() else "${dates.first()} to ${dates.last()}"
+                buildJsonObject {
+                    putJsonArray("entries") {
+                        entries.forEach { e -> addJsonObject { put("date", e.date); put("occasion", e.occasionId); put("entryId", e.id) } }
+                    }
+                    put("result", submit("Set ${entries.size} meal${if (entries.size == 1) "" else "s"}, $span", *mealChanges(entries.map { it to (eaten[it.id] == true) }).toTypedArray()))
+                }
             },
             ToolDef(
                 "set_portion",

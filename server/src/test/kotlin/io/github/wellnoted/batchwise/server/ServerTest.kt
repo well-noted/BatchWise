@@ -28,10 +28,14 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -94,8 +98,8 @@ class ServerTest {
         }
     }
 
-    private suspend fun HttpClient.mcp(token: String, method: String, params: String = "{}", id: Int = 1): JsonObject {
-        val r = post("/mcp") {
+    private suspend fun HttpClient.mcp(token: String, method: String, params: String = "{}", id: Int = 1, path: String = "/mcp"): JsonObject {
+        val r = post(path) {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
             header("Accept", "application/json, text/event-stream")
@@ -105,8 +109,14 @@ class ServerTest {
         }
         val text = r.bodyAsText()
         assertEquals(HttpStatusCode.OK, r.status, text)
+        // A whole JSON body with its length, so proxies don't wait on an open stream.
+        assertEquals(text.toByteArray().size.toString(), r.headers[HttpHeaders.ContentLength], "Content-Length")
+        assertEquals(null, r.headers[HttpHeaders.TransferEncoding])
         return Json.parseToJsonElement(text).jsonObject
     }
+
+    private suspend fun HttpClient.toolNames(token: String, path: String = "/mcp") =
+        mcp(token, "tools/list", path = path)["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
 
     private suspend fun HttpClient.tool(token: String, name: String, args: String): String {
         val res = mcp(token, "tools/call", """{"name":"$name","arguments":$args}""")
@@ -175,6 +185,46 @@ class ServerTest {
         val swap = client.tool(agentToken, "set_meal", """{"date":"2026-10-19","occasion":"lunch","people":["thomas"],"external_name":"McDonald's","kcal":900}""")
         assertTrue(swap.contains("proposed"), swap)
         assertTrue(client.tool(agentToken, "list_my_proposals", "{}").contains("pending"))
+    }
+
+    @Test
+    fun mcpServesParallelRequestsFromOneToolList() = withServer {
+        val lists = coroutineScope { (1..20).map { async { client.toolNames(if (it % 2 == 0) agentToken else readerToken) } }.awaitAll() }
+        assertEquals(1, lists.filterIndexed { i, _ -> i % 2 == 1 }.toSet().size, "every agent request sees the same tools")
+        assertEquals(1, lists.filterIndexed { i, _ -> i % 2 == 0 }.toSet().size, "every reader request sees the same tools")
+        assertTrue(lists[1].size > lists[0].size)
+
+        // Scopes hide write tools from tools/call too, not just from the list.
+        val denied = client.mcp(readerToken, "tools/call", """{"name":"set_meal","arguments":{}}""")["result"]!!.jsonObject
+        assertEquals("true", denied["isError"]!!.jsonPrimitive.content)
+        assertTrue(denied.toString().contains("not found"), denied.toString())
+
+        val r = client.get("/mcp") { bearerAuth(agentToken); header("Host", "localhost") }
+        assertEquals(HttpStatusCode.MethodNotAllowed, r.status)
+        assertEquals("POST", r.headers[HttpHeaders.Allow])
+    }
+
+    @Test
+    fun mobileMcpServesTheSmallerSet() = withServer {
+        val mobile = client.toolNames(agentToken, "/mcp/mobile")
+        assertEquals(io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp.MOBILE_TOOLS, mobile.toSet())
+        assertTrue(client.toolNames(agentToken).size > mobile.size)
+        val outside = client.mcp(agentToken, "tools/call", """{"name":"add_store","arguments":{"name":"X"}}""", path = "/mcp/mobile")["result"]!!.jsonObject
+        assertEquals("true", outside["isError"]!!.jsonPrimitive.content)
+        assertTrue(client.mcp(agentToken, "tools/call", """{"name":"get_household","arguments":{}}""", path = "/mcp/mobile").toString().contains("thomas"))
+        // Read-only tokens still only see what they can read.
+        assertFalse("set_meal" in client.toolNames(readerToken, "/mcp/mobile"))
+    }
+
+    @Test
+    fun mcpToolsCanBeLimitedByConfig() {
+        val dir = Files.createTempDirectory("bw-test")
+        val store = setup(dir)
+        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_MCP_TOOLS" to "add_store, mobile, no_such_tool"))
+        testApplication {
+            application { batchWiseModule(BatchWiseService(store), config, PageFetcher()) }
+            assertEquals(io.github.wellnoted.batchwise.server.mcp.BatchWiseMcp.MOBILE_TOOLS + "add_store", client.toolNames(agentToken).toSet())
+        }
     }
 
     @Test
