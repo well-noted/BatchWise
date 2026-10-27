@@ -171,13 +171,28 @@ class AppExportImporter(private val options: AppExportOptions = AppExportOptions
     }
 
     companion object {
-        /**
-         * The id prefix and source kind of recipes from this importer. They stay as
-         * they were first written: they're stored in every household's data and on
-         * the server, and recipe ids key plans, photos and sync.
-         */
+        /** The id prefix and source kind of recipes from this importer. */
         const val ID_PREFIX = "imp-"
         const val SOURCE_KIND = "app-export"
+
+        private val NUMBERED = Regex("""^[a-z]+-(\d+)$""")
+
+        /**
+         * Copies of these recipes that an earlier version saved under another id
+         * prefix and source kind, by the export's own id. [ids] are the recipes
+         * already here and [recipe] loads one. Re-importing updates them in place,
+         * so the plans, photos and sync that point at their ids keep working.
+         */
+        fun earlierCopies(ids: Iterable<String>, recipe: (String) -> Recipe?): Map<String, Recipe> =
+            ids.mapNotNull { id ->
+                val external = NUMBERED.matchEntire(id)?.groupValues?.get(1) ?: return@mapNotNull null
+                if (id.startsWith(ID_PREFIX)) return@mapNotNull null
+                recipe(id)?.takeIf { it.source.externalId == external && it.source.url == null }?.let { external to it }
+            }.toMap()
+
+        /** [r] under its earlier copy's id and source, when [earlier] has one. */
+        fun underEarlierId(r: Recipe, earlier: Map<String, Recipe>): Recipe =
+            earlier[r.source.externalId]?.let { r.copy(id = it.id, source = it.source) } ?: r
 
         /** `images\recipe_1.jpg` → `images/recipe_1.jpg`. */
         fun normalizeImagePath(p: String) = p.trim().replace('\\', '/').removePrefix("./")

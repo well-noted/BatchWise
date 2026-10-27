@@ -88,7 +88,7 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
         val planned = kind.occasions.flatMap { m.plannedAt[it].orEmpty().entries }.groupBy({ it.key }, { it.value })
             .mapValues { it.value.sum() }.entries.sortedByDescending { it.value }.mapNotNull { byId[it.key] }
         val sections = listOf(
-            "Newest" to pool.sortedByDescending { it.id.removePrefix(io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter.ID_PREFIX).toLongOrNull() ?: 0 },
+            "Newest" to pool.sortedByDescending { it.id.substringAfterLast('-').toLongOrNull() ?: 0 },
             "Favorite" to pool.filter { it.id in m.favorites } + m.summaries.filter { it.id in m.favorites && it !in pool },
             "Planned for ${kind.label.lowercase()} before" to planned,
             "Quick (20 min or less)" to pool.filter { (it.prepMinutes ?: 99) <= 20 }.shuffledStable(kind.ordinal),

@@ -59,8 +59,10 @@ class AppExportImport(private val store: Store) {
         val outline = mutableListOf<Recipe>()
         var count = 0
         var changed = 0
+        val earlier = AppExportImporter.earlierCopies(store.summaries().map { it.id }, store::recipe)
 
-        fun take(r: Recipe) {
+        fun take(fresh: Recipe) {
+            val r = AppExportImporter.underEarlierId(fresh, earlier)
             count++
             val old = store.recipe(r.id)
             val merged = old?.let { keepMatches(it, r) } ?: r

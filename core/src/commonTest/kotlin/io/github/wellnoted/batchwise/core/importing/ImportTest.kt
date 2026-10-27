@@ -4,6 +4,8 @@ import io.github.wellnoted.batchwise.core.importing.appexport.DietVariantGrouper
 import io.github.wellnoted.batchwise.core.importing.appexport.AppExportImporter
 import io.github.wellnoted.batchwise.core.importing.appexport.AppExportOptions
 import io.github.wellnoted.batchwise.core.importing.appexport.VariantKind
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeSource
 import io.github.wellnoted.batchwise.core.steps.Equipment
 import io.github.wellnoted.batchwise.core.steps.Phase
 import io.github.wellnoted.batchwise.core.steps.StepAnnotator
@@ -122,6 +124,23 @@ class AppExportImporterTest {
         assertNull(r.ingredients[2].quantity)
         assertEquals("to taste", r.ingredients[2].prep)
         assertEquals(Phase.PACK, r.steps[1].annotation!!.phase)
+    }
+
+    @Test
+    fun findsCopiesSavedUnderAnEarlierId() {
+        val fresh = AppExportImporter().feed(EXPORT_FIXTURE)
+        val saved = fresh.map { it.copy(id = it.id.replace(P, "old-"), source = it.source.copy(kind = "old")) } +
+            Recipe("web-10", "A web page's recipe", 1.0, emptyList(), source = RecipeSource("url", url = "https://recipes.example/10")) +
+            Recipe("soup-11", "Someone's own soup", 1.0, emptyList(), source = RecipeSource("manual"))
+        val byId = saved.associateBy { it.id }
+        val earlier = AppExportImporter.earlierCopies(byId.keys, byId::get)
+        assertEquals(mapOf("10" to "old-10", "11" to "old-11", "13" to "old-13"), earlier.mapValues { it.value.id })
+
+        val again = AppExportImporter.underEarlierId(fresh[0], earlier)
+        assertEquals("old-10", again.id)
+        assertEquals("old", again.source.kind)
+        assertEquals(fresh[0].title, again.title)
+        assertEquals("${P}99", AppExportImporter.underEarlierId(fresh[0].copy(id = "${P}99", source = fresh[0].source.copy(externalId = "99")), earlier).id)
     }
 
     @Test

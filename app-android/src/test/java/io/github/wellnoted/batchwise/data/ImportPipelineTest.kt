@@ -93,6 +93,22 @@ class ImportPipelineTest {
     }
 
     @Test
+    fun reImportUpdatesCopiesSavedUnderAnEarlierId() {
+        val (store, _, _) = setup()
+        AppExportImport(store).run(FIXTURE.reader(), store.household())
+        // As an earlier version saved them: another prefix and source kind, same export ids.
+        val earlier = store.summaries().map { store.recipe(it.id)!! }.map { r ->
+            r.copy(id = r.id.replace(P, "old-"), source = r.source.copy(kind = "old"))
+        }
+        store.commit("seed", store.summaries().map { Change.DeleteRecipe(it.id) } + earlier.map { Change.UpsertRecipe(it) })
+
+        val (again, _) = AppExportImport(store).run(FIXTURE.reader(), store.household())
+        assertEquals(0, again.changed, "the earlier copies are the same recipes")
+        assertEquals(setOf("old-501", "old-502", "old-503"), store.summaries().map { it.id }.toSet())
+        assertEquals("old", store.recipe("old-501")!!.source.kind)
+    }
+
+    @Test
     fun matchingThenConfirmingMakesRecipesPortionablePerPerson() {
         val (store, catalog, matching) = setup()
         AppExportImport(store).run(FIXTURE.reader(), store.household())

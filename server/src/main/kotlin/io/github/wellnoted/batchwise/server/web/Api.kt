@@ -524,7 +524,12 @@ fun Application.batchWiseModule(
                     }
                 }
                 val report = importer.finish()
-                val result = if (recipes.isEmpty()) null else service.submit(call.principal, "Import ${recipes.size} recipes from another app", recipes.map { Change.UpsertRecipe(it) })
+                val library = service.snapshot.library.recipes.associateBy { it.id }
+                val earlier = AppExportImporter.earlierCopies(library.keys, library::get)
+                val result = if (recipes.isEmpty()) null else service.submit(
+                    call.principal, "Import ${recipes.size} recipes from another app",
+                    recipes.map { Change.UpsertRecipe(AppExportImporter.underEarlierId(it, earlier)) },
+                )
                 call.respondJson(HttpStatusCode.OK, buildJsonObject {
                     put("imported", report.recipes)
                     put("failed", report.failed.size)
