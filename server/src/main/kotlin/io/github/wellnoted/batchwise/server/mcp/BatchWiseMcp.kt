@@ -65,6 +65,10 @@ import io.github.wellnoted.batchwise.server.web.parseLevel
 import io.github.wellnoted.batchwise.server.web.parseLocation
 import io.github.wellnoted.batchwise.core.importing.web.SchemaOrgRecipeParser
 import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
+import io.github.wellnoted.batchwise.core.interchange.ExistingRecipe
+import io.github.wellnoted.batchwise.core.interchange.OnConflict
+import io.github.wellnoted.batchwise.core.interchange.RecipeFiles
+import io.github.wellnoted.batchwise.core.interchange.RecipeImport
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodSource
 import io.github.wellnoted.batchwise.core.food.FoodTrait
@@ -155,6 +159,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -171,6 +176,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.nio.file.Files
 import java.util.UUID
 
 /** The most meals one set_meals call takes: a month of several meals a day for a household. */
@@ -211,6 +217,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - A mixed drink is tied to a drink recipe, so its nutrition counts (a bloody mary with bacon has protein): search_recipes with category drink for a close match first; if there's none, save one with save_recipe, category drink, ingredients linked to foods so it draws on the inventory, then pair it by its recipe_id.
 - Drinks on the day are each person's own, not the household's: add_drink puts a drink on one person's plan (person) as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). When the user had or will have a drink that isn't tied to a meal, call add_drink with only date and the drink: no occasion, and never record it as a meal. One drink is one serving of its recipe. Different drinks get separate cards. Adding a drink counts one for each person it's for, and adding the same drink to the same day again counts one more. Each person changes how many they had with set_drink_count, for themselves only; 0 takes them off the drink, and the card goes when nobody's left; get_drinks shows drinks (onItsOwn for one not with a meal), counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
 - "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten and drinks they counted, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
+- To move recipes between a phone, another household and you: export_recipes gives a recipe file (batchwise-recipes v1, what the phone's Share makes), import_recipes takes one. Recipes already there are kept beside them unless on_conflict=replace.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
 - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
@@ -244,6 +251,7 @@ private class Caller(val p: Principal)
 
 private class Args(private val o: JsonObject) {
     fun str(k: String): String = strOrNull(k) ?: throw ToolInputException("'$k' is required")
+    fun raw(k: String): JsonElement? = o[k]
     fun strOrNull(k: String): String? = (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     fun num(k: String): Double? = (o[k] as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
     fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.intOrNull
@@ -745,6 +753,88 @@ object BatchWiseMcp {
                         put("result", submit("Import $url", *r.recipes.map { Change.UpsertRecipe(it) }.toTypedArray()))
                     }
                     WebImportResult.NoStructuredData -> throw ToolInputException("that page has no schema.org recipe data; read it yourself and use save_recipe")
+                }
+            },
+            ToolDef(
+                "export_recipes",
+                "Recipes as a BatchWise recipe file (batchwise-recipes v1, docs/recipe-file-format.md): the recipes in save_recipe's format, the drink recipes they're paired with, " +
+                    "and the household's own foods they use (built-in foods are left out: every BatchWise has them). The phone and import_recipes read it. Give it as it is.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = {
+                    stringArray("recipe_ids", "The recipes to export")
+                    prop("all", "boolean", "Every recipe instead (default false)")
+                    prop("include_photos", "boolean", "Embed their photos (base64); makes the file much bigger (default false)")
+                },
+            ) { a ->
+                val lib = service.snapshot.library
+                val ids = a.strings("recipe_ids")
+                val recipes = when {
+                    a.bool("all") == true -> lib.recipes
+                    ids.isNotEmpty() -> ids.map(service::recipe)
+                    else -> throw ToolInputException("give recipe_ids, or all=true")
+                }
+                val own = lib.foods.associateBy { it.id }
+                val photos = if (a.bool("include_photos") == true && images != null) {
+                    service.snapshot.data.recipeImages.mapNotNull { (id, sha) ->
+                        val path = images.path(sha) ?: return@mapNotNull null
+                        id to (Files.readAllBytes(path) to (images.kind(sha)?.mime ?: "image/jpeg"))
+                    }.toMap()
+                } else emptyMap()
+                val file = RecipeFiles.export(
+                    recipes, recipe = { id -> lib.recipes.firstOrNull { it.id == id } }, householdFood = own::get, photos = photos,
+                    generator = "BatchWise server", exportedAt = service.nowSecond(),
+                )
+                ApiJson.parseToJsonElement(RecipeFiles.encode(file))
+            },
+            ToolDef(
+                "import_recipes",
+                "Bring in recipes from a BatchWise recipe file (export_recipes or the phone's Share, batchwise-recipes v1), as one change. Also takes a single recipe object or a list of them. " +
+                    "A recipe the household already has (same id or title) is kept beside it under a new id, or with on_conflict=replace takes its place. " +
+                    "The household's own foods in the file are added when missing; lines whose food can't be found lose the link, so run match_ingredients after. " +
+                    "Use dry_run first to see what matches.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("file") { put("description", "The recipe file: a JSON object, or its text as a string") }
+                    prop("on_conflict", "string", "keep_both (default) or replace")
+                    prop("dry_run", "boolean", "Only say what would happen (default false)")
+                },
+                required = listOf("file"),
+            ) { a ->
+                val text = when (val f = a.raw("file")) {
+                    is JsonPrimitive -> f.contentOrNull ?: throw ToolInputException("file is required")
+                    null, JsonNull -> throw ToolInputException("file is required")
+                    else -> f.toString()
+                }
+                val file = runCatching { RecipeFiles.decode(text) }.getOrElse { throw ToolInputException(it.message ?: "not a recipe file") }
+                if (file.recipes.isEmpty()) throw ToolInputException("the file has no recipes")
+                val choice = when (a.strOrNull("on_conflict")?.lowercase() ?: "keep_both") {
+                    "keep_both" -> OnConflict.KEEP_BOTH
+                    "replace" -> OnConflict.REPLACE
+                    else -> throw ToolInputException("on_conflict is keep_both or replace")
+                }
+                val snap = service.snapshot
+                val catalog = service.catalog(snap)
+                val existing = snap.library.recipes.map { ExistingRecipe(it.id, it.title) }
+                val conflicts = RecipeImport.conflicts(file, existing)
+                val plan = RecipeImport.plan(file, existing, snap.library.foods, hasFood = { catalog.food(it) != null }, onConflict = { choice })
+                buildJsonObject {
+                    put("summary", RecipeImport.describe(file))
+                    putJsonArray("conflicts") {
+                        conflicts.forEach { c -> addJsonObject { put("id", c.incomingId); put("title", c.title); put("existingId", c.existingId); put("existingTitle", c.existingTitle); put("by", if (c.sameId) "id" else "title") } }
+                    }
+                    putJsonObject("ids") { plan.ids.forEach { (from, to) -> put(from, to) } }
+                    put("added", plan.added); put("replaced", plan.replaced)
+                    put("foodsCreated", plan.foodsCreated); put("foodsMatchedByName", plan.foodsMatched); put("linesToMatch", plan.unmatchedLines)
+                    if (a.bool("dry_run") == true) { put("status", "dry_run"); return@buildJsonObject }
+                    val photoChanges = plan.photos.mapNotNull { (id, photo) ->
+                        val store = images ?: return@mapNotNull null
+                        val bytes = runCatching { photo.bytes() }.getOrNull() ?: return@mapNotNull null
+                        // A photo that's too big or isn't an image is left out; the recipe still comes in.
+                        runCatching { store.put(ImageStore.sha256(bytes), null, bytes) }.getOrNull()?.let { Change.SetRecipeImage(id, it.sha256) }
+                    }
+                    put("photos", photoChanges.size)
+                    put("result", submit("Import ${RecipeImport.describe(file, limit = 2)}", *(plan.changes + photoChanges).toTypedArray()))
+                    if (plan.recipes.any { r -> r.ingredients.any { it.foodId == null } }) put("note", "Some ingredients aren't linked to foods yet: run match_ingredients.")
                 }
             },
             ToolDef(

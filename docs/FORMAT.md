@@ -19,6 +19,9 @@ It's one UTF-8 JSON object. The reference implementation is
 ```
 
 Every section is optional, so a file holding a single recipe is valid.
+To send recipes to another household, use a recipe file instead
+(docs/recipe-file-format.md): it wraps these recipes with the foods and
+photos they need.
 **People, plans, logs and inventory are not part of this format.** They're
 personal data and move through sync, not shared files.
 

@@ -136,6 +136,12 @@ fun BatchWiseApp() {
         if (openInbox && ready) { FocusBus.openInbox.value = false; nav.navigate(Routes.INBOX) { launchSingleTop = true } }
     }
 
+    // A recipe file opened with BatchWise or shared to it.
+    val recipeFile by RecipeFileBus.incoming.collectAsState()
+    recipeFile?.takeIf { ready }?.let { uri ->
+        ImportRecipesDialog(uri, onDone = { RecipeFileBus.incoming.value = null }, onReview = { nav.navigate(Routes.REVIEW) { launchSingleTop = true } })
+    }
+
     val showBar = Destination.entries.any { d -> current?.hierarchy?.any { it.route == d.route } == true }
     // Agents' changes (prices from receipts, most often) wait on the server for a person.
     val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }

@@ -353,6 +353,9 @@ class BatchWiseService(
     fun today(): IsoDate = java.time.LocalDate.now(clock).toString()
 
     /** The time now on the server's clock, to the minute (`2026-10-26T20:00`), for thaw times. */
+    /** Now, to the second, for files that say when they were written. */
+    fun nowSecond(): String = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
+
     fun nowMinute(): String = java.time.LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MINUTES).toString().take(16)
 
     // ---- Writes ----
