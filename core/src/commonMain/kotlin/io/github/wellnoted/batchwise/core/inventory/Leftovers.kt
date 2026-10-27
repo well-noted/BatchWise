@@ -33,17 +33,23 @@ object Leftovers {
      * does, as one batch: the mark, and a container out of the fridge or back
      * in. Eating the last container of a batch removes its item; unmarking
      * then only clears the mark (undo brings the container back).
+     *
+     * A recipe meal eaten before anyone cooked it through the app (logged
+     * afterwards, or made on the spot) also counts as cooked on its own day,
+     * so its ingredients come off the shopping list and it stays out of prep
+     * and thawing. Unmarking leaves the cook date; undo reverts both.
      */
     fun eatenChanges(entry: PlanEntry, personId: String, eaten: Boolean, s: Snapshot): List<Change> {
         val mark = Change.SetEaten(entry.id, personId, entry.date, eaten)
+        val made = listOfNotNull(mark, if (eaten && entry.source is MealSource.FromRecipe && entry.cookedOn == null) Change.SetCooked(listOf(entry.id), entry.date) else null)
         val was = s.data.eaten.any { it.entryId == entry.id && it.personId == personId }
-        if (was == eaten) return listOf(mark)
+        if (was == eaten) return made
         val item = containerFor(entry, personId, s.data.inventory)
             ?: if (!eaten) unmarkTarget(entry, personId, s.data.inventory) else null
-        item ?: return listOf(mark)
+        item ?: return made
         val servings = entry.attendees.firstOrNull { it.personId == personId }?.servings ?: 1.0
         val left = item.quantity?.amount ?: 0.0
-        return listOf(mark) + when {
+        return made + when {
             !eaten -> Change.AdjustInventory(item.id, servings, item.name)
             left - servings <= 1e-9 -> Change.DeleteInventoryItem(item.id)
             else -> Change.AdjustInventory(item.id, -servings, item.name)
