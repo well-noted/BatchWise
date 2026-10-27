@@ -110,16 +110,41 @@ import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import io.github.wellnoted.batchwise.server.web.principal
 import io.github.wellnoted.batchwise.server.web.today
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.install
+import io.ktor.server.application.pluginOrNull
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.header
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.modelcontextprotocol.kotlin.sdk.server.DnsRebindingProtection
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
-import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
+import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
+import io.modelcontextprotocol.kotlin.sdk.server.StreamableHttpServerTransport
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.ListToolsRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ListToolsResult
+import io.modelcontextprotocol.kotlin.sdk.types.McpJson
+import io.modelcontextprotocol.kotlin.sdk.types.Method
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import io.modelcontextprotocol.kotlin.sdk.types.ToolAnnotations
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -198,8 +223,11 @@ private class ToolDef(
     val required: List<String> = emptyList(),
     /** Its results depend on the food database, so they carry a warning when it's missing. */
     val needsFoods: Boolean = false,
-    val handler: suspend (Args) -> JsonElement,
+    val handler: suspend Caller.(Args) -> JsonElement,
 )
+
+/** Who a tool call runs for. Tools are built once at startup, so the caller arrives with each call. */
+private class Caller(val p: Principal)
 
 private class Args(private val o: JsonObject) {
     fun str(k: String): String = strOrNull(k) ?: throw ToolInputException("'$k' is required")
@@ -247,51 +275,137 @@ private fun drinkFrom(a: Args, name: String? = null): DrinkPairing {
 private fun JsonObjectBuilder.stringArray(name: String, description: String) =
     putJsonObject(name) { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", description) }
 
-object BatchWiseMcp {
+/** A tool with its MCP description built once, at startup. */
+private class BuiltTool(val def: ToolDef, val tool: Tool) {
+    fun visibleTo(p: Principal) = def.domain == null || p.can(def.domain, def.access)
+}
 
-    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config, images: ImageStore? = null) {
-        app.mcpStatelessStreamableHttp(
-            path = "/mcp",
-            enableDnsRebindingProtection = config.dnsRebindingProtection,
-            allowedHosts = config.allowedHosts,
-        ) {
-            // The /mcp intercept has already authenticated this call.
-            server(call.principal, service, fetcher, images)
+/**
+ * A fixed set of tools, built once and shared by every request.
+ *
+ * MCP over stateless HTTP serves each POST with a fresh session, and the SDK's
+ * [Server] re-registers tools and starts a list-changed notification job for each
+ * one. Nothing here changes after startup and a stateless client can't receive
+ * notifications anyway, so each request gets a bare [ServerSession] that answers
+ * from this list instead.
+ */
+private class McpToolset(private val service: BatchWiseService, private val byName: Map<String, BuiltTool>) {
+    val names: Set<String> get() = byName.keys
+
+    /** Only the named tools. Unknown names are ignored. */
+    fun only(names: Set<String>) = McpToolset(service, byName.filterKeys { it in names })
+
+    /** Answers one stateless MCP POST and closes its session before returning, so nothing outlives the response. */
+    suspend fun serve(call: ApplicationCall, principal: Principal) {
+        val transport = StreamableHttpServerTransport(StreamableHttpServerTransport.Configuration(enableJsonResponse = true))
+        transport.setSessionIdGenerator(null)
+        val session = ServerSession(SERVER_INFO, SERVER_OPTIONS, INSTRUCTIONS.trim() + (service.foodDatabaseWarning?.let { "\n\nWARNING: $it" } ?: ""))
+        session.setRequestHandler<ListToolsRequest>(Method.Defined.ToolsList) { _, _ ->
+            ListToolsResult(tools = byName.values.filter { it.visibleTo(principal) }.map { it.tool }, nextCursor = null)
+        }
+        session.setRequestHandler<CallToolRequest>(Method.Defined.ToolsCall) { request, _ -> call(principal, request) }
+        session.connect(transport)
+        try {
+            transport.handleRequest(null, call)
+        } finally {
+            session.close()
         }
     }
 
-    /** Builds an MCP server exposing only the tools this principal's scopes allow. */
-    fun server(principal: Principal, service: BatchWiseService, fetcher: PageFetcher, images: ImageStore? = null): Server {
-        val server = Server(
-            Implementation(name = "batchwise", version = "0.1.0"),
-            ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
-            instructionsProvider = { INSTRUCTIONS.trim() + (service.foodDatabaseWarning?.let { "\n\nWARNING: $it" } ?: "") },
+    private suspend fun call(principal: Principal, request: CallToolRequest): CallToolResult {
+        val t = byName[request.params.name]?.takeIf { it.visibleTo(principal) }?.def
+            ?: return CallToolResult(content = listOf(TextContent("Tool ${request.params.name} not found")), isError = true)
+        return try {
+            val out = t.handler(Caller(principal), Args(request.arguments ?: JsonObject(emptyMap())))
+            val warning = if (t.needsFoods) service.foodDatabaseWarning else null
+            CallToolResult(
+                content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
+                    listOfNotNull(warning?.let { TextContent("Warning: $it") }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
+        }
+    }
+
+    companion object {
+        private val SERVER_INFO = Implementation(name = "batchwise", version = "0.1.0")
+        private val SERVER_OPTIONS = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false)))
+
+        fun of(service: BatchWiseService, defs: List<ToolDef>) = McpToolset(
+            service,
+            defs.associate { t ->
+                t.name to BuiltTool(
+                    t,
+                    Tool(
+                        name = t.name,
+                        description = t.description,
+                        inputSchema = ToolSchema(properties = buildJsonObject(t.schema), required = t.required),
+                        annotations = ToolAnnotations(readOnlyHint = t.readOnly),
+                    ),
+                )
+            },
         )
-        for (t in tools(principal, service, fetcher, images)) {
-            if (t.domain != null && !principal.can(t.domain, t.access)) continue
-            server.addTool(
-                name = t.name,
-                description = t.description,
-                inputSchema = ToolSchema(properties = buildJsonObject(t.schema), required = t.required),
-                toolAnnotations = ToolAnnotations(readOnlyHint = t.readOnly),
-            ) { request ->
-                try {
-                    val out = t.handler(Args(request.arguments ?: JsonObject(emptyMap())))
-                    val warning = if (t.needsFoods) service.foodDatabaseWarning else null
-                    CallToolResult(
-                        content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
-                            listOfNotNull(warning?.let { TextContent("Warning: $it") }),
-                    )
-                } catch (e: Exception) {
-                    CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
+    }
+}
+
+object BatchWiseMcp {
+    /**
+     * What `/mcp/mobile` serves: inventory, meal planning, recipe search and the
+     * shopping list. Phone assistants pay for every tool schema on every turn, and
+     * these cover what people ask them for.
+     */
+    val MOBILE_TOOLS = setOf(
+        "get_household", "search_recipes", "get_recipe",
+        "get_plan", "set_meal", "set_portion", "create_plan", "swap_plan_chunk", "remove_meal",
+        "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory",
+        "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "mark_eaten", "thaw_plan",
+        "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
+    )
+
+    /**
+     * Serves `/mcp` (every tool, or [Config.mcpTools]) and `/mcp/mobile` ([MOBILE_TOOLS])
+     * over stateless Streamable HTTP. Tools are built here, once, not per request.
+     */
+    fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config, images: ImageStore? = null) {
+        val all = McpToolset.of(service, tools(service, fetcher, images))
+        val main = config.mcpTools?.let { names ->
+            val wanted = names.flatMap { if (it == "mobile") MOBILE_TOOLS else setOf(it) }.toSet()
+            (wanted - all.names).takeIf { it.isNotEmpty() }?.let { app.environment.log.warn("BATCHWISE_MCP_TOOLS names unknown tools: {}", it.sorted()) }
+            all.only(wanted)
+        } ?: all
+        val mobile = all.only(MOBILE_TOOLS)
+        app.environment.log.info("MCP ready: {} tools on /mcp, {} on /mcp/mobile", main.names.size, mobile.names.size)
+
+        if (app.pluginOrNull(ContentNegotiation) == null) app.install(ContentNegotiation) { json(McpJson) }
+        app.routing {
+            route("/mcp") {
+                if (config.dnsRebindingProtection) install(DnsRebindingProtection) { allowedHosts = config.allowedHosts }
+                // The /mcp intercept has already authenticated these calls.
+                post { main.serve(call, call.principal) }
+                get { call.rejectUnsupportedMethod() }
+                delete { call.rejectUnsupportedMethod() }
+                route("/mobile") {
+                    post { mobile.serve(call, call.principal) }
+                    get { call.rejectUnsupportedMethod() }
+                    delete { call.rejectUnsupportedMethod() }
                 }
             }
         }
-        return server
     }
 
-    private fun tools(p: Principal, service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
-        suspend fun submit(summary: String, vararg changes: Change) =
+    /** Stateless MCP has no SSE stream to open and no session to delete. */
+    private suspend fun ApplicationCall.rejectUnsupportedMethod() {
+        response.header(HttpHeaders.Allow, HttpMethod.Post.value)
+        respondText(
+            """{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Method not allowed."}}""",
+            ContentType.Application.Json, HttpStatusCode.MethodNotAllowed,
+        )
+    }
+
+    private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
+        suspend fun Caller.submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
 
         return listOf(

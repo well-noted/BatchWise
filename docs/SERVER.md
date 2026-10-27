@@ -53,6 +53,7 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_ASSISTANT_CLAUDE_MODEL`, `…_CODEX_MODEL` | *(CLI default)* | Model a chat uses when the phone doesn't pick one, e.g. `sonnet` |
 | `BATCHWISE_ASSISTANT_CLAUDE_MODELS` | `opus,sonnet,haiku` | Models offered in the phone's picker for Claude Code. Codex lists its own. |
 | `BATCHWISE_BARCODE_LOOKUPS` | `true` | Look scanned barcodes up on Open Food Facts (only the barcode is sent). `false` turns it off. |
+| `BATCHWISE_MCP_TOOLS` | *(all)* | Comma-separated tool names `/mcp` offers, e.g. `mobile,add_store`. `mobile` stands for the `/mcp/mobile` set. The phone chat uses `/mcp` too. |
 
 ## Food database
 
@@ -355,6 +356,10 @@ claude mcp add --transport http batchwise https://nas.tail1234.ts.net/mcp \
 with the bearer token in the `Authorization` header. Clients that only speak
 stdio can use a bridge such as `mcp-remote` that forwards to the URL with that
 header.
+
+Assistants that send every tool's schema on every turn (Gemini, phone
+assistants) can use `/mcp/mobile` instead: the same server with only inventory,
+meal planning, recipe search and the shopping list (`BatchWiseMcp.MOBILE_TOOLS`).
 
 Cloud-hosted connectors (claude.ai and the mobile apps) connect from the
 provider's servers, so they can't reach a tailnet-only server. Supporting them
