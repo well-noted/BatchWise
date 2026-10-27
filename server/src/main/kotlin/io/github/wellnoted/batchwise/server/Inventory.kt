@@ -424,18 +424,21 @@ suspend fun BatchWiseService.markEaten(p: Principal, entryId: String, people: Li
     val s = snapshot
     val entry = s.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("plan entry $entryId; get_plan lists them")
     val summary = (if (eaten) "Ate " else "Didn't eat ") + "${entry.occasionId} on ${entry.date}"
-    return submit(p, summary, markEatenChanges(s, entry, people, eaten))
+    return submit(p, summary, markEatenChanges(s, entry, people, eaten, containerShares(entry, balances(s))))
 }
 
-/** [Leftovers.eatenChanges] for each of [people] (default everyone at [entry]) in turn, each seeing the ones before. */
-internal fun markEatenChanges(s: Snapshot, entry: PlanEntry, people: List<String>, eaten: Boolean): List<Change> {
+/**
+ * [Leftovers.eatenChanges] for each of [people] (default everyone at [entry]) in turn, each seeing the ones before.
+ * [share] is how much of a container each person's serving is (calorie balancing; see [containerShares]).
+ */
+internal fun markEatenChanges(s: Snapshot, entry: PlanEntry, people: List<String>, eaten: Boolean, share: (String) -> Double = { 1.0 }): List<Change> {
     val who = people.ifEmpty { entry.attendees.map { it.personId } }.distinct()
     who.forEach { pid -> require(entry.attendees.any { it.personId == pid }) { "$pid isn't at ${entry.id}" } }
     var state = s
     return who.flatMap { pid ->
         // Re-read the entry, so the cook date the first person's mark set isn't set again.
         val now = state.data.plan.firstOrNull { it.id == entry.id } ?: entry
-        Leftovers.eatenChanges(now, pid, eaten, state).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
+        Leftovers.eatenChanges(now, pid, eaten, state, share(pid)).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
     }
 }
 

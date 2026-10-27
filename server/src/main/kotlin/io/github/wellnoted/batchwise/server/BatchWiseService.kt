@@ -172,6 +172,10 @@ data class PortionView(
     val basisReason: String? = null,
     /** Each ingredient line of this person's portion, in recipe order. */
     val lines: List<PortionLine> = emptyList(),
+    /** Set when calorie balancing moved this person's target: what it would be without it. */
+    val normalTargetKcal: Double? = null,
+    /** Set when calorie balancing moved this person's target: by how much and why, in words. */
+    val balancing: String? = null,
 )
 
 /** One ingredient of a person's portion. */
@@ -787,7 +791,15 @@ class BatchWiseService(
 
     fun catalog(s: Snapshot = snapshot): FoodCatalog = CompositeCatalog(listOfNotNull(MapFoodCatalog(s.library.foods), usda))
 
-    private fun calculator(s: Snapshot = snapshot) =
+    /** "Calorie balancing: 150 kcal less at this meal, because Sam went over on earlier days. The recipe and the batch are the same." */
+    private fun balancingNote(personId: String, change: Double): String {
+        val name = snapshot.data.household.person(personId)?.name ?: personId
+        val n = kotlin.math.round(kotlin.math.abs(change)).toInt()
+        return "Calorie balancing: $n kcal ${if (change < 0) "less" else "more"} at this meal, because $name went ${if (change < 0) "over" else "under"} on earlier days. " +
+            "Only the portion size changes; the recipe and the batch are the same."
+    }
+
+    internal fun calculator(s: Snapshot = snapshot) =
         PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s))
 
     // ---- Products ----
@@ -1004,11 +1016,13 @@ class BatchWiseService(
         val problems = mutableListOf<PlanProblem>()
         val entry = PlanEntry("preview", requireIsoDate(date), occasionId, MealSource.FromRecipe(recipeId), personIds.map { Attendee(it) })
         recipe(recipeId)
-        return calculator().portions(entry, problems) to problems
+        return plateCalculator().portions(entry, problems) to problems
     }
 
     fun portionViews(ep: EntryPortions): List<PortionView> = ep.portions.map { p ->
         val rounded = p.rounded()
+        val normal = calculator().targetFor(p.attendee.personId, ep.entry.date, ep.entry.occasionId)?.kcal
+        val moved = normal != null && kotlin.math.abs(normal - p.target.kcal) >= io.github.wellnoted.batchwise.core.planning.Balancing.SHOW_FROM_KCAL
         val lines = rounded.lines.mapIndexed { i, l ->
             PortionLine(
                 i, l.name, l.quantity?.amount, l.quantity?.unit?.name,
@@ -1026,6 +1040,8 @@ class BatchWiseService(
             basis = p.solution.basis.basis.name.lowercase(),
             basisReason = p.solution.basis.reason,
             lines = lines,
+            normalTargetKcal = if (moved) normal!! * p.attendee.servings else null,
+            balancing = if (moved) balancingNote(p.attendee.personId, p.target.kcal - normal!!) else null,
         )
     } + ep.byServings.map { a ->
         val quantities = ep.asWritten(a)
@@ -1085,7 +1101,7 @@ class BatchWiseService(
         val title = recipe?.title ?: entry.occasionId
         val result = if (changes.isEmpty()) SubmitResult("unchanged", changes = emptyList())
         else submit(principal, "What $personId had of $title on ${entry.date}", changes)
-        val portion = calculator().portions(updated.copy(attendees = updated.attendees.filter { it.personId == personId }))
+        val portion = plateCalculator().portions(updated.copy(attendees = updated.attendees.filter { it.personId == personId }))
             ?.let(::portionViews)?.firstOrNull()
         return PortionResult(entry.id, personId, result, portion)
     }
