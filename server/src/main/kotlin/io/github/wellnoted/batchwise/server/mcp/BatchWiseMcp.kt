@@ -77,6 +77,7 @@ import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionFeedback
 import io.github.wellnoted.batchwise.core.recipe.SubstitutionRating
+import io.github.wellnoted.batchwise.core.record.MealRecords
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.shopping.Store
@@ -169,6 +170,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Drink pairings (set_recipe_pairings) are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Give each one serving_ml, abv and kcal for one drink, your best estimate: a drink is counted by its calories and its alcohol, not by macros.
 - A mixed drink is tied to a drink recipe, so its nutrition counts (a bloody mary with bacon has protein): search_recipes with category drink for a close match first; if there's none, save one with save_recipe, category drink, ingredients linked to foods so it draws on the inventory, then pair it by its recipe_id.
 - Drinks on the day: add_drink puts a drink on the plan as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). Each person records how many they had with set_drink_count, for themselves only; get_drinks shows drinks, counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
+- "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten and drinks they counted, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
 - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
@@ -625,6 +627,29 @@ object BatchWiseMcp {
             ) { a ->
                 val from = a.str("from")
                 ApiJson.encodeToJsonElement(DrinksView.serializer(), service.drinks(from, a.strOrNull("to") ?: from))
+            },
+            ToolDef(
+                "export_meal_record",
+                "What one person ate and drank between two dates, for a doctor or dietitian to read: each meal marked eaten (and outside meals logged with nutrition) " +
+                    "with its amounts for that person's portion and its nutrients, each drink they counted, day totals against their targets, and estimates flagged. " +
+                    "Meals only planned are left out and counted. The format is versioned (batchwise-meal-record v1) and described in docs/meal-record-format.md. " +
+                    "Give the JSON as it is; don't summarise it unless asked.",
+                Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
+                schema = {
+                    prop("person_id", "string", "Whose record (get_household lists people)")
+                    prop("from", "string", "yyyy-MM-dd, first day")
+                    prop("to", "string", "yyyy-MM-dd, last day, inclusive (default = from; at most 366 days)")
+                    prop("format", "string", "json (default) or csv: one row per meal or drink, without ingredients")
+                },
+                required = listOf("person_id", "from"),
+            ) { a ->
+                val from = a.str("from")
+                val record = service.mealRecord(a.str("person_id"), from, a.strOrNull("to") ?: from)
+                when (a.strOrNull("format")?.lowercase() ?: "json") {
+                    "json" -> MealRecords.json.parseToJsonElement(MealRecords.toJson(record))
+                    "csv" -> buildJsonObject { put("format", "csv"); put("csv", MealRecords.toCsv(record)) }
+                    else -> throw ToolInputException("format is json or csv")
+                }
             },
             ToolDef(
                 "set_recipe_prep",

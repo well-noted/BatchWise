@@ -37,6 +37,8 @@ import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.household.DrinkIntake
+import io.github.wellnoted.batchwise.core.record.MealRecord
+import io.github.wellnoted.batchwise.core.record.MealRecords
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.household.mayHave
 import io.github.wellnoted.batchwise.core.people.PersonKind
@@ -716,6 +718,17 @@ class BatchWiseService(
             }
         }
         return DrinksView(views, totals)
+    }
+
+    /**
+     * What [personId] ate and drank from [from] to [to], in the meal record
+     * format (docs/meal-record-format.md): only meals marked eaten, outside
+     * meals logged up to today, and drinks with a count.
+     */
+    fun mealRecord(personId: String, from: IsoDate, to: IsoDate): MealRecord {
+        val s = snapshot
+        if (s.data.household.person(personId) == null) throw NotFoundException("person $personId")
+        return MealRecords.build(s, catalog(s), personId, from, to, today(), clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString())
     }
 
     private fun Double.round1() = kotlin.math.round(this * 10) / 10
