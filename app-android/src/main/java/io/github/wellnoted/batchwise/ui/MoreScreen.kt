@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.ui
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,9 +9,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SegmentedButton
@@ -25,14 +28,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import io.github.wellnoted.batchwise.data.RangeList
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
 private val WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
@@ -58,6 +64,7 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
     }
     val me by rememberQuery { io.github.wellnoted.batchwise.data.ThisPhone.personId(store) }
     var choosingMe by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var exporting by remember { androidx.compose.runtime.mutableStateOf(false) }
     ScreenScaffold("Profile", onBack) { pad ->
         val (h, recipes, review, server, avatars, needsLinks) = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
@@ -85,6 +92,12 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
                             ?: "No one (a shared phone). Pick a person so their day and portions come first.")
                     },
                     modifier = Modifier.clickable { choosingMe = true },
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Export my meals") },
+                    supportingContent = { Text("What you ate over a range of days, as a file for a doctor, a dietitian or their software") },
+                    modifier = Modifier.clickable { exporting = true },
                 )
                 HorizontalDivider()
                 MeasurementsSetting()
@@ -150,6 +163,7 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
             }
         }
         if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
+        if (exporting) ExportMealsDialog(h, me) { exporting = false }
     }
 }
 
@@ -179,6 +193,86 @@ private fun WhosePhoneDialog(people: List<io.github.wellnoted.batchwise.core.peo
             }
         },
         confirmButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+/**
+ * "Export my meals": pick whose (this phone's person by default) and which
+ * days, then the record is written as a JSON file and offered to the share sheet.
+ */
+@Composable
+private fun ExportMealsDialog(h: io.github.wellnoted.batchwise.core.household.Household?, me: String?, onDone: () -> Unit) {
+    val c = appContainer()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val people = io.github.wellnoted.batchwise.data.ThisPhone.firstPeople(h?.members().orEmpty(), me)
+    var person by remember { androidx.compose.runtime.mutableStateOf(me ?: people.firstOrNull()?.id) }
+    val today = Dates.today()
+    var fromText by remember { androidx.compose.runtime.mutableStateOf(today.minusDays(29).toString()) }
+    var toText by remember { androidx.compose.runtime.mutableStateOf(today.toString()) }
+    var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val from = runCatching { LocalDate.parse(fromText.trim()) }.getOrNull()
+    val to = runCatching { LocalDate.parse(toText.trim()) }.getOrNull()
+    val problem = when {
+        person == null -> "Add a person first"
+        from == null || to == null -> "Write dates as year-month-day, like ${today}"
+        to < from -> "The last day is before the first"
+        ChronoUnit.DAYS.between(from, to) >= io.github.wellnoted.batchwise.core.record.MealRecords.MAX_DAYS -> "At most a year at a time"
+        else -> null
+    }
+
+    fun export() {
+        val pid = person ?: return
+        busy = true
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val record = io.github.wellnoted.batchwise.data.MealRecordExport.build(c.store, c.catalog, pid, from.toString(), to.toString())
+                    io.github.wellnoted.batchwise.data.MealRecordExport.write(java.io.File(context.cacheDir, "exports"), record)
+                }
+            }
+            busy = false
+            file.onSuccess { f ->
+                val uri = FileProvider.getUriForFile(context, context.packageName + ".files", f)
+                val send = Intent(Intent.ACTION_SEND).setType("application/json")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, "Meals ${Dates.range(from!!, to!!)}")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(Intent.createChooser(send, "Share meal record"))
+                onDone()
+            }.onFailure { context.toast("Couldn't export: ${it.message}") }
+        }
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Export my meals") },
+        text = {
+            Column {
+                Text(
+                    "The meals marked eaten, with amounts and nutrition for each, as a file a doctor's software can read. Meals that were only planned are left out.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (people.size > 1) {
+                    Text("Whose", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelLarge)
+                    androidx.compose.foundation.layout.FlowRow {
+                        people.forEach { p -> FilterChip(person == p.id, { person = p.id }, label = { Text(p.name) }, modifier = Modifier.padding(end = 6.dp)) }
+                    }
+                }
+                Text("Days", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelLarge)
+                androidx.compose.foundation.layout.FlowRow {
+                    listOf(7L, 30L, 90L).forEach { n ->
+                        val start = today.minusDays(n - 1).toString()
+                        FilterChip(fromText == start && toText == today.toString(), { fromText = start; toText = today.toString() }, label = { Text("Last $n days") }, modifier = Modifier.padding(end = 6.dp))
+                    }
+                }
+                OutlinedTextField(fromText, { fromText = it }, label = { Text("First day") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(toText, { toText = it }, label = { Text("Last day") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                problem?.let { Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(onClick = ::export, enabled = problem == null && !busy) { Text(if (busy) "Exporting…" else "Export") } },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
     )
 }
 
