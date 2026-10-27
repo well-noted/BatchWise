@@ -118,7 +118,9 @@ fun BatchWiseApp() {
                 val r = snackbar.showSnackbar(offer.message, actionLabel = "Undo", duration = SnackbarDuration.Long, withDismissAction = true)
                 if (r == SnackbarResult.ActionPerformed) {
                     val msg = withContext(Dispatchers.IO) {
-                        runCatching { c.store.undo(offer.localId); null }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
+                        val undo = offer.undo
+                        if (undo != null) runCatching { undo() }.getOrElse { "Couldn't undo" }
+                        else runCatching { c.store.undo(offer.localId); null }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
                     }
                     msg?.let(context::toast)
                 }

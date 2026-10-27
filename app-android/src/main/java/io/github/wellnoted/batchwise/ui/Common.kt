@@ -185,12 +185,17 @@ fun ScreenScaffold(
 
 /** Undo offers shown by the app-level snackbar, so they survive navigating away from the screen that made the change. */
 object UndoBus {
-    data class Offer(val message: String, val localId: Long)
+    /** Undoes local change [localId], or runs [undo] (off the main thread; it returns a problem to show, or null) for one the server made. */
+    data class Offer(val message: String, val localId: Long, val undo: (() -> String?)? = null)
 
     val offers = kotlinx.coroutines.flow.MutableSharedFlow<Offer>(extraBufferCapacity = 4)
 
     fun offer(message: String, localId: Long?) {
         if (localId != null) offers.tryEmit(Offer(message, localId))
+    }
+
+    fun offer(message: String, undo: () -> String?) {
+        offers.tryEmit(Offer(message, -1, undo))
     }
 }
 

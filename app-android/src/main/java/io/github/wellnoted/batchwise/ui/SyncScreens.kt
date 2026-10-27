@@ -184,9 +184,10 @@ fun ProposalsScreen(onBack: () -> Unit) {
         val list = result.getOrElse { return@ScreenScaffold EmptyState("Can't load proposals", it.message ?: "", Modifier.padding(pad)) }
         if (list.isEmpty()) return@ScreenScaffold EmptyState("Nothing to approve", "When an agent proposes a change through the server, it shows up here.", Modifier.padding(pad))
         var bulk by remember { mutableStateOf(false) }
-        // What's happened to each card: "Approving…", "Approved", "Rejected" or an error.
-        val status = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-        val busy = status.filterValues { it.endsWith("…") }.keys
+        // Decided on this screen: they leave the list at once. Undo in the snackbar brings one back on Refresh.
+        val decided = remember(list) { androidx.compose.runtime.mutableStateListOf<String>() }
+        val shown = list.filter { it.id !in decided }
+        if (shown.isEmpty()) return@ScreenScaffold EmptyState("Nothing to approve", "When an agent proposes a change through the server, it shows up here.", Modifier.padding(pad))
         // From a notice: that proposal's card flashes.
         var flashId by remember { mutableStateOf<String?>(null) }
         androidx.compose.runtime.LaunchedEffect(list) {
@@ -196,68 +197,31 @@ fun ProposalsScreen(onBack: () -> Unit) {
                 flashId = null
             }
         }
-        /**
-         * Approves or rejects in the app's background scope, so leaving the screen
-         * doesn't stop it, then syncs at once so an approved change is on this phone.
-         */
-        fun decide(p: ProposalView, approve: Boolean) {
-            status[p.id] = if (approve) "Approving…" else "Rejecting…"
-            c.background.launch {
-                val decided = runCatching {
-                    SyncClient.configured(c.store)!!.decide(p.id, approve)
-                    SyncClient.dropPending(c.store, p.id)
-                }
-                // The server has it; bring it here now. If that fails, the decision still stands and the next sync brings it.
-                val pulled = decided.isSuccess && approve && runCatching { SyncClient.configured(c.store)!!.sync().error == null }.getOrDefault(false)
-                if (decided.isSuccess && approve && !pulled) SyncWorker.now(context)
-                val msg = when {
-                    decided.isFailure -> "Couldn't ${if (approve) "approve" else "reject"}: ${decided.exceptionOrNull()?.message}"
-                    !approve -> "Rejected"
-                    pulled -> "Approved, and it's on this phone now"
-                    else -> "Approved. It'll reach this phone on the next sync"
-                }
-                withContext(Dispatchers.Main) {
-                    status[p.id] = msg
-                    context.toast(msg)
-                }
-            }
-        }
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (list.size > 1) item {
+            if (shown.size > 1) item {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("${list.size} waiting", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    Button(enabled = !bulk && busy.isEmpty(), onClick = {
+                    Text("${shown.size} waiting", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Button(enabled = !bulk, onClick = {
                         bulk = true
-                        list.forEach { status[it.id] = "Approving…" }
                         c.background.launch {
-                            val client = SyncClient.configured(c.store)
-                            val done = list.count { p -> client != null && runCatching { client.decide(p.id, true); SyncClient.dropPending(c.store, p.id) }.isSuccess }
-                            runCatching { client?.sync() }
+                            val (done, of) = io.github.wellnoted.batchwise.data.Proposals.approveAll(c.store)
                             withContext(Dispatchers.Main) {
-                                list.forEach { status[it.id] = "Approved" }
-                                context.toast("Approved $done of ${list.size}, and they're on this phone now. Each is undoable on the server.")
+                                context.toast("Approved $done of $of, and they're on this phone now. Each can be undone from History.")
                                 bulk = false
+                                reload++
                             }
                         }
                     }) { Text(if (bulk) "Approving…" else "Approve all") }
                 }
             }
-            items(list, key = { it.id }) { p ->
+            items(shown, key = { it.id }) { p ->
                 Card(Modifier.fillMaxWidth().flash(flashId == p.id, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(p.summary, style = MaterialTheme.typography.titleSmall)
                         Text("From ${p.actorName} · ${SYNCED_AT.format(Instant.parse(p.createdAt))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         p.changes.take(8).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                         if (p.changes.size > 8) Text("… and ${p.changes.size - 8} more", style = MaterialTheme.typography.bodySmall)
-                        val st = status[p.id]
-                        if (st != null) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (st.endsWith("…")) androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text(st, style = MaterialTheme.typography.labelLarge, color = if (st.startsWith("Couldn't")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                        }
-                        if (st == null || st.startsWith("Couldn't")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { decide(p, true) }, enabled = !bulk) { Text("Approve") }
-                            OutlinedButton(onClick = { decide(p, false) }, enabled = !bulk) { Text("Reject") }
-                        }
+                        ProposalButtons(p.id, p.summary, Modifier.padding(top = 6.dp), enabled = !bulk) { decided += p.id }
                     }
                 }
             }

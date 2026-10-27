@@ -160,10 +160,12 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
                         headlineContent = { Text("Agent proposals") },
                         supportingContent = {
                             val waiting by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
-                            Text(waiting?.takeIf { it > 0 }?.let { "$it waiting for approval" } ?: "Approve or reject changes agents suggested, like prices from receipts")
+                            Text(waiting?.takeIf { it > 0 }?.let { "$it waiting for approval" } ?: "Approve or dismiss changes agents suggested, like prices from receipts")
                         },
                         modifier = Modifier.clickable(onClick = onProposals),
                     )
+                    HorizontalDivider()
+                    AutoApproveSetting()
                     HorizontalDivider()
                 }
                 ListItem(
@@ -296,9 +298,10 @@ fun HistoryScreen(onBack: () -> Unit) {
     val log by rememberQuery { store.recentChanges(200) to store.latestUndoable()?.localId }
     ScreenScaffold("History", onBack) { pad ->
         val (entries, latest) = log ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        if (entries.isEmpty()) return@ScreenScaffold EmptyState("No changes yet", "Edits you make show up here, and you can undo them.", Modifier.padding(pad))
         val undone = entries.mapNotNull { it.undoOf }.toSet()
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            item { AssistantChangesSection() }
+            if (entries.isEmpty()) item { EmptyState("No changes yet", "Edits you make show up here, and you can undo them.") }
             items(entries, key = { it.localId }) { e ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

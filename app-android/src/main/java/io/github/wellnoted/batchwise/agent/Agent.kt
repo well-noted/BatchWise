@@ -457,8 +457,8 @@ class AgentSession(
         res.actions.forEach { emit(ChatItem.Action(it.summary, null, it.isError)) }
         res.actions.filter { !it.isError && (it.tool?.endsWith("save_recipe") == true || it.tool?.endsWith("fork_recipe") == true || it.summary.startsWith("Save recipe")) }
             .mapNotNullTo(savedThisTurn) { io.github.wellnoted.batchwise.data.ChatPhotos.savedIdFromSummary(it.summary) }
-        // The server saves prices as a proposal, never directly.
-        if (res.actions.any { it.tool?.endsWith("record_prices") == true && !it.isError }) emit(ChatItem.Notice("The prices are waiting for approval in Proposals."))
+        // The server saves prices as a proposal, unless the household approves assistants' changes automatically.
+        if (res.actions.any { it.tool?.endsWith("record_prices") == true && !it.isError && it.summary.startsWith("Proposed") }) emit(ChatItem.Notice("The prices are waiting for approval in Proposals."))
         val agent = res.agent ?: c.provider
         val label = Choice.agentLabel(agent) + ((res.model ?: c.model)?.let { " · $it" } ?: "")
         if (res.text.isNotBlank()) emit(ChatItem.Assistant(res.text, label, agent))
