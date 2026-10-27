@@ -51,6 +51,20 @@ class SchemesTest {
         }
     }
 
+    @Test fun `a custom accent builds the whole scheme from the picked colour`() {
+        val picked = 0xFFB0306AL
+        val s = DisplaySettings(accent = Accent.CUSTOM, customAccent = picked)
+        for (dark in listOf(false, true)) {
+            val scheme = Schemes.build(s, dark)
+            assertEquals(Schemes.fromSeed(picked.toInt(), dark).primary, scheme.primary)
+            assertTrue(hueDistance(hue(scheme.primary), hue(Color(picked.toInt()))) < 25)
+            assertTrue(Schemes.contrast(scheme.primary, scheme.onPrimary) >= 4.5)
+            assertTrue(Schemes.contrast(scheme.primaryContainer, scheme.onPrimaryContainer) >= 4.5)
+        }
+        // Custom chosen before any colour was picked is plain green.
+        assertSame(BrandLight, Schemes.build(DisplaySettings(accent = Accent.CUSTOM), dark = false))
+    }
+
     @Test fun `high contrast reaches 7 to 1 for words and accents in light and dark`() {
         for (accent in Accent.Swatches) for (dark in listOf(false, true)) {
             val s = Schemes.build(DisplaySettings(accent = accent, highContrast = true), dark)

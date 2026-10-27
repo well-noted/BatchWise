@@ -31,7 +31,8 @@ object Schemes {
     fun build(settings: DisplaySettings, dark: Boolean, wallpaper: ColorScheme? = null): ColorScheme {
         val base = when {
             settings.accent == Accent.WALLPAPER && wallpaper != null -> wallpaper
-            settings.accent == Accent.GREEN || settings.accent == Accent.WALLPAPER -> if (dark) BrandDark else BrandLight
+            settings.accent == Accent.CUSTOM && settings.customAccent != null -> fromSeed(settings.customAccent.toInt(), dark)
+            settings.accent in setOf(Accent.GREEN, Accent.WALLPAPER, Accent.CUSTOM) -> if (dark) BrandDark else BrandLight
             else -> fromSeed(settings.accent.argb.toInt(), dark)
         }
         val contrasted = if (settings.highContrast) highContrast(base, dark) else base
