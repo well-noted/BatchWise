@@ -38,8 +38,13 @@ object Leftovers {
      * afterwards, or made on the spot) also counts as cooked on its own day,
      * so its ingredients come off the shopping list and it stays out of prep
      * and thawing. Unmarking leaves the cook date; undo reverts both.
+     *
+     * [share] is how much of a container one serving is, when calorie
+     * balancing makes this person's serving smaller or bigger than the
+     * portion the container was filled with: 0.85 leaves 0.15 of it as
+     * leftovers. Taking more than the container holds goes on to their next one.
      */
-    fun eatenChanges(entry: PlanEntry, personId: String, eaten: Boolean, s: Snapshot): List<Change> {
+    fun eatenChanges(entry: PlanEntry, personId: String, eaten: Boolean, s: Snapshot, share: Double = 1.0): List<Change> {
         val mark = Change.SetEaten(entry.id, personId, entry.date, eaten)
         val made = listOfNotNull(mark, if (eaten && entry.source is MealSource.FromRecipe && entry.cookedOn == null) Change.SetCooked(listOf(entry.id), entry.date) else null)
         val was = s.data.eaten.any { it.entryId == entry.id && it.personId == personId }
@@ -47,14 +52,24 @@ object Leftovers {
         val item = containerFor(entry, personId, s.data.inventory)
             ?: if (!eaten) unmarkTarget(entry, personId, s.data.inventory) else null
         item ?: return made
-        val servings = entry.attendees.firstOrNull { it.personId == personId }?.servings ?: 1.0
-        val left = item.quantity?.amount ?: 0.0
-        return made + when {
-            !eaten -> Change.AdjustInventory(item.id, servings, item.name)
-            left - servings <= 1e-9 -> Change.DeleteInventoryItem(item.id)
-            else -> Change.AdjustInventory(item.id, -servings, item.name)
+        val servings = (entry.attendees.firstOrNull { it.personId == personId }?.servings ?: 1.0) * containerShare(share)
+        if (!eaten) return made + Change.AdjustInventory(item.id, servings, item.name)
+        // Their own containers in eating order, starting with this one, while the serving needs more.
+        val next = (entry.source as? MealSource.FromRecipe)?.let { candidates(it.recipeId, personId, s.data.inventory) }.orEmpty().filter { it.id != item.id }
+        var need = servings
+        val out = mutableListOf<Change>()
+        for (c in listOf(item) + next) {
+            if (need <= 1e-9) break
+            val left = c.quantity?.amount ?: 0.0
+            out += if (left - need <= 1e-9) Change.DeleteInventoryItem(c.id) else Change.AdjustInventory(c.id, -need, c.name)
+            need -= left
+            if (c.id == item.id && share == 1.0) break
         }
+        return made + out
     }
+
+    /** A balanced serving's share of a container, to the nearest 5%. */
+    fun containerShare(share: Double): Double = (kotlin.math.round(share * 20) / 20).coerceAtLeast(0.05)
 
     // Unmarking after the item went to zero can still find an emptied (but kept) container.
     private fun unmarkTarget(entry: PlanEntry, personId: String, inventory: List<InventoryItem>): InventoryItem? {

@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.food.Restriction
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
 import io.github.wellnoted.batchwise.core.macros.MacroTarget
+import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -63,6 +64,13 @@ data class Person(
     /** A child: never offered alcohol, whatever their restrictions say. Left out of the JSON when false. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val child: Boolean = false,
+    /**
+     * Calorie balancing: a day over or under target evens out over the coming
+     * days ([io.github.wellnoted.batchwise.core.planning.Balancing]). Off
+     * unless the person turns it on. Left out of the JSON while it's the default.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val balancing: BalanceSettings = BalanceSettings(),
 ) {
     init {
         require(body != null || kcalOverride != null) { "person needs a body or an explicit kcal target" }
@@ -71,7 +79,10 @@ data class Person(
     /** True for a child, or when a restriction rules out alcohol (No alcohol, Halal). Drinks with alcohol are never suggested or planned for them. */
     val avoidsAlcohol: Boolean get() = child || restrictions.any { FoodTrait.ALCOHOL in it.rule.forbidden }
 
-    fun dailyKcal(): Double = kcalOverride ?: (EnergyEstimator.tdee(body!!) * (1 + goal.adjustment))
+    fun dailyKcal(): Double = kcalOverride ?: suggestedKcal()!!
+
+    /** The daily calories worked out from [body] and [goal], or null without a body. */
+    fun suggestedKcal(): Double? = body?.let { EnergyEstimator.tdee(it) * (1 + goal.adjustment) }
 
     fun dailyTarget(): MacroTarget = macroProfile.target(dailyKcal(), body?.weightKg)
 
