@@ -54,7 +54,7 @@ private data class ProfileInfo(
 )
 
 @Composable
-fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit) {
+fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> Unit, onReview: () -> Unit, onHistory: () -> Unit, onSync: () -> Unit, onProposals: () -> Unit, onProducts: () -> Unit, onAssistant: () -> Unit, onAppearance: () -> Unit, onAccessibility: () -> Unit) {
     val info by rememberQuery {
         ProfileInfo(
             store.household(), store.recipeCount(), store.reviewQueue().count { !it.skipped },
@@ -101,6 +101,18 @@ fun MoreScreen(onBack: () -> Unit, onPerson: (String?) -> Unit, onImport: () -> 
                 )
                 HorizontalDivider()
                 MeasurementsSetting()
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Appearance") },
+                    supportingContent = { Text("Light or dark, accent colour, and colours set by hand") },
+                    modifier = Modifier.clickable(onClick = onAppearance),
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Accessibility") },
+                    supportingContent = { Text("Text size, high contrast, bold text, bigger tap areas and less motion") },
+                    modifier = Modifier.clickable(onClick = onAccessibility),
+                )
                 HorizontalDivider()
                 ShowEveryonesLeftoversSetting()
                 HorizontalDivider()

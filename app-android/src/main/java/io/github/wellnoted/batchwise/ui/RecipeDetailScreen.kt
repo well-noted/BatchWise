@@ -32,7 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.Card
+import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
