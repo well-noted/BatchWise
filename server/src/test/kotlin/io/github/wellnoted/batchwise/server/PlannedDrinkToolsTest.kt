@@ -66,27 +66,31 @@ class PlannedDrinkToolsTest {
     private fun JsonObject.str(k: String) = this[k]!!.jsonPrimitive.content
 
     @Test
-    fun aPairingGoesOnTheMealsDayAndEachPersonCountsTheirOwn() {
+    fun aPairingGoesOnTheMealsDayAndIsOnePersonsOwn() {
         val h = harness()
         h.run { call, _, _ ->
-            val added = call("add_drink", """{"entry_id":"${dinner.id}","pairing":"pinot noir"}""")
+            // A drink is one person's: with several at the meal, it has to say whose.
+            val whose = call("add_drink", """{"entry_id":"${dinner.id}","pairing":"pinot noir"}""")
+            assertTrue(whose.isError && "person" in whose.text, whose.text)
+
+            val added = call("add_drink", """{"entry_id":"${dinner.id}","pairing":"pinot noir","person":"thomas"}""")
             assertFalse(added.isError, added.text)
             val id = added.obj.str("drinkId")
-            assertEquals(listOf("thomas", "ande"), added.obj["people"]!!.jsonArray.map { it.jsonPrimitive.content }, "the child is left off")
+            assertEquals("thomas", added.obj.str("person"))
             val planned = h.service.snapshot.data.drinks.single()
             assertEquals(Triple("2026-10-26", "dinner", dinner.id), Triple(planned.date, planned.occasionId, planned.entryId))
             assertEquals(pinot, planned.drink)
+            assertEquals(listOf(DrinkCount(id, "thomas", 1.0)), h.service.snapshot.data.drinkCounts, "adding it is having one")
 
-            assertFalse(call("set_drink_count", """{"drink_id":"$id","person":"thomas","count":2}""").isError)
-            assertFalse(call("set_drink_count", """{"drink_id":"$id","person":"ande","count":1}""").isError)
-            val kid = call("set_drink_count", """{"drink_id":"$id","person":"kid","count":1}""")
+            val kid = call("add_drink", """{"entry_id":"${dinner.id}","pairing":"pinot noir","person":"kid"}""")
             assertTrue(kid.isError && "Kid" in kid.text, kid.text)
-            assertEquals(setOf(DrinkCount(id, "thomas", 2.0), DrinkCount(id, "ande", 1.0)), h.service.snapshot.data.drinkCounts.toSet())
+            val kidCount = call("set_drink_count", """{"drink_id":"$id","person":"kid","count":1}""")
+            assertTrue(kidCount.isError && "Kid" in kidCount.text, kidCount.text)
 
-            // Adding it again changes the card and keeps what people had.
-            assertFalse(call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Pinot Noir"}""").isError)
+            // Adding it again is one more on the same card.
+            assertFalse(call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Pinot Noir","person":"thomas"}""").isError)
             assertEquals(1, h.service.snapshot.data.drinks.size)
-            assertEquals(2, h.service.snapshot.data.drinkCounts.size)
+            assertEquals(listOf(DrinkCount(id, "thomas", 2.0)), h.service.snapshot.data.drinkCounts)
 
             val day = call("get_drinks", """{"from":"2026-10-26"}""").obj
             val card = day["drinks"]!!.jsonArray.single().jsonObject
@@ -104,12 +108,11 @@ class PlannedDrinkToolsTest {
     fun aMixedDrinkCountsItsRecipeAndOtherDrinksGoOnTheDayToo() {
         val h = harness()
         h.run { call, _, _ ->
-            val mary = call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Bloody Mary","people":["thomas"]}""").obj.str("drinkId")
+            val mary = call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Bloody Mary","person":"thomas"}""").obj.str("drinkId")
             call("set_drink_count", """{"drink_id":"$mary","person":"thomas","count":1}""")
-            val tea = call("add_drink", """{"date":"2026-10-26","occasion":"lunch","name":"Iced tea","kcal":5}""")
+            val tea = call("add_drink", """{"date":"2026-10-26","occasion":"lunch","name":"Iced tea","kcal":5,"person":"kid"}""")
             assertFalse(tea.isError, tea.text)
-            assertFalse(tea.obj["alcoholic"]!!.jsonPrimitive.boolean)
-            assertEquals(listOf("thomas", "ande", "kid"), tea.obj["people"]!!.jsonArray.map { it.jsonPrimitive.content }, "no alcohol: everyone")
+            assertFalse(tea.obj["alcoholic"]!!.jsonPrimitive.boolean, "no alcohol: fine for the child")
             assertFalse(call("set_drink_count", """{"drink_id":"${tea.obj.str("drinkId")}","person":"kid","count":2}""").isError)
 
             val drinks = call("get_drinks", """{"from":"2026-10-26"}""").obj
@@ -120,10 +123,10 @@ class PlannedDrinkToolsTest {
             assertEquals(10.0, kid["kcal"]!!.jsonPrimitive.double)
 
             // A drink with alcohol for nobody who can have it is refused, by name alone.
-            val forKid = call("add_drink", """{"date":"2026-10-26","occasion":"dinner","name":"Shiraz","people":["kid"]}""")
-            assertTrue(forKid.isError && "avoids alcohol" in forKid.text, forKid.text)
-            assertTrue(call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Lemonade"}""").isError)
-            assertTrue(call("add_drink", """{"name":"Water"}""").isError, "it needs a meal or a day")
+            val forKid = call("add_drink", """{"date":"2026-10-26","occasion":"dinner","name":"Shiraz","person":"kid"}""")
+            assertTrue(forKid.isError && "doesn't have alcohol" in forKid.text, forKid.text)
+            assertTrue(call("add_drink", """{"entry_id":"${dinner.id}","pairing":"Lemonade","person":"thomas"}""").isError)
+            assertTrue(call("add_drink", """{"name":"Water","person":"thomas"}""").isError, "it needs a meal or a day")
         }
     }
 
@@ -131,7 +134,7 @@ class PlannedDrinkToolsTest {
     fun aDrinkOnItsOwnNeedsOnlyTheDayAndTheDrink() {
         val h = harness()
         h.run { call, _, _ ->
-            val first = call("add_drink", """{"date":"2026-10-26","recipe_id":"smoothie"}""")
+            val first = call("add_drink", """{"date":"2026-10-26","recipe_id":"smoothie","person":"thomas"}""")
             assertFalse(first.isError, first.text)
             val planned = h.service.snapshot.data.drinks.single()
             assertEquals(PlannedDrink.ON_ITS_OWN, planned.occasionId)
@@ -140,17 +143,17 @@ class PlannedDrinkToolsTest {
             assertEquals("Test Banana Smoothie", planned.drink.name)
 
             // The same drink again is still one card; a different one is a second.
-            assertFalse(call("add_drink", """{"date":"2026-10-26","recipe_id":"smoothie"}""").isError)
+            assertFalse(call("add_drink", """{"date":"2026-10-26","recipe_id":"smoothie","person":"thomas"}""").isError)
             assertEquals(1, h.service.snapshot.data.drinks.size, "the same drink twice is one drink")
-            val second = call("add_drink", """{"date":"2026-10-26","recipe_id":"mary","serving_ml":250,"abv":8}""")
+            val second = call("add_drink", """{"date":"2026-10-26","recipe_id":"mary","serving_ml":250,"abv":8,"person":"thomas"}""")
             assertFalse(second.isError, second.text)
             assertEquals(2, h.service.snapshot.data.drinks.size, "two different drinks are two drinks")
             assertTrue(h.service.snapshot.data.drinks.all { it.onItsOwn })
 
             val smoothieId = first.obj.str("drinkId")
             val maryId = second.obj.str("drinkId")
-            assertFalse(call("set_drink_count", """{"drink_id":"$smoothieId","person":"thomas","count":2}""").isError)
-            assertFalse(call("set_drink_count", """{"drink_id":"$maryId","person":"thomas","count":1}""").isError)
+            // Added twice is two; the bloody mary once is one.
+            assertEquals(mapOf(smoothieId to 2.0, maryId to 1.0), h.service.snapshot.data.drinkCounts.associate { it.drinkId to it.count })
 
             // get_drinks shows them on their own, not at a meal called "drinks", and the day counts both.
             val day = call("get_drinks", """{"from":"2026-10-26"}""").obj
@@ -170,7 +173,7 @@ class PlannedDrinkToolsTest {
             assertEquals(setOf(Slot("drinks", "On its own")), items.map { it.slot }.toSet())
 
             // An occasion still ties a drink to a meal slot.
-            call("add_drink", """{"date":"2026-10-26","occasion":"dinner","recipe_id":"smoothie"}""")
+            call("add_drink", """{"date":"2026-10-26","occasion":"dinner","recipe_id":"smoothie","person":"thomas"}""")
             val atDinner = h.service.snapshot.data.drinks.single { it.occasionId == "dinner" }
             assertFalse(atDinner.onItsOwn)
         }
@@ -179,15 +182,15 @@ class PlannedDrinkToolsTest {
     @Test
     fun removingADrinkTakesItsCountsAndUndoBringsThemBack() = runBlocking<Unit> {
         val h = harness()
-        val (planned, _) = h.service.addPairingToMeal(admin, dinner.id, "Pinot Noir")
-        h.service.setDrinkCount(admin, planned.id, "thomas", 1.0)
+        val (planned, _) = h.service.addPairingToMeal(admin, dinner.id, "Pinot Noir", "thomas")
+        h.service.setDrinkCount(admin, planned.id, "thomas", 2.0)
         h.run { call, _, _ ->
             val removed = call("remove_drink", """{"drink_id":"${planned.id}"}""")
             assertFalse(removed.isError, removed.text)
             assertTrue(h.service.snapshot.data.drinks.isEmpty() && h.service.snapshot.data.drinkCounts.isEmpty())
             h.service.undo(admin, removed.obj.str("auditId"))
         }
-        assertEquals(listOf(DrinkCount(planned.id, "thomas", 1.0)), h.service.snapshot.data.drinkCounts)
+        assertEquals(listOf(DrinkCount(planned.id, "thomas", 2.0)), h.service.snapshot.data.drinkCounts)
         // Phones get the same changes in the sync feed.
         val kinds = h.service.syncChanges(admin, 0, 500).events.flatMap { it.changes }.map { it::class.simpleName }
         assertTrue("UpsertPlannedDrink" in kinds && "SetDrinkCount" in kinds && "DeletePlannedDrink" in kinds, kinds.toString())

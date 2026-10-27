@@ -57,8 +57,8 @@ private val LONG_DAY = DateTimeFormatter.ofPattern("EEEE, d MMM")
  * Add a recipe to one or more days (cook once, eat over several days), for
  * chosen people and servings. Past days are allowed. A [drink] has no
  * servings and no meal: it goes on the day as a drink (occasion [io.github.wellnoted.batchwise.data.PlannedDrinks.DRINKS]),
- * one drink being one serving of its recipe, and each person counts how
- * many they had on the Day screen.
+ * one drink being one serving of its recipe. A drink is one person's own, so
+ * it's for one person, who counts how many they had on the Day screen.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -105,11 +105,13 @@ fun AddToWeekDialog(
                                     Text(AmountFormat.number(s, true))
                                     IconButton(onClick = { servings[p.id] = s + 0.5 }) { Icon(Icons.Outlined.Add, "More servings") }
                                 }
-                                Switch(s != null, { on -> if (on) servings[p.id] = 1.0 else servings.remove(p.id) })
+                                // A drink is one person's: picking someone picks only them.
+                                if (drink) androidx.compose.material3.RadioButton(s != null, { servings.clear(); servings[p.id] = 1.0 })
+                                else Switch(s != null, { on -> if (on) servings[p.id] = 1.0 else servings.remove(p.id) })
                             }
                             HorizontalDivider()
                         }
-                        if (drink) Text("Each person counts how many they had on the Day screen.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (drink) Text("A drink is one person's. They count how many they had on their Day screen.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else Text("Servings are per day: 2 means a double portion each day.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
@@ -123,7 +125,7 @@ fun AddToWeekDialog(
                             }
                         }
                         Row(Modifier.fillMaxWidth().clickable { choosingPeople = true }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("People", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Text(if (drink) "For" else "People", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                             Text(
                                 people.filter { it.id in servings }.joinToString { it.name + (servings[it.id]?.takeIf { s -> s != 1.0 && !drink }?.let { s -> " ×${AmountFormat.number(s, true)}" } ?: "") }.ifEmpty { "Nobody" },
                                 color = MaterialTheme.colorScheme.primary,

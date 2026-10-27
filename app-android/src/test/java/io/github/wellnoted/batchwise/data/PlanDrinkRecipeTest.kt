@@ -98,8 +98,8 @@ class PlanDrinkRecipeTest {
         val lager = drinks.first { it.drink.recipeId == can.id }
         val lemon1 = drinks.first { it.drink.recipeId == lemonade.id }
 
-        // Nothing counted yet: the drinks are there, with no calories.
-        assertEquals(PlannedDrinks.Summary(2, 0.0, 0.0), PlannedDrinks.day(store, catalog, day).summary("pip"))
+        // Added is had: one of each so far.
+        assertEquals(PlannedDrinks.Summary(2, 2.0, 247.0), PlannedDrinks.day(store, catalog, day).summary("pip").let { it.copy(kcal = Math.round(it.kcal).toDouble()) })
 
         store.setDrinkCount(lager, "pip", 2.0)
         store.setDrinkCount(lemon1, "pip", 1.0)
@@ -124,6 +124,47 @@ class PlanDrinkRecipeTest {
     }
 
     @Test
+    fun addingADrinkIsHavingOneAndCountingDownToNoneTakesItOff() {
+        val (store, catalog) = setUp()
+        val lemon = Recipe("lemonade", "Lemonade", 1.0, listOf(RecipeIngredient("Lemonade", quantity = 250.0, unit = MeasureUnit.ML)))
+        store.commit("Lemonade", listOf(Change.UpsertRecipe(lemon)))
+        val add = { people: List<String> -> PlannedDrinks.plan(store, catalog, lemon, listOf(Planning.entry(day, PlannedDrinks.DRINKS, lemon.id, people.map(::Attendee)))) }
+        add(listOf("pip"))
+        val drink = store.plannedDrinks(day, day).single()
+        assertEquals(1.0, PlannedDrinks.day(store, catalog, day).count(drink.id, "pip"))
+
+        // The same drink again is one more on the same card; someone new joins it with one.
+        add(listOf("pip", "rowan"))
+        val d = PlannedDrinks.day(store, catalog, day)
+        assertEquals(1, d.drinks.size)
+        assertEquals(listOf("pip", "rowan"), d.drinks.single().people)
+        assertEquals(2.0, d.count(drink.id, "pip"))
+        assertEquals(1.0, d.count(drink.id, "rowan"))
+
+        // None takes Rowan off; then none for Pip takes the card off, and undo brings it back.
+        store.setDrinkCount(d.drinks.single(), "rowan", 0.0)
+        assertEquals(listOf("pip"), store.plannedDrinks(day, day).single().people)
+        val gone = store.setDrinkCount(store.plannedDrinks(day, day).single(), "pip", 0.0)!!
+        assertTrue(store.plannedDrinks(day, day).isEmpty())
+        store.undo(gone)
+        assertEquals(2.0, PlannedDrinks.day(store, catalog, day).count(drink.id, "pip"))
+    }
+
+    @Test
+    fun aDrinkAddedBeforeAddingCountedReadsAsOne() {
+        val (store, catalog) = setUp()
+        val old = io.github.wellnoted.batchwise.core.household.PlannedDrink(
+            "old", day, PlannedDrinks.DRINKS, io.github.wellnoted.batchwise.core.recipe.DrinkPairing("Old tea", kcal = 10.0), listOf("pip", "rowan"),
+        )
+        store.commit("Old drink", listOf(Change.UpsertPlannedDrink(old)))
+        assertTrue(store.drinkCounts(day, day).isEmpty(), "nothing rewritten")
+        val d = PlannedDrinks.day(store, catalog, day)
+        assertEquals(1.0, d.count("old", "pip"))
+        assertEquals(PlannedDrinks.Summary(1, 1.0, 10.0), d.summary("rowan"))
+        assertEquals(10.0, d.intake("pip").kcal, "and it's in the day's totals")
+    }
+
+    @Test
     fun theWeekShowsHowManyDrinksEachDayHasAndNothingForDaysWithout() {
         val (store, catalog) = setUp()
         val cider = Recipe("cider", "Pear Cider", 2.0, listOf(RecipeIngredient("Pear cider", quantity = 660.0, unit = MeasureUnit.ML)))
@@ -135,6 +176,13 @@ class PlanDrinkRecipeTest {
         PlannedDrinks.plan(store, catalog, cider, listOf(Planning.entry(day, PlannedDrinks.DRINKS, cider.id, pip)))
         assertEquals(mapOf(day to 2, "2026-10-24" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25"))
         assertTrue(PlannedDrinks.perDay(store, "2026-10-26", "2026-11-01").isEmpty())
+
+        // Drinks are each person's own: the week counts only theirs.
+        val lemon = Recipe("lemonade", "Lemonade", 1.0, listOf(RecipeIngredient("Lemonade", quantity = 250.0, unit = MeasureUnit.ML)))
+        store.commit("Lemonade", listOf(Change.UpsertRecipe(lemon)))
+        PlannedDrinks.plan(store, catalog, lemon, listOf(Planning.entry("2026-10-23", PlannedDrinks.DRINKS, lemon.id, listOf(Attendee("rowan")))))
+        assertEquals(mapOf(day to 2, "2026-10-24" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25", "pip"))
+        assertEquals(mapOf("2026-10-23" to 1), PlannedDrinks.perDay(store, "2026-10-19", "2026-10-25", "rowan"))
     }
 
     @Test

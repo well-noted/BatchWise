@@ -14,6 +14,7 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.DrinkChanges
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -149,5 +150,58 @@ class PlannedDrinksTest {
         assertEquals(HouseholdData(), wire.decodeFromString(HouseholdData.serializer(), "{}"))
         assertFailsWith<IllegalArgumentException> { DrinkPairing("Rocket fuel", abv = 120.0) }
         assertEquals("2026-10-26:dinner:drink:pinot-noir", PlannedDrink.idFor("2026-10-26", "dinner", " Pinot Noir "))
+    }
+
+    private fun Snapshot.after(changes: List<Change>) = changes.fold(this) { acc, c -> c.apply(acc) }
+    /** [changes] made here and then undone, each by its inverse against the state it was applied to, last first. */
+    private fun Snapshot.madeAndUndone(changes: List<Change>): Snapshot {
+        val steps = changes.runningFold(this) { acc, c -> c.apply(acc) }
+        return changes.indices.reversed().fold(steps.last()) { acc, i -> changes[i].inverse(steps[i]).fold(acc) { a, c -> c.apply(a) } }
+    }
+
+    /** The same drinks and counts, whatever order the counts came back in. */
+    private fun assertSameDrinks(expected: Snapshot, actual: Snapshot) {
+        assertEquals(expected.data.drinks, actual.data.drinks)
+        assertEquals(expected.data.drinkCounts.toSet(), actual.data.drinkCounts.toSet())
+    }
+
+    @Test
+    fun addingADrinkCountsOneAndAddingItAgainOneMore() {
+        val tea = PlannedDrink("d2", "2026-10-26", PlannedDrink.ON_ITS_OWN, DrinkPairing("Iced tea", kcal = 5.0), listOf("thomas"))
+        val once = seeded.after(DrinkChanges.add(tea, null, emptyList()))
+        assertEquals(listOf(DrinkCount("d2", "thomas", 1.0)), once.data.drinkCounts)
+
+        val again = DrinkChanges.add(tea.copy(people = listOf("thomas", "kid")), once.data.drinks.single(), once.data.drinkCounts)
+        val twice = once.after(again)
+        assertEquals(1, twice.data.drinks.size, "one card")
+        assertEquals(listOf("thomas", "kid"), twice.data.drinks.single().people)
+        assertEquals(setOf(DrinkCount("d2", "thomas", 2.0), DrinkCount("d2", "kid", 1.0)), twice.data.drinkCounts.toSet())
+        assertSameDrinks(once, once.madeAndUndone(again))
+
+        // A drink from before adding counted, with nobody counted, reads as one each and goes up from there.
+        val old = Change.UpsertPlannedDrink(tea).apply(seeded)
+        assertEquals(listOf(DrinkCount("d2", "thomas", 1.0)), DrinkCount.withDefaults(old.data.drinks, old.data.drinkCounts))
+        assertEquals(2.0, old.after(DrinkChanges.add(tea, old.data.drinks.single(), emptyList())).data.drinkCounts.single().count)
+    }
+
+    @Test
+    fun countingDownToNoneTakesThePersonOffAndTheLastOneTakesTheDrinkOff() {
+        val tea = PlannedDrink("d2", "2026-10-26", PlannedDrink.ON_ITS_OWN, DrinkPairing("Iced tea", kcal = 5.0), listOf("thomas", "kid"))
+        val s = seeded.after(DrinkChanges.add(tea, null, emptyList()))
+        val kidOff = DrinkChanges.setCount(s.data.drinks.single(), s.data.drinkCounts, "kid", 0.0)
+        val one = s.after(kidOff)
+        assertEquals(listOf("thomas"), one.data.drinks.single().people)
+        assertEquals(listOf(DrinkCount("d2", "thomas", 1.0)), one.data.drinkCounts)
+        assertSameDrinks(s, s.madeAndUndone(kidOff))
+
+        val last = DrinkChanges.setCount(one.data.drinks.single(), one.data.drinkCounts, "thomas", 0.0)
+        val none = one.after(last)
+        assertTrue(none.data.drinks.isEmpty() && none.data.drinkCounts.isEmpty())
+        assertSameDrinks(one, one.madeAndUndone(last))
+
+        // Counting someone who isn't on it puts them on it.
+        val back = one.after(DrinkChanges.setCount(one.data.drinks.single(), one.data.drinkCounts, "kid", 2.0))
+        assertEquals(listOf("thomas", "kid"), back.data.drinks.single().people)
+        assertEquals(2.0, back.data.drinkCounts.single { it.personId == "kid" }.count)
     }
 }

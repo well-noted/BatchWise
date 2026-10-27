@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.DrinkChanges
 import io.github.wellnoted.batchwise.core.recipe.Drinks as CoreDrinks
 
 /**
@@ -50,13 +51,18 @@ object PlannedDrinks {
     /** A day's drinks folded into one line: [drinks] different ones, [had] counted, [kcal] from those. */
     data class Summary(val drinks: Int, val had: Double, val kcal: Double)
 
-    /** How many different drinks each day from [from] to [to] has, for the Week view. Days without drinks are left out. */
-    fun perDay(store: Store, from: IsoDate, to: IsoDate): Map<IsoDate, Int> = store.plannedDrinks(from, to).groupingBy { it.date }.eachCount()
+    /**
+     * How many different drinks [personId] has each day from [from] to [to] (everyone's when null),
+     * for the Week view. Days without drinks are left out.
+     */
+    fun perDay(store: Store, from: IsoDate, to: IsoDate, personId: String? = null): Map<IsoDate, Int> =
+        store.plannedDrinks(from, to).filter { personId == null || personId in it.people }.groupingBy { it.date }.eachCount()
 
     fun day(store: Store, catalog: FoodCatalog, date: IsoDate): Day {
         val drinks = store.plannedDrinks(date, date)
         if (drinks.isEmpty()) return Day.EMPTY
-        val counts = store.drinkCounts(date, date)
+        // Anyone on a drink had at least one, also on drinks added before that was counted.
+        val counts = DrinkCount.withDefaults(drinks, store.drinkCounts(date, date))
         val recipe = { id: String -> store.recipe(id) }
         val people = counts.map { it.personId }.distinct()
         return Day(
@@ -87,8 +93,10 @@ object PlannedDrinks {
     /**
      * Puts drink [recipe] on the plan for each day, occasion and people in [entries]
      * (what the add-to-plan dialog chose), as one undoable batch. [replacing] is a
-     * meal entry it was planned as before, taken off. Anyone who avoids alcohol is
-     * left off a drink with alcohol; when that leaves nobody, it's refused.
+     * meal entry it was planned as before, taken off. Each person it's for has one
+     * more of it, so adding the same drink to the same day again adds one to the
+     * count. Anyone who avoids alcohol is left off a drink with alcohol; when that
+     * leaves nobody, it's refused.
      */
     fun plan(store: Store, catalog: FoodCatalog, recipe: Recipe, entries: List<PlanEntry>, replacing: String? = null): Long? {
         if (entries.isEmpty()) return null
@@ -100,6 +108,9 @@ object PlannedDrinks {
             PlannedDrink(PlannedDrink.idFor(e.date, e.occasionId, drink.name), e.date, e.occasionId, drink, people)
         }
         val label = if (planned.size == 1) "${planned[0].date} ${planned[0].occasionId}" else "${planned.size} days"
-        return store.commit("Add ${recipe.title} to $label", listOfNotNull(replacing?.let(Change::DeletePlanEntry)) + planned.map { Change.UpsertPlannedDrink(it) })
+        val adds = planned.distinctBy { it.id }.flatMap { d ->
+            DrinkChanges.add(d, store.plannedDrinks(d.date, d.date).firstOrNull { it.id == d.id }, store.drinkCounts(d.date, d.date))
+        }
+        return store.commit("Add ${recipe.title} to $label", listOfNotNull(replacing?.let(Change::DeletePlanEntry)) + adds)
     }
 }

@@ -118,7 +118,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
             who?.let { p ->
                 scope.launch {
                     val id = withContext(Dispatchers.IO) { c.store.setDrinkCount(d, p.id, n) }
-                    UndoBus.offer("${p.name} had ${DrinkCounts.text(n)} ${d.drink.name}", id)
+                    UndoBus.offer(if (n == 0.0) "${d.drink.name} taken off ${p.name}'s day" else "${p.name} had ${DrinkCounts.text(n)} ${d.drink.name}", id)
                 }
             }
         }
@@ -206,7 +206,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     val ordered = shown.sortedBy { d -> mealFor(d)?.let(meals::indexOf) ?: meals.size }
                     items(ordered, key = { it.id }) { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
                     item(key = "add-drink") {
-                        TextButton(onClick = { onPick(PickTarget(dateText, PlannedDrinks.DRINKS)) }, Modifier.padding(horizontal = 16.dp)) {
+                        TextButton(onClick = { onPick(PickTarget(dateText, PlannedDrinks.DRINKS, personId = who?.id)) }, Modifier.padding(horizontal = 16.dp)) {
                             Icon(Icons.Outlined.Add, null); Text(" Add a drink")
                         }
                     }
@@ -326,11 +326,10 @@ object DayDrinks {
     fun show(date: String) { open = true; showDay.value = date }
 }
 
-/** A day's drinks in one line: how many, what they go with, and the calories had so far. Tapping it opens or folds the cards. */
+/** A day's drinks in one line: how many were had, their calories, and what meals they go with. Tapping it opens or folds the cards. */
 @Composable
 private fun DrinksRow(s: PlannedDrinks.Summary, withMeals: List<String>, open: Boolean, onToggle: () -> Unit) {
-    val had = if (s.had > 0) "${DrinkCounts.text(s.had)} had · ${s.kcal.roundToInt()} calories" else "none counted yet"
-    val with = withMeals.takeIf { it.isNotEmpty() }?.let { "with " + it.joinToString(" and ") }
+    val title = listOfNotNull("Drinks", DrinkCounts.text(s.had), s.kcal.roundToInt().takeIf { it > 0 }?.let { "$it kcal" }).joinToString(" · ")
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle),
         shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer,
@@ -338,15 +337,15 @@ private fun DrinksRow(s: PlannedDrinks.Summary, withMeals: List<String>, open: B
         Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.LocalBar, null)
             Column(Modifier.weight(1f)) {
-                Text("Drinks · ${s.drinks}", style = MaterialTheme.typography.titleSmall)
-                Text(listOfNotNull(with, had).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                if (withMeals.isNotEmpty()) Text("with " + withMeals.joinToString(" and "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Hide drinks" else "Show drinks")
         }
     }
 }
 
-/** A drink on the day: what it is, who it's for, and how many this person had. */
+/** A drink on the person's day: what it is and how many they had. */
 @Composable
 private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: PlannedDrinks.Day, onCount: (PlannedDrink, Double) -> Unit) {
     val label = v.household.occasionsOn(d.date).firstOrNull { it.first == d.occasionId }?.second ?: d.occasionId
@@ -361,9 +360,10 @@ private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: Plan
                 val with = if (d.onItsOwn) day.sizeEach[d.id]?.let { "$it each" } else "with ${label.lowercase()}"
                 Text(listOfNotNull(with, each, d.drink.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            AvatarStack(d.people.map { v.avatar(it) })
+            // A drink is the shown person's own, so no faces: just their count.
             if (personId != null && personId in d.people) {
-                IconButton(onClick = { onCount(d, (had - 1).coerceAtLeast(0.0)) }, enabled = had > 0) { Icon(Icons.Outlined.Remove, "One less") }
+                // Down to none takes them off the drink (and the card goes); undo brings it back.
+                IconButton(onClick = { onCount(d, (had - 1).coerceAtLeast(0.0)) }, enabled = had > 0) { Icon(Icons.Outlined.Remove, if (had <= 1) "Take off" else "One less") }
                 Text(DrinkCounts.text(had), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = { onCount(d, had + 1) }, enabled = had + 1 <= 100) { Icon(Icons.Outlined.Add, "One more") }
             }

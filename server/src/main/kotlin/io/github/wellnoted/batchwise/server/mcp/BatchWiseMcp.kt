@@ -201,7 +201,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Drinks: suggest them only when the user asks, and never alcohol for anyone who avoids it (get_household: avoidsAlcohol, always true for a child).
 - Drink pairings (set_recipe_pairings) are drinks with alcohol that go with a meal: wine, beer, cider, spirits, cocktails. Not tea, coffee or soft drinks. Give each one serving_ml, abv and kcal for one drink, your best estimate: a drink is counted by its calories and its alcohol, not by macros.
 - A mixed drink is tied to a drink recipe, so its nutrition counts (a bloody mary with bacon has protein): search_recipes with category drink for a close match first; if there's none, save one with save_recipe, category drink, ingredients linked to foods so it draws on the inventory, then pair it by its recipe_id.
-- Drinks on the day: add_drink puts a drink on the plan as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). When the user had or will have a drink that isn't tied to a meal, call add_drink with only date and the drink: no occasion, and never record it as a meal. One drink is one serving of its recipe. Different drinks get separate cards; the same drink again is counted with set_drink_count, not added twice. Each person records how many they had with set_drink_count, for themselves only; get_drinks shows drinks (onItsOwn for one not with a meal), counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
+- Drinks on the day are each person's own, not the household's: add_drink puts a drink on one person's plan (person) as its own card, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not (tea, a smoothie recipe). When the user had or will have a drink that isn't tied to a meal, call add_drink with only date and the drink: no occasion, and never record it as a meal. One drink is one serving of its recipe. Different drinks get separate cards. Adding a drink counts one for each person it's for, and adding the same drink to the same day again counts one more. Each person changes how many they had with set_drink_count, for themselves only; 0 takes them off the drink, and the card goes when nobody's left; get_drinks shows drinks (onItsOwn for one not with a meal), counts, calories and alcohol per person and day. Nobody who avoids alcohol can be given or counted for a drink with alcohol.
 - "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten and drinks they counted, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
 - A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
@@ -737,37 +737,37 @@ object BatchWiseMcp {
                 "add_drink",
                 "Put a drink on the day's plan as its own card. A drink on its own, not with a meal, needs only date and the drink (name, or recipe_id of a drink recipe, with serving_ml, abv, kcal for one drink); " +
                     "give occasion only to tie it to a meal slot. From a meal: entry_id and pairing (the name of one of its recipe's pairings), or entry_id with any drink. Drinks without alcohol are fine here. " +
-                    "One drink is one serving of its recipe, and each person counts how many they had with set_drink_count. " +
-                    "It's for the meal's people (or people, or the household), leaving out anyone who avoids alcohol when it has alcohol. " +
-                    "Adding the same drink to the same day again updates it rather than making a second card: to record another one, change the count.",
+                    "A drink is one person's own: give person, whose drink it is (it can be left out only when the meal or household has one person). " +
+                    "One drink is one serving of its recipe, and adding it counts one for them; set_drink_count changes that. A drink with alcohol is refused for someone who avoids alcohol. " +
+                    "Adding the same drink to the same day again counts one more rather than making a second card.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = {
                     prop("entry_id", "string", "The plan entry of the meal it goes with")
                     prop("pairing", "string", "With entry_id: the name of a pairing saved on that meal's recipe")
                     prop("date", "string", "yyyy-MM-dd, when it isn't with a meal")
                     prop("occasion", "string", "Only to tie a drink without entry_id to a meal slot, e.g. dinner. Leave it out for a drink on its own")
-                    stringArray("people", "Who it's for (default: the meal's people, or the household)")
+                    prop("person", "string", "Person id: whose drink it is. Each person keeps their own drinks")
                     drinkProps()
                 },
             ) { a ->
-                val people = a.strings("people")
+                val person = a.strOrNull("person")
                 val (planned, result) = when {
-                    a.strOrNull("pairing") != null -> service.addPairingToMeal(p, a.strOrNull("entry_id") ?: throw ToolInputException("pairing needs the entry_id of its meal"), a.str("pairing"), people)
+                    a.strOrNull("pairing") != null -> service.addPairingToMeal(p, a.strOrNull("entry_id") ?: throw ToolInputException("pairing needs the entry_id of its meal"), a.str("pairing"), person)
                     else -> {
                         val named = a.strOrNull("name") ?: a.strOrNull("recipe_id")?.let { service.recipe(it).title } ?: throw ToolInputException("give the drink's name, a recipe_id, or a pairing")
                         val drink = drinkFrom(a, named)
-                        service.addDrink(p, drink, a.strOrNull("entry_id"), a.strOrNull("date"), a.strOrNull("occasion"), people)
+                        service.addDrink(p, drink, a.strOrNull("entry_id"), a.strOrNull("date"), a.strOrNull("occasion"), person)
                     }
                 }
                 buildJsonObject {
                     put("drinkId", planned.id); put("name", planned.drink.name); put("alcoholic", planned.drink.alcoholic)
-                    putJsonArray("people") { planned.people.forEach { add(JsonPrimitive(it)) } }
+                    put("person", planned.people.single())
                     put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
                 }
             },
             ToolDef(
                 "set_drink_count",
-                "Record how many of a drink on the plan one person had (0 clears it). Only for the person themself: each person's count is theirs. Refused for a drink with alcohol and someone who avoids it.",
+                "Record how many of a drink on the plan one person had. 0 takes them off the drink, and the drink comes off the plan when nobody's left. Only for the person themself: each person's count is theirs. Refused for a drink with alcohol and someone who avoids it.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = {
                     prop("drink_id", "string", "From add_drink or get_drinks")

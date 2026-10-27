@@ -14,7 +14,9 @@ import kotlinx.serialization.Serializable
  * the day, a drink recipe or not. A drink added to the day on its own, not
  * with a meal, is at occasion [ON_ITS_OWN]. Each person records how many they had
  * ([DrinkCount]); the drink itself holds no counts, so editing it never
- * touches what anyone had.
+ * touches what anyone had. Being on a drink is having at least one: adding it
+ * counts 1, and counting down to none takes the person off it (see
+ * [io.github.wellnoted.batchwise.core.state.DrinkChanges]).
  *
  * [people] are who it's for, and who the card shows to. Nobody who avoids
  * alcohol is ever among them for a drink with alcohol: applying a change
@@ -72,6 +74,18 @@ data class DrinkCount(val drinkId: String, val personId: String, val count: Doub
     }
 
     val key: String get() = "$drinkId:$personId"
+
+    companion object {
+        /**
+         * [counts] with anyone on one of [drinks] who has no count as having 1:
+         * being on a drink is having one. Drinks added before adding counted 1
+         * read this way, so nothing needs rewriting.
+         */
+        fun withDefaults(drinks: List<PlannedDrink>, counts: List<DrinkCount>): List<DrinkCount> {
+            val have = counts.map { it.key }.toSet()
+            return counts + drinks.flatMap { d -> d.people.map { DrinkCount(d.id, it, 1.0) } }.filter { it.key !in have }.distinctBy { it.key }
+        }
+    }
 }
 
 /** What a person had to drink on a day: how many drinks, their nutrition, and grams of alcohol. */
@@ -95,7 +109,7 @@ data class DrinkIntake(val drinks: Double, val nutrients: Nutrients, val alcohol
             catalog: FoodCatalog,
         ): DrinkIntake {
             val byId = drinks.filter { it.date == date }.associateBy { it.id }
-            return counts.filter { it.personId == personId && it.drinkId in byId }.fold(NONE) { acc, c ->
+            return DrinkCount.withDefaults(byId.values.toList(), counts).filter { it.personId == personId && it.drinkId in byId }.fold(NONE) { acc, c ->
                 val d = byId.getValue(c.drinkId).drink
                 val per = Drinks.perDrink(d, d.recipeId?.let(recipes), catalog)
                 DrinkIntake(acc.drinks + c.count, acc.nutrients + per * c.count, acc.alcoholG + (d.alcoholG ?: 0.0) * c.count)

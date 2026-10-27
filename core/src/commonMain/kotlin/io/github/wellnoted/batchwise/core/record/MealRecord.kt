@@ -284,7 +284,8 @@ object MealRecords {
         val orphanMarks = eaten.count { it.personId == personId && it.date in from..to && it.entryId !in planIds }
 
         val myDrinks = drinks.filter { it.date in from..to && (personId in it.people || drinkCounts.any { c -> c.drinkId == it.id && c.personId == personId }) }
-        val counts = drinkCounts.filter { it.personId == personId }.associate { it.drinkId to it.count }
+        // Being on a drink is having one, for drinks added before that was counted.
+        val counts = DrinkCount.withDefaults(drinks, drinkCounts).filter { it.personId == personId }.associate { it.drinkId to it.count }
         val drinkItems = myDrinks.mapNotNull { d -> counts[d.id]?.let { drink(d, it, personId, household, recipes, catalog) } }
         val drinksNotHad = myDrinks.count { it.id !in counts }
 
