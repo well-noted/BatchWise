@@ -24,7 +24,7 @@ enum class NutritionBasis {
     /** Computed from linked ingredients. Only this can balance macros. */
     INGREDIENTS,
 
-    /** The recipe's own per-serving numbers (e.g. the other app's), scaling the whole recipe to kcal. */
+    /** The recipe's own per-serving numbers (e.g. from another app's export), scaling the whole recipe to kcal. */
     DECLARED,
 }
 

@@ -65,7 +65,7 @@ data class Storage(
 
 @Serializable
 data class RecipeSource(
-    val kind: String, // "manual", "url", "app-export", "agent", "batchwise-json", ...
+    val kind: String, // "manual", "url", another app's export (AppExportImporter.SOURCE_KIND), "agent", "batchwise-json", ...
     val url: String? = null,
     val externalId: String? = null,
 )

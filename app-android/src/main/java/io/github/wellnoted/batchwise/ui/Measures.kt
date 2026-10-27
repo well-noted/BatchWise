@@ -25,7 +25,7 @@ enum class WeightUnits(val label: String) {
 }
 
 /**
- * Formats an ingredient amount the way another meal-prep app does: the weight first,
+ * Formats an ingredient amount the way meal-prep apps usually do: the weight first,
  * then a kitchen measure in brackets, e.g. "310 g (1½ cups)" or
  * "10.9 oz (1½ cups)". Count and volume lines keep their own unit first.
  */

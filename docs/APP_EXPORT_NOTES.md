@@ -1,13 +1,14 @@
-# Another app's export — importer notes
+# Another app's recipe export — importer notes
 
-Findings from inspecting a personal app export, used to design the other app's importer.
+Findings from inspecting a personal export from another meal-prep app, used to design
+its importer (`AppExportImporter`).
 **No data from that app belongs in this repository.** The importer reads the user's own
 files at runtime.
 
 ## Layout
 
 ```
-recipe-export/
+<export folder>/
   recipes.json      # array of recipe objects (the full file is large; stream it)
   images/           # recipe_{id}.jpg
   README.txt
@@ -49,7 +50,7 @@ The full export has 4,596 recipes (66 MB).
 
   `DietVariantGrouper` classifies each member and mines substitutions only from
   diet variants.
-- **Energy check:** The other app's kcal matches net-carb Atwater within ±5% for 84.6% of
+- **Energy check:** The export's kcal matches net-carb Atwater within ±5% for 84.6% of
   recipes, against 68.8% for total carbs. The importer flags outliers against
   net carbs.
 - **Placeholder record:** id `1000000` has no ingredients and dummy nutrition.
@@ -76,7 +77,7 @@ The full export has 4,596 recipes (66 MB).
   `tbsp`, `clove(s)`, with one `cup` and one `leaves`. The data is mostly
   metric, which is good for computed nutrition.
 - **No per-ingredient nutrition.** Only recipe totals are given. We will compute
-  nutrition from Foods and keep the other app's totals as a reference check.
+  nutrition from Foods and keep the export's totals as a reference check.
 - Calories roughly follow Atwater: P×4 + C×4 + F×9 lands between the
   total-carb and net-carb figures. Expect a ±5% reconciliation tolerance.
 - **`macro_variants`**:
@@ -107,5 +108,5 @@ The full export has 4,596 recipes (66 MB).
   report the remainder.
 - Normalise both `\` and `/` in image paths. Accept any image extension. A
   missing image is not an error.
-- The import is idempotent. Re-running it updates records keyed by the other app's `id`
+- The import is idempotent. Re-running it updates records keyed by the export's `id`
   and never duplicates them.

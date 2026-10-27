@@ -38,7 +38,7 @@ data class ImportSummary(
 data class PhotoJob(val recipeId: String, val imageRef: String)
 
 /**
- * Streams another app's `recipes.json` into the store. Pure: the caller
+ * Streams another app's export `recipes.json` into the store. Pure: the caller
  * opens the file and copies photos.
  *
  * Re-importing is idempotent. Each recipe keeps the food matches its stored

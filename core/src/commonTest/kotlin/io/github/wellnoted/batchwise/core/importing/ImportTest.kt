@@ -16,6 +16,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private const val P = AppExportImporter.ID_PREFIX
+
 class JsonObjectScannerTest {
     private val doc = """[ {"a": "x}{\"y", "b": [1, {"c": 2}]}, {"d": "]"} ,{"e":3} ]"""
 
@@ -45,7 +47,7 @@ class JsonObjectScannerTest {
     }
 }
 
-/** A hand-written file in the other app's export shape. The recipes are invented. */
+/** A hand-written file in the shape of another app's export. The recipes are invented. */
 private val EXPORT_FIXTURE = """
 [
   {
@@ -101,18 +103,18 @@ class AppExportImporterTest {
         assertEquals(3, recipes.size)
         assertTrue(report.truncated)
         assertEquals(1, report.skippedEmpty)
-        // Net-carb Atwater for imp-11 is 120×4 + 182×4 + 70×9 = 1838, 12% under its declared 2100.
-        assertEquals(listOf("imp-11"), report.atwaterOutliers)
+        // Net-carb Atwater for recipe 11 is 120×4 + 182×4 + 70×9 = 1838, 12% under its declared 2100.
+        assertEquals(listOf("${P}11"), report.atwaterOutliers)
         assertEquals(listOf("p40-c30-f30"), report.macroPresets.map { it.id })
 
         val r = recipes[0]
-        assertEquals("imp-10", r.id)
+        assertEquals("${P}10", r.id)
         assertEquals(3.0, r.servings) // 1980 ÷ 660 = 3
         assertEquals(2.0, recipes[2].servings) // 1320 ÷ 660
 
         // With the household's combined dinner (Thomas 660 + Ande 360 = 1020), 1320 kcal reads as 1.5 servings.
         val household = AppExportImporter(AppExportOptions(servingKcal = 1020.0)).feed(EXPORT_FIXTURE)
-        assertEquals(1.5, household.first { it.id == "imp-13" }.servings)
+        assertEquals(1.5, household.first { it.id == "${P}13" }.servings)
         assertTrue(r.servingsInferred)
         assertEquals(660.0, r.declaredNutritionPerServing!!.kcal, 1e-9)
         assertEquals("images/recipe_10.jpg", r.imageRef)
@@ -128,8 +130,8 @@ class AppExportImporterTest {
         val recipes = importer.feed(EXPORT_FIXTURE)
         val groups = DietVariantGrouper.group(recipes)
         assertEquals(1, groups.size)
-        assertEquals("imp-10", groups.single().canonical.id)
-        assertEquals(mapOf("imp-11" to VariantKind.DIET, "imp-13" to VariantKind.SIZE), groups.single().kinds)
+        assertEquals("${P}10", groups.single().canonical.id)
+        assertEquals(mapOf("${P}11" to VariantKind.DIET, "${P}13" to VariantKind.SIZE), groups.single().kinds)
 
         val swap = DietVariantGrouper.mineSubstitutions(groups).single()
         assertEquals("Greek yogurt, nonfat", swap.from)

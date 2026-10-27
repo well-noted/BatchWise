@@ -503,7 +503,7 @@ fun Application.batchWiseModule(
                 }
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Import ${req.url}", result.recipes.map { Change.UpsertRecipe(it) }))
             }
-            // Streams another app's recipes.json in the request body, e.g.
+            // Streams another app's export recipes.json in the request body, e.g.
             //   curl -H "Authorization: Bearer …" --data-binary @recipes.json "…/api/import/app-export"
             post("/import/app-export") {
                 val q = call.request.queryParameters

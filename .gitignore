@@ -1,5 +1,4 @@
 # Personal recipe datasets / exports — never commit
-recipe-export/
 **/recipes.json
 data/private/
 *.export.json

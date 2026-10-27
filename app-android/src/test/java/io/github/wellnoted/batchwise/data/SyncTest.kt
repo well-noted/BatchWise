@@ -51,14 +51,14 @@ class SyncTest {
     }
 
     private val bowl = Recipe(
-        "imp-1", "Test Bowl", 2.0,
+        "r-1", "Test Bowl", 2.0,
         listOf(
             RecipeIngredient("Chicken breast", quantity = 400.0, unit = MeasureUnit.G),
             RecipeIngredient("Greek yogurt", quantity = 200.0, unit = MeasureUnit.G),
         ),
     )
 
-    private fun dinner(date: String, recipeId: String = "imp-1") = PlanEntry(
+    private fun dinner(date: String, recipeId: String = "r-1") = PlanEntry(
         "$date:dinner:ande+thomas", date, "dinner", MealSource.FromRecipe(recipeId), listOf(Attendee("thomas"), Attendee("ande")),
     )
 
@@ -113,7 +113,7 @@ class SyncTest {
     fun phonesAndAnAgentShareOneHousehold() = runBlocking {
         val (a, syncA) = phone("phone-a")
         a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
-        a.commit("Import", listOf(Change.UpsertRecipe(bowl), Change.UpsertRecipe(bowl.copy(id = "imp-2", title = "Other Bowl"))))
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl), Change.UpsertRecipe(bowl.copy(id = "r-2", title = "Other Bowl"))))
         a.commit("Plan dinner", listOf(Change.UpsertPlanEntry(dinner("2026-10-20"))))
 
         val first = syncA.sync()
@@ -132,30 +132,30 @@ class SyncTest {
         syncA.decide(pending.single().id, approve = true)
         val afterApprove = syncA.sync()
         assertEquals(1, afterApprove.pulledEvents)
-        assertEquals("usda:5", a.recipe("imp-1")!!.ingredients[1].foodId)
-        assertEquals("usda:5", a.recipe("imp-2")!!.ingredients[1].foodId)
+        assertEquals("usda:5", a.recipe("r-1")!!.ingredients[1].foodId)
+        assertEquals("usda:5", a.recipe("r-2")!!.ingredients[1].foodId)
         assertEquals(mapOf("greek yogurt" to "usda:5"), a.confirmedMatches())
 
         // A fresh phone takes the snapshot.
         val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
         assertTrue(syncB.sync().tookSnapshot)
         assertEquals(listOf("thomas", "ande"), b.household()!!.people.map { it.id })
-        assertEquals("usda:5", b.recipe("imp-1")!!.ingredients[1].foodId)
+        assertEquals("usda:5", b.recipe("r-1")!!.ingredients[1].foodId)
         assertEquals(1, b.planEntries("2026-10-19", "2026-10-25").size)
 
         // B swaps Tuesday's dinner; A pulls it.
-        b.commit("Swap dinner", listOf(Change.UpsertPlanEntry(dinner("2026-10-20", "imp-2"))))
+        b.commit("Swap dinner", listOf(Change.UpsertPlanEntry(dinner("2026-10-20", "r-2"))))
         syncB.sync()
         syncA.sync()
-        assertEquals("imp-2", (a.planEntries("2026-10-20", "2026-10-20").single().source as MealSource.FromRecipe).recipeId)
+        assertEquals("r-2", (a.planEntries("2026-10-20", "2026-10-20").single().source as MealSource.FromRecipe).recipeId)
 
         // Both edit Wednesday offline. B's edit is newer, so A's is skipped by the server and replaced by B's.
-        a.commit("A plans Wednesday", listOf(Change.UpsertPlanEntry(dinner("2026-10-21", "imp-1"))))
-        b.commit("B plans Wednesday", listOf(Change.UpsertPlanEntry(dinner("2026-10-21", "imp-2"))))
+        a.commit("A plans Wednesday", listOf(Change.UpsertPlanEntry(dinner("2026-10-21", "r-1"))))
+        b.commit("B plans Wednesday", listOf(Change.UpsertPlanEntry(dinner("2026-10-21", "r-2"))))
         syncB.sync()
         val conflicted = syncA.sync()
         assertEquals(1, conflicted.conflicts.size, conflicted.toString())
-        assertEquals("imp-2", (a.planEntries("2026-10-21", "2026-10-21").single().source as MealSource.FromRecipe).recipeId)
+        assertEquals("r-2", (a.planEntries("2026-10-21", "2026-10-21").single().source as MealSource.FromRecipe).recipeId)
         assertEquals(0L, a.outboxSize())
 
         // A server-side undo comes down like any other event.

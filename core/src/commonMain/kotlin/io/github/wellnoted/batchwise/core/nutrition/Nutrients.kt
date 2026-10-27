@@ -31,7 +31,7 @@ data class Nutrients(
     /** Energy implied by the macros (Atwater general factors, 4/4/9) using total carbohydrate. */
     val atwaterKcal: Double get() = proteinG * 4 + carbsTotalG * 4 + fatG * 9
 
-    /** As [atwaterKcal] but with net carbs. Labels that exclude fiber energy (like the other app's) match this one better. */
+    /** As [atwaterKcal] but with net carbs. Labels that exclude fiber energy (like some meal-prep apps') match this one better. */
     val atwaterNetKcal: Double get() = proteinG * 4 + netCarbsG * 4 + fatG * 9
 
     fun isKnown(n: Nutrient) = n !in missing

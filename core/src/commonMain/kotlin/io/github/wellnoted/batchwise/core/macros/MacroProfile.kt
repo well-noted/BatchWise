@@ -78,7 +78,7 @@ data class MacroProfile(val id: String, val name: String, val split: MacroSplit)
 
         private val CODE = Regex("""^p(\d{1,2})-c(\d{1,2})-f(\d{1,2})$""")
 
-        /** Parses compact split codes such as `p40-c30-f30` (the other app's variant names). */
+        /** Parses compact split codes such as `p40-c30-f30` (the variant names in another app's export). */
         fun parseCode(code: String): MacroProfile? {
             val m = CODE.matchEntire(code.trim().lowercase()) ?: return null
             val (p, c, f) = m.destructured
