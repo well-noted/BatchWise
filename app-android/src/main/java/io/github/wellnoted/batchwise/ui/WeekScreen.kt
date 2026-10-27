@@ -145,12 +145,12 @@ fun WeekScreen(onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, o
  */
 @Composable
 private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<String>) -> Unit) {
-    val recipes = entries.filter { it.recipeId != null }.groupBy { it.recipeId!! }.values.sortedBy { es -> es.minOf { it.entry.date } }
+    val recipes = entries.filter { it.recipeId != null && !it.readyToEat }.groupBy { it.recipeId!! }.values.sortedBy { es -> es.minOf { it.entry.date } }
     var picking by rememberSaveable { mutableStateOf(false) }
     // Everything this week starts ticked; untick what you're not cooking now.
     val ids = recipes.map { it.first().recipeId!! }
     var picked by rememberSaveable(ids.joinToString(",")) { mutableStateOf(ids.toSet()) }
-    val prepMinutes = entries.filter { it.cookDay }.distinctBy { it.recipeId to it.entry.date }.sumOf { it.prepMinutes ?: 0 }
+    val prepMinutes = entries.filter { it.cookDay && !it.readyToEat }.distinctBy { it.recipeId to it.entry.date }.sumOf { it.prepMinutes ?: 0 }
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

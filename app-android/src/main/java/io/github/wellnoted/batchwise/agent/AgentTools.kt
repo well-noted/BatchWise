@@ -31,7 +31,9 @@ import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.shopping.Product
@@ -104,7 +106,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("categorize_recipes", "File dishes under breakfast, main (lunch/dinner) or snack. Applies to every version of each dish. It only decides where a dish shows when browsing: any recipe can still be planned for any meal and is portioned for that meal.") {
             strArray("recipe_ids", "Recipe ids", required = true); str("category", "breakfast, main or snack; 'none' goes back to the title guess", required = true)
         },
-        spec("get_recipe", "A recipe's ingredients and steps. With people, also each person's portion scaled to their target for that date and occasion, with its nutrition.") {
+        spec("get_recipe", "A recipe's ingredients and steps, and its prep: bulk (cooked once, eaten over several days), fresh (made each time it's eaten) or ready_to_eat (nothing to cook or prepare). With people, also each person's portion scaled to their target for that date and occasion, with its nutrition.") {
             str("id", "Recipe id", required = true); strArray("people", "Person ids"); str("date", "yyyy-MM-dd (default today)"); str("occasion", "Occasion id (default dinner)")
         },
         spec("search_foods", "Search the food database (USDA plus household foods) for a food id to use in a recipe ingredient. Returns calories and macros per 100 g.") {
@@ -121,6 +123,14 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("variant_of", "Id of the recipe this is a variation of")
             str("variant_label", "Short name for the variation, e.g. 'Dairy-free'")
             str("category", "breakfast, main (lunch/dinner) or snack")
+            str("prep", "bulk (cooked once, eaten over several days), fresh (made each time it's eaten) or ready_to_eat (nothing to cook or prepare, eaten as it comes, like kimchi from the jar). Left out, it keeps what it had (bulk for a new recipe)")
+        },
+        spec(
+            "set_recipe_prep",
+            "Say how a recipe is made: bulk (the default: cooked once and eaten over several days, so prep sessions cook it ahead and leftovers are boxed), fresh (made each time it's eaten, never ahead, like a fried egg on toast) " +
+                "or ready_to_eat (nothing to cook or prepare, like kimchi from the jar or a bought yogurt). Fresh and ready-to-eat recipes are never in a prep session, thawed or boxed; a ready-to-eat one comes out of the Kitchen when it's marked eaten. All three count for nutrition and the shopping list.",
+        ) {
+            str("recipe_id", "Recipe id", required = true); str("prep", "bulk, fresh or ready_to_eat", required = true)
         },
         spec(
             "set_meal",
@@ -302,6 +312,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "get_recipe" -> getRecipe(input)
             "search_foods" -> searchFoods(input)
             "save_recipe" -> saveRecipe(input)
+            "set_recipe_prep" -> setRecipePrep(input)
             "set_meal" -> setMeal(input)
             "get_plan" -> getPlan(input)
             "remove_meal" -> removeMeal(input)
@@ -533,7 +544,11 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputError("category is breakfast, main or snack") }
             ?: parent?.let { MealCategory.tagged(it.tags) }
         val label = a.strOrNull("variant_label")
+        // Prep changes only when asked: the recipe's own field, or the prep argument. Otherwise it keeps what it had.
+        val prep = a.strOrNull("prep")?.let { PrepStyle.parse(it) ?: throw ToolInputError("prep is bulk, fresh or ready_to_eat") }
+            ?: parsed.prep.takeIf { "prep" in o } ?: store.recipe(parsed.id)?.prep ?: PrepStyle.BULK
         val recipe = parsed.copy(
+            prep = prep,
             parentId = parent?.id ?: parsed.parentId,
             tags = parsed.tags.filterNot { t -> (label != null && t.startsWith(RecipeGroups.VARIANT_TAG)) || (category != null && MealCategory.entries.any { it.tag == t }) }.toSet() +
                 listOfNotNull(label?.let { RecipeGroups.VARIANT_TAG + it }, category?.tag),
@@ -549,6 +564,14 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             buildJsonObject { put("saved", recipe.id); put("portionable", portionable); parent?.let { put("variant_of", it.id) } },
             if (parent != null) "Saved ${label ?: recipe.title} as a version of ${parent.title}" else "Saved recipe ${recipe.title}", id,
         )
+    }
+
+    private fun setRecipePrep(a: JsonObject): ToolOutcome {
+        val r = store.recipe(a.str("recipe_id")) ?: throw ToolInputError("no recipe ${a.str("recipe_id")}")
+        val prep = PrepStyle.parse(a.str("prep")) ?: throw ToolInputError("prep is bulk, fresh or ready_to_eat")
+        if (r.prep == prep) return ToolOutcome(buildJsonObject { put("recipeId", r.id); put("prep", prep.key); put("status", "unchanged") }, "${r.title} was already ${prep.label.lowercase()}")
+        val id = store.commit("Assistant: ${r.title} ${prep.label.lowercase()}", listOf(Change.SetRecipePrep(r.id, prep)))
+        return ToolOutcome(buildJsonObject { put("recipeId", r.id); put("prep", prep.key); put("status", "applied") }, "${r.title}: ${prep.label.lowercase()}", id)
     }
 
     private fun setMeal(a: JsonObject): ToolOutcome {
@@ -570,8 +593,13 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val label = external ?: store.recipe(recipeId!!)?.title ?: recipeId
         // Logged after the fact: the eaten marks (and, for a recipe, cooked that day) go in the same undoable step.
         val eaten = if ((a["eaten"] as? JsonPrimitive)?.booleanOrNull == true) {
-            val snapshot = Snapshot(data = HouseholdData(household = h, plan = listOf(entry)))
-            people.flatMap { pid -> Leftovers.eatenChanges(entry, pid, true, snapshot) }.distinct()
+            // The recipe and the Kitchen too: a ready-to-eat recipe comes out of the inventory as it's eaten.
+            val snapshot = Snapshot(
+                library = BatchWiseDocument(recipes = listOfNotNull(recipeId?.let(store::recipe))),
+                data = HouseholdData(household = h, plan = listOf(entry), inventory = store.inventory()),
+            )
+            var state = snapshot
+            people.flatMap { pid -> Leftovers.eatenChanges(entry.copy(cookedOn = state.data.plan.first().cookedOn), pid, true, state, catalog).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } } }
         } else emptyList()
         val id = store.commit((if (eaten.isEmpty()) "Assistant set" else "Assistant logged") + " $occasion on $date: $label", listOf(Change.UpsertPlanEntry(entry)) + eaten)
         return ToolOutcome(buildJsonObject { put("entryId", entry.id); put("status", "applied") }, "Set $occasion on $date: $label", id)
