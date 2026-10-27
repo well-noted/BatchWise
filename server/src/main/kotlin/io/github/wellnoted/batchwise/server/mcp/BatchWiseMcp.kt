@@ -90,6 +90,7 @@ import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.server.PlanPreview
 import io.github.wellnoted.batchwise.server.MatchReport
+import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.server.UnmappedFood
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import kotlin.math.roundToLong
@@ -166,6 +167,9 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.UUID
 
+/** The most meals one set_meals call takes: a month of several meals a day for a household. */
+private const val MAX_MEALS = 200
+
 private const val INSTRUCTIONS = """
 BatchWise is a household meal-prep planner. Use these tools to read and change its recipes, meal plan, inventory and shopping lists.
 - Dates are ISO yyyy-MM-dd. Occasions are ids from the person's day template (get_household lists them), such as breakfast, lunch, dinner, snack1. You can also use a new id for an extra meal.
@@ -188,6 +192,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
+- When the user says which meals they want on several days ("tacos Monday, pasta Tuesday…"), set them all with one set_meals call, never one set_meal per meal.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
 - To talk someone through cooking several planned recipes at once, use prep_session.
 - A recipe is prepped in bulk (cooked once and eaten over several days; the default) or made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast). get_recipe and search_recipes show which as prep. When the user says a recipe is made to order, cooked on the day, or not something they prep ahead, mark it with set_recipe_prep prep=fresh. Don't batch a fresh recipe when planning: create_plan already gives it one day per cook, so don't stretch it over days with set_meal or swap_plan_chunk either. Prep sessions leave fresh recipes out, and record_cooking never boxes them for later days.
@@ -358,7 +363,7 @@ object BatchWiseMcp {
      */
     val MOBILE_TOOLS = setOf(
         "get_household", "search_recipes", "get_recipe",
-        "get_plan", "set_meal", "set_portion", "create_plan", "swap_plan_chunk", "remove_meal",
+        "get_plan", "set_meal", "set_meals", "set_portion", "create_plan", "swap_plan_chunk", "remove_meal",
         "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory",
         "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "mark_eaten", "thaw_plan",
         "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
@@ -407,6 +412,54 @@ object BatchWiseMcp {
     private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
         suspend fun Caller.submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
+
+        // What set_meal takes, and set_meals takes for each meal.
+        val mealFields: JsonObjectBuilder.() -> Unit = {
+            prop("date", "string", "yyyy-MM-dd")
+            prop("occasion", "string", "Occasion id, e.g. lunch")
+            stringArray("people", "Person ids eating this")
+            prop("recipe_id", "string", "Cook this recipe")
+            prop("external_name", "string", "Or: an outside meal")
+            prop("kcal", "number", "Estimated kcal for external_name")
+            prop("protein_g", "number", "Estimated protein")
+            prop("carbs_g", "number", "Estimated carbs")
+            prop("fat_g", "number", "Estimated fat")
+            prop("skip", "boolean", "Or: nobody eats at this occasion")
+            prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
+            prop("note", "string", "Optional note")
+            prop("eaten", "boolean", "They've already had it (default false)")
+        }
+
+        fun mealEntry(a: Args): PlanEntry {
+            val people = a.strings("people").sorted().ifEmpty { throw ToolInputException("people is required") }
+            val chosen = listOfNotNull(a.strOrNull("recipe_id"), a.strOrNull("external_name"), a.bool("skip")?.takeIf { it }?.toString())
+            if (chosen.size != 1) throw ToolInputException("give exactly one of recipe_id, external_name, skip")
+            val source = when {
+                a.strOrNull("recipe_id") != null -> MealSource.FromRecipe(service.recipe(a.str("recipe_id")).id)
+                a.strOrNull("external_name") != null -> MealSource.External(
+                    a.str("external_name"),
+                    a.num("kcal")?.let { Nutrients(kcal = it, proteinG = a.num("protein_g") ?: 0.0, carbsTotalG = a.num("carbs_g") ?: 0.0, fatG = a.num("fat_g") ?: 0.0) },
+                )
+                else -> MealSource.Skip
+            }
+            if (a.bool("eaten") == true && source == MealSource.Skip) throw ToolInputException("a skipped meal can't be eaten")
+            val date = a.str("date")
+            val occasion = a.str("occasion")
+            return PlanEntry(
+                id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
+                attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
+            )
+        }
+
+        // The meals, then for those already had (eaten=true) the eaten marks: a recipe meal also counts as cooked that day.
+        fun mealChanges(meals: List<Pair<PlanEntry, Boolean>>): List<Change> {
+            val sets = meals.map { (e, _) -> Change.UpsertPlanEntry(e) }
+            var state = sets.fold(service.snapshot) { acc, c -> c.apply(acc) }
+            val ate = meals.filter { it.second }.flatMap { (e, _) ->
+                markEatenChanges(state, e, e.attendees.map { it.personId }, true).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } }
+            }
+            return sets + ate
+        }
 
         return listOf(
             ToolDef(
@@ -1003,46 +1056,63 @@ object BatchWiseMcp {
             ToolDef(
                 "set_meal",
                 "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. It replaces any existing entry for the same date, occasion and people. " +
-                    "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list.",
+                    "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list. " +
+                    "For more than one meal, use set_meals.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
-                schema = {
-                    prop("date", "string", "yyyy-MM-dd")
-                    prop("occasion", "string", "Occasion id, e.g. lunch")
-                    stringArray("people", "Person ids eating this")
-                    prop("recipe_id", "string", "Cook this recipe")
-                    prop("external_name", "string", "Or: an outside meal")
-                    prop("kcal", "number", "Estimated kcal for external_name")
-                    prop("protein_g", "number", "Estimated protein")
-                    prop("carbs_g", "number", "Estimated carbs")
-                    prop("fat_g", "number", "Estimated fat")
-                    prop("skip", "boolean", "Or: nobody eats at this occasion")
-                    prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
-                    prop("note", "string", "Optional note")
-                    prop("eaten", "boolean", "They've already had it (default false)")
-                },
+                schema = mealFields,
                 required = listOf("date", "occasion", "people"),
             ) { a ->
-                val people = a.strings("people").sorted().ifEmpty { throw ToolInputException("people is required") }
-                val chosen = listOfNotNull(a.strOrNull("recipe_id"), a.strOrNull("external_name"), a.bool("skip")?.takeIf { it }?.toString())
-                if (chosen.size != 1) throw ToolInputException("give exactly one of recipe_id, external_name, skip")
-                val source = when {
-                    a.strOrNull("recipe_id") != null -> MealSource.FromRecipe(service.recipe(a.str("recipe_id")).id)
-                    a.strOrNull("external_name") != null -> MealSource.External(
-                        a.str("external_name"),
-                        a.num("kcal")?.let { Nutrients(kcal = it, proteinG = a.num("protein_g") ?: 0.0, carbsTotalG = a.num("carbs_g") ?: 0.0, fatG = a.num("fat_g") ?: 0.0) },
-                    )
-                    else -> MealSource.Skip
+                val entry = mealEntry(a)
+                val changes = mealChanges(listOf(entry to (a.bool("eaten") == true)))
+                buildJsonObject { put("entryId", entry.id); put("result", submit("Set ${entry.occasionId} on ${entry.date}", *changes.toTypedArray())) }
+            },
+            ToolDef(
+                "set_meals",
+                "Set many meals in one change, such as the dinners the user lists for the week. Each meal takes set_meal's fields and replaces any existing entry for its date, occasion and people. " +
+                    "people at the top is used for every meal that doesn't list its own. Every meal is checked first: if any is wrong, nothing is set and the error names it. " +
+                    "Use this instead of calling set_meal once per meal. To have BatchWise pick the recipes, use create_plan.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = {
+                    putJsonObject("meals") {
+                        put("type", "array")
+                        put("description", "The meals, at most $MAX_MEALS")
+                        putJsonObject("items") {
+                            put("type", "object")
+                            putJsonObject("properties", mealFields)
+                            putJsonArray("required") { add(JsonPrimitive("date")); add(JsonPrimitive("occasion")) }
+                        }
+                    }
+                    stringArray("people", "Person ids for the meals that don't list their own")
+                },
+                required = listOf("meals"),
+            ) { a ->
+                val meals = a.array("meals")?.takeIf { it.isNotEmpty() } ?: throw ToolInputException("'meals' is required")
+                if (meals.size > MAX_MEALS) throw ToolInputException("at most $MAX_MEALS meals at a time, got ${meals.size}")
+                val people = a.all["people"]
+                val parsed = meals.mapIndexed { i, el ->
+                    val o = el as? JsonObject ?: throw ToolInputException("meal ${i + 1} is not an object")
+                    val withPeople = if (o["people"] == null && people != null) JsonObject(o + ("people" to people)) else o
+                    try {
+                        mealEntry(Args(withPeople)) to ((o["eaten"] as? JsonPrimitive)?.booleanOrNull == true)
+                    } catch (e: Exception) {
+                        val what = listOfNotNull((o["date"] as? JsonPrimitive)?.contentOrNull, (o["occasion"] as? JsonPrimitive)?.contentOrNull).joinToString(" ")
+                        val why = if (e is NotFoundException) "no ${e.message}" else e.message
+                        throw ToolInputException("meal ${i + 1}${if (what.isEmpty()) "" else " ($what)"}: $why")
+                    }
                 }
-                val date = a.str("date")
-                val occasion = a.str("occasion")
-                val entry = PlanEntry(
-                    id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
-                    attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
-                )
-                if (a.bool("eaten") == true && source == MealSource.Skip) throw ToolInputException("a skipped meal can't be eaten")
-                val set = Change.UpsertPlanEntry(entry)
-                val ate = if (a.bool("eaten") == true) markEatenChanges(set.apply(service.snapshot), entry, people, true) else emptyList()
-                buildJsonObject { put("entryId", entry.id); put("result", submit("Set $occasion on $date", set, *ate.toTypedArray())) }
+                val eaten = parsed.associate { (e, had) -> e.id to had }
+                val entries = parsed.map { it.first }
+                entries.groupBy { it.id }.values.firstOrNull { it.size > 1 }?.first()?.let { e ->
+                    throw ToolInputException("${e.occasionId} on ${e.date} for ${e.attendees.joinToString { it.personId }} is in meals more than once")
+                }
+                val dates = entries.map { it.date }.sorted()
+                val span = if (dates.first() == dates.last()) dates.first() else "${dates.first()} to ${dates.last()}"
+                buildJsonObject {
+                    putJsonArray("entries") {
+                        entries.forEach { e -> addJsonObject { put("date", e.date); put("occasion", e.occasionId); put("entryId", e.id) } }
+                    }
+                    put("result", submit("Set ${entries.size} meal${if (entries.size == 1) "" else "s"}, $span", *mealChanges(entries.map { it to (eaten[it.id] == true) }).toTypedArray()))
+                }
             },
             ToolDef(
                 "set_portion",
