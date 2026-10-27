@@ -1,0 +1,87 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.food.DietRule
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.FoodTrait
+import io.github.wellnoted.batchwise.core.food.Restriction
+import io.github.wellnoted.batchwise.core.food.Severity
+import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.people.Person
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** A drink recipe goes on the plan as a drink card that each person counts, never as a meal sized to their calories. */
+class PlanDrinkRecipeTest {
+    private val day = "2026-10-21"
+    private val lager = Food("user:lager", "Pale lager", Nutrients(kcal = 42.0), traits = setOf(FoodTrait.ALCOHOL))
+    private val can = Recipe("lager-can", "Pale Lager Can", 1.0, listOf(RecipeIngredient("Pale lager", foodId = lager.id, quantity = 350.0, unit = MeasureUnit.G)))
+    private val noAlcohol = DietRule("no_alcohol", "No alcohol", setOf(FoodTrait.ALCOHOL))
+
+    private fun setUp(): Pair<Store, AppCatalog> {
+        val store = memoryStore()
+        store.commit(
+            "Setup",
+            listOf(
+                Change.UpsertPerson(Person("pip", "Pip", kcalOverride = 2000.0)),
+                Change.UpsertPerson(Person("rowan", "Rowan", kcalOverride = 2400.0, restrictions = listOf(Restriction(noAlcohol, Severity.PREFERENCE)))),
+                Change.UpsertFood(lager), Change.UpsertRecipe(can),
+            ),
+        )
+        return store to AppCatalog(store, testFoods())
+    }
+
+    @Test
+    fun aDrinkRecipeBecomesADrinkCardNotAMeal() {
+        val (store, catalog) = setUp()
+        val entries = listOf(day, "2026-10-22").map { Planning.entry(it, "dinner", can.id, listOf(Attendee("pip"), Attendee("rowan"))) }
+        val id = PlannedDrinks.plan(store, catalog, can, entries)!!
+        assertTrue(store.planEntries(day, "2026-10-22").isEmpty(), "no meal is planned")
+        val drinks = store.plannedDrinks(day, "2026-10-22")
+        assertEquals(2, drinks.size)
+        val first = drinks.first()
+        assertEquals(can.id, first.drink.recipeId)
+        assertTrue(first.drink.alcoholic)
+        assertEquals(listOf("pip"), first.people, "someone who avoids alcohol is left off")
+
+        store.undo(id)
+        assertTrue(store.plannedDrinks(day, "2026-10-22").isEmpty())
+    }
+
+    @Test
+    fun aDrinkPlannedAsAMealBeforeIsMovedToADrinkCard() {
+        val (store, catalog) = setUp()
+        val meal = Planning.entry(day, "dinner", can.id, listOf(Attendee("pip")))
+        Planning.save(store, meal, can.title)
+        PlannedDrinks.plan(store, catalog, can, listOf(meal), replacing = meal.id)
+        assertTrue(store.planEntries(day, day).isEmpty())
+        assertEquals(1, store.plannedDrinks(day, day).size)
+    }
+
+    @Test
+    fun nobodyLeftWhoMayHaveItIsRefused() {
+        val (store, catalog) = setUp()
+        assertFailsWith<IllegalArgumentException> { PlannedDrinks.plan(store, catalog, can, listOf(Planning.entry(day, "dinner", can.id, listOf(Attendee("rowan"))))) }
+        assertTrue(store.plannedDrinks(day, day).isEmpty())
+    }
+
+    @Test
+    fun theDayCountsWhatEachPersonHad() {
+        val (store, catalog) = setUp()
+        PlannedDrinks.plan(store, catalog, can, listOf(Planning.entry(day, "dinner", can.id, listOf(Attendee("pip")))))
+        val drink = store.plannedDrinks(day, day).single()
+        assertEquals(147.0, PlannedDrinks.day(store, catalog, day).kcalEach.getValue(drink.id), 1.0)
+
+        store.setDrinkCount(drink, "pip", 2.0)
+        val d = PlannedDrinks.day(store, catalog, day)
+        assertEquals(2.0, d.count(drink.id, "pip"))
+        assertEquals(294.0, d.intake("pip").kcal, 2.0)
+        assertEquals(0.0, d.intake("rowan").kcal)
+    }
+}

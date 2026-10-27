@@ -55,11 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import io.github.wellnoted.batchwise.core.household.DrinkCount
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.data.DrinkCounts
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +82,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
     var personId by rememberSaveable { mutableStateOf<String?>(null) }
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }
-    val drinks by rememberQuery(dateText) { store.plannedDrinks(dateText, dateText) to store.drinkCounts(dateText, dateText) }
+    val drinks by rememberQuery(dateText) { PlannedDrinks.day(store, catalog, dateText) }
 
     ScreenScaffold(
         dayTitle(date),
@@ -103,8 +103,8 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         val who = members.firstOrNull { it.id == personId } ?: members.firstOrNull()
         val meals = v.on(dateText).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
         // A drink shows to the people it's for, under the meal it goes with: its own entry, else the first meal at its occasion.
-        val (dayDrinks, counts) = drinks ?: (emptyList<PlannedDrink>() to emptyList())
-        val shown = dayDrinks.filter { d -> who == null || who.id in d.people }
+        val day = drinks ?: PlannedDrinks.Day.EMPTY
+        val shown = day.drinks.filter { d -> who == null || who.id in d.people }
         fun mealFor(d: PlannedDrink) = meals.firstOrNull { it.entry.id == d.entryId } ?: meals.firstOrNull { it.entry.occasionId == d.occasionId }
         val onDrinkCount: (PlannedDrink, Double) -> Unit = { d, n ->
             who?.let { p ->
@@ -140,8 +140,10 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                     }
                 }
                 val target = v.dayTarget(who.id, dateText)
-                val eaten = v.eatenOn(who.id, dateText)
-                val planned = v.plannedOn(who.id, dateText)
+                // What they had to drink counts as had and as planned.
+                val drunk = day.intake(who.id)
+                val eaten = v.eatenOn(who.id, dateText) + drunk
+                val planned = v.plannedOn(who.id, dateText) + drunk
                 if (target != null) Summary(eaten.kcal, planned.kcal, target.kcal, listOf(
                     Triple("Protein", eaten.proteinG, target.proteinG),
                     Triple("Fat", eaten.fatG, target.fatG),
@@ -182,9 +184,9 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     },
                 )
-                shown.filter { mealFor(it) == e }.forEach { d -> DrinkCard(d, v, who?.id, counts, onDrinkCount) }
+                shown.filter { mealFor(it) == e }.forEach { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
             }
-            items(shown.filter { mealFor(it) == null }, key = { it.id }) { d -> DrinkCard(d, v, who?.id, counts, onDrinkCount) }
+            items(shown.filter { mealFor(it) == null }, key = { it.id }) { d -> DrinkCard(d, v, who?.id, day, onDrinkCount) }
         }
     }
 }
@@ -290,15 +292,16 @@ private fun MealCard(
 
 /** A drink on the day: what it is, who it's for, and how many this person had. */
 @Composable
-private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, counts: List<DrinkCount>, onCount: (PlannedDrink, Double) -> Unit) {
+private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: PlannedDrinks.Day, onCount: (PlannedDrink, Double) -> Unit) {
     val label = v.household.occasionsOn(d.date).firstOrNull { it.first == d.occasionId }?.second ?: d.occasionId
-    val had = counts.firstOrNull { it.drinkId == d.id && it.personId == personId }?.count ?: 0.0
+    val had = day.count(d.id, personId)
+    val each = day.kcalEach[d.id]?.takeIf { it > 0 }?.let { "${it.roundToInt()} calories each" }
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.LocalBar, null)
             Column(Modifier.weight(1f)) {
                 Text(d.drink.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull("with ${label.lowercase()}", d.drink.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull("with ${label.lowercase()}", each, d.drink.note).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             AvatarStack(d.people.map { v.avatar(it) })
             if (personId != null && personId in d.people) {
