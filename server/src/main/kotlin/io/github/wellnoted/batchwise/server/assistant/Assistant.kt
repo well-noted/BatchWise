@@ -350,6 +350,7 @@ class AssistantService(
             - A mixed drink is tied to a drink recipe so its nutrition counts (a bloody mary with bacon has protein). Look for a close one first (search_recipes, category drink); if there's none, save one with save_recipe, category drink, its ingredients linked to foods so it draws on the inventory. Then pair it by its recipe_id.
             - To put a drink on the day: add_drink, from a meal's pairing (entry_id and pairing) or any drink, alcoholic or not. A drink is one person's: give person, whose drink it is. When the user had or will have a drink that isn't tied to a meal, give add_drink only the date, the person and the drink, no occasion; it's a drink, never a meal. One drink is one serving of its recipe.
             - Different drinks get separate cards. The same drink again isn't added twice: count it with set_drink_count. When someone says how many they had, record it with set_drink_count for that person only. get_drinks shows the day's drinks and totals.
+            - Plain water isn't a drink card: "I drank a bottle of water" is log_water for that person (glass, bottle or an amount). It has no calories. get_water shows their day against their goal.
 
             Bulk, fresh or ready to eat:
             - A recipe is prepped in bulk (cooked once and eaten over several days; the default), made fresh (cooked each time it's eaten, never ahead, like a fried egg on toast) or ready to eat (nothing to cook or prepare, like kimchi from the jar or a bought yogurt). get_recipe and search_recipes show which as prep.
