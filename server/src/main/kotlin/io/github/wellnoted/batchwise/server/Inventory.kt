@@ -255,11 +255,13 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
                     pr.toFood(id)
                 }
             }
-            if (known == null && product == null && pur.foodId == null) notes += "No product found for $code" + if (products == null) " (barcode lookups are off)" else ""
+            // Named once by a person: the item already in the house remembers its barcode.
+            val before = if (known == null && product == null) s.data.inventory.firstOrNull { it.barcode == code } else null
+            if (known == null && product == null && before == null && pur.foodId == null) notes += "No product found for $code" + if (products == null) " (barcode lookups are off)" else ""
             pur = pur.copy(
-                name = pur.name.ifBlank { product?.displayName ?: known?.name ?: "" },
-                foodId = pur.foodId ?: food?.id,
-                unitSize = pur.unitSize ?: product?.unitSize,
+                name = pur.name.ifBlank { product?.displayName ?: known?.name ?: before?.name ?: "" },
+                foodId = pur.foodId ?: food?.id ?: before?.foodId,
+                unitSize = pur.unitSize ?: product?.unitSize ?: before?.unitSize,
                 quantity = pur.quantity ?: product?.packCount?.takeIf { it > 1 }?.let { Quantity(it.toDouble(), MeasureUnit.ITEM) },
             )
         }
@@ -489,7 +491,8 @@ suspend fun BatchWiseService.lookupBarcode(code: String): BarcodeLookupView {
         code, product != null || food != null, product, food?.id, items,
         note = when {
             product == null && food == null && products == null -> "Barcode lookups are off on this server; add it by name."
-            product == null && food == null -> "Open Food Facts doesn't know this product; add it by name."
+            product == null && food == null && items.isNotEmpty() -> "No database knows this product, but it's in the house already; adding it joins that item."
+            product == null && food == null -> "Open Food Facts and UPCitemdb don't know this product; add it by name once and BatchWise will remember the barcode."
             else -> null
         },
     )

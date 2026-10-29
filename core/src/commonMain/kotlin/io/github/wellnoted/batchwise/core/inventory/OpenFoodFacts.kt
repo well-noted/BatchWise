@@ -39,6 +39,17 @@ data class BarcodeProduct(
     val displayName: String
         get() = brand?.takeIf { b -> !name.contains(b, ignoreCase = true) }?.let { "$it $name" } ?: name
 
+    /** This product with what it lacks (size, categories, nutrition, photo) taken from [extra], a second source's answer for the same code. */
+    fun filledFrom(extra: BarcodeProduct) = copy(
+        unitSize = unitSize ?: extra.unitSize,
+        packCount = if (unitSize == null && extra.unitSize != null) extra.packCount else packCount,
+        quantityText = quantityText ?: extra.quantityText,
+        categories = categories.ifEmpty { extra.categories },
+        per100g = per100g ?: extra.per100g,
+        allergens = allergens + extra.allergens,
+        imageUrl = imageUrl ?: extra.imageUrl,
+    )
+
     /**
      * A household food for it, so it gets nutrition, an aisle and a shelf-life
      * kind. Allergens come from the label data, so they're marked unconfirmed

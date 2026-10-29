@@ -12,11 +12,13 @@ import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
 import io.github.wellnoted.batchwise.core.inventory.CheckReason
 import io.github.wellnoted.batchwise.core.inventory.Cookability
 import io.github.wellnoted.batchwise.core.inventory.Cookable
+import io.github.wellnoted.batchwise.core.inventory.Gtin
 import io.github.wellnoted.batchwise.core.inventory.InventoryCheck
 import io.github.wellnoted.batchwise.core.inventory.InventoryMatching
 import io.github.wellnoted.batchwise.core.inventory.OpenFoodFacts
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.inventory.Purchases
+import io.github.wellnoted.batchwise.core.inventory.UpcItemDb
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
@@ -33,9 +35,39 @@ object Barcodes {
     /** A household food made from this barcode earlier. */
     fun known(store: Store, code: String): Food? = store.userFoods().firstOrNull { it.source?.barcode == code }
 
-    /** The product, or null when Open Food Facts doesn't know it. Throws [IOException] when it can't be reached. */
+    /**
+     * The product, or null when neither Open Food Facts nor UPCitemdb knows it.
+     * Each source gets the code in its other forms too, and a case's code finds
+     * its single unit ([Gtin.candidates]). A product with a size wins; one
+     * without is topped up from the next source. Throws [IOException] only when
+     * nothing was found and a source couldn't be reached.
+     */
     fun fetch(code: String): BarcodeProduct? {
-        val c = URL(OpenFoodFacts.url(code)).openConnection() as HttpURLConnection
+        var best: BarcodeProduct? = null
+        var failure: IOException? = null
+        val sources = listOf<Pair<(String) -> String, (String) -> BarcodeProduct?>>(
+            OpenFoodFacts::url to OpenFoodFacts::parse, UpcItemDb::url to UpcItemDb::parse,
+        )
+        for ((urlFor, parse) in sources) {
+            for (candidate in Gtin.candidates(code)) {
+                val found = try {
+                    get(urlFor(candidate), parse)
+                } catch (e: IOException) {
+                    failure = e
+                    break
+                }
+                if (found != null) {
+                    best = best?.filledFrom(found) ?: found
+                    if (best.unitSize != null) return best
+                    break
+                }
+            }
+        }
+        return best ?: failure?.let { throw it }
+    }
+
+    private fun get(url: String, parse: (String) -> BarcodeProduct?): BarcodeProduct? {
+        val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 8_000
         c.readTimeout = 8_000
         // Open Food Facts asks apps to say who they are.
@@ -43,8 +75,8 @@ object Barcodes {
         return try {
             when (c.responseCode) {
                 404 -> null
-                in 200..299 -> OpenFoodFacts.parse(c.inputStream.bufferedReader().readText())
-                else -> throw IOException("Open Food Facts answered ${c.responseCode}")
+                in 200..299 -> parse(c.inputStream.bufferedReader().readText())
+                else -> throw IOException("${URL(url).host} answered ${c.responseCode}")
             }
         } finally {
             c.disconnect()
