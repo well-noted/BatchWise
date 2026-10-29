@@ -252,11 +252,17 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
                 notes += "Couldn't look up $code: ${it.message}"; null
             } else null
             val food = known ?: product?.let { pr ->
-                newFoods.getOrPut(code) {
+                newFoods[code] ?: run {
                     val base = newFoodId(pr.displayName)
                     val id = generateSequence(1) { it + 1 }.map { n -> if (n == 1) base else "$base-$n" }.first { c -> newFoods.values.none { it.id == c } }
                     val plain = pr.toFood(id)
-                    DrinkProducts.make(pr, plain)?.let { made -> newDrinks[code] = made; notes += "Added ${DrinkProducts.describe(made)} to the known drinks"; made.food } ?: plain
+                    val made = DrinkProducts.make(pr, plain)
+                    if (made != null) {
+                        newDrinks[code] = made
+                        notes += "Added ${DrinkProducts.describe(made)} to the known drinks"
+                    }
+                    // Wine has no food of its own: it links to the shared one for its colour.
+                    (if (made != null) made.food else plain)?.also { newFoods[code] = it }
                 }
             }
             // Named once by a person: the item already in the house remembers its barcode.
@@ -264,7 +270,7 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
             if (known == null && product == null && before == null && pur.foodId == null) notes += "No product found for $code" + if (products == null) " (barcode lookups are off)" else ""
             pur = pur.copy(
                 name = pur.name.ifBlank { product?.displayName ?: known?.name ?: before?.name ?: "" },
-                foodId = pur.foodId ?: food?.id ?: before?.foodId,
+                foodId = pur.foodId ?: food?.id ?: newDrinks[code]?.linkFoodId ?: before?.foodId,
                 unitSize = pur.unitSize ?: product?.unitSize ?: before?.unitSize,
                 quantity = pur.quantity ?: product?.packCount?.takeIf { it > 1 }?.let { Quantity(it.toDouble(), MeasureUnit.ITEM) },
             )
@@ -276,7 +282,7 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
         pur
     }
     val catalog = CompositeCatalog(listOf(MapFoodCatalog(newFoods.values), catalog(s)))
-    val changes = newFoods.values.map { Change.UpsertFood(it) } + newDrinks.values.map { Change.UpsertRecipe(it.recipe) } +
+    val changes = newFoods.values.map { Change.UpsertFood(it) } + newDrinks.values.map { it.recipe }.distinctBy { it.id }.filter { r -> s.library.recipes.none { it.id == r.id } }.map { Change.UpsertRecipe(it) } +
         Purchases.changes(resolved, s.data.inventory, catalog, today, { newInventoryId() }, s.data.ingredientMatches)
     val after = changes.fold(s) { acc, c -> c.apply(acc) }
     val touched = changes.mapNotNull {

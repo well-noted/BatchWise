@@ -31,13 +31,39 @@ object DrinkProducts {
 
     private const val ALCOHOL_KCAL_PER_G = 7.0
 
-    /** A drink made from a product: its food (marked as alcohol, with density and calories) and its one-serving recipe. */
-    data class Made(val food: Food, val recipe: Recipe, val servingMl: Double, val abv: Double, val abvEstimated: Boolean)
+    /**
+     * Wine is kept by colour, not by bottle: any red is "Red wine", linked to one shared USDA wine food and one shared
+     * drink, so the kitchen can hold any number of bottles under it.
+     */
+    enum class WineStyle(val slug: String, val title: String, val foodId: String) {
+        RED("wine-red", "Red wine", "usda:173190"),
+        WHITE("wine-white", "White wine", "usda:174837"),
+        ROSE("wine-rose", "Rosé wine", "usda:171908"),
+        SPARKLING("wine-sparkling", "Sparkling wine", "usda:173185"),
+        OTHER("wine", "Wine", "usda:173185"),
+    }
+
+    /**
+     * A drink made from a product: its one-serving [recipe] and the food an inventory item should link to
+     * ([linkFoodId]). [food] is the product's own household food, marked as alcohol with density and calories;
+     * it is null for wine, which links to a shared food instead and needs no food of its own.
+     */
+    data class Made(val food: Food?, val linkFoodId: String, val recipe: Recipe, val servingMl: Double, val abv: Double, val abvEstimated: Boolean)
 
     private val SPIRITS = Regex("""\b(vodka|rum|gin|whiske?y|scotch|bourbon|tequila|mezcal|brandy|cognac|armagnac|liqueur|schnapps|absinthe|spirits?)\b""", RegexOption.IGNORE_CASE)
     private val BEERS = Regex("""\b(beers?|ales?|ipa|lagers?|pilsners?|stouts?|porters?|saisons?|ciders?|hard seltzers?|malt liquor)\b""", RegexOption.IGNORE_CASE)
     private val ABV_IN_TEXT = Regex("""(\d{1,2}(?:\.\d+)?)\s*%\s*(?:abv|alc\w*|vol\w*)""", RegexOption.IGNORE_CASE)
     private val PROOF = Regex("""(\d{2,3})\s*proof""", RegexOption.IGNORE_CASE)
+    private val ROSE = Regex("""\bros[eé]\b""", RegexOption.IGNORE_CASE)
+    private val SPARKLING = Regex("""\b(sparkling|champagne|prosecco|cava|cr[eé]mant|lambrusco|brut|spumante)\b""", RegexOption.IGNORE_CASE)
+    private val WHITE = Regex(
+        """\b(white|blanc|bianco|blanco|chardonnay|riesling|pinot gri(gio|s)|albari[nñ]o|moscato|viognier|chenin|gew[uü]rztraminer|s[eé]millon|muscadet|chablis|sancerre|vinho verde|gr[uü]ner)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RED = Regex(
+        """\b(red|rosso|tinto|pinot noir|merlot|cabernet|malbec|syrah|shiraz|zinfandel|sangiovese|tempranillo|chianti|rioja|bordeaux|barolo|grenache|garnacha|nebbiolo|primitivo|beaujolais|gamay|carmen[eè]re)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val NOT_ALCOHOLIC = Regex("""non-?alcoholic|alcohol-free|zero-proof|dealcoholi[sz]ed""", RegexOption.IGNORE_CASE)
 
     /** What kind of alcoholic drink [p] is, or null when it isn't one. */
@@ -53,6 +79,19 @@ object DrinkProducts {
         }
     }
 
+    /** The colour of a wine product, from its name and categories. */
+    fun wineStyleOf(p: BarcodeProduct): WineStyle {
+        val text = (listOf(p.displayName) + p.categories).joinToString(" ; ")
+        return when {
+            ROSE.containsMatchIn(text) -> WineStyle.ROSE
+            SPARKLING.containsMatchIn(text) -> WineStyle.SPARKLING
+            WHITE.containsMatchIn(text) && !RED.containsMatchIn(text.replace("sauvignon blanc", "", ignoreCase = true)) -> WineStyle.WHITE
+            RED.containsMatchIn(text) -> WineStyle.RED
+            WHITE.containsMatchIn(text) -> WineStyle.WHITE
+            else -> WineStyle.OTHER
+        }
+    }
+
     /** The recipe id of the drink made from a barcode, the same on the phone and the server. */
     fun recipeId(barcode: String) = "drink:$barcode"
 
@@ -64,6 +103,7 @@ object DrinkProducts {
      */
     fun make(product: BarcodeProduct, food: Food): Made? {
         val kind = kindOf(product) ?: return null
+        if (kind == Kind.WINE) return wine(product, wineStyleOf(product))
         val abvRead = product.abv?.takeIf { it > 0 }
             ?: ABV_IN_TEXT.find(product.name)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it in 0.5..95.0 }
             ?: PROOF.find(product.name)?.groupValues?.get(1)?.toDoubleOrNull()?.div(2)?.takeIf { it in 0.5..95.0 }
@@ -92,7 +132,22 @@ object DrinkProducts {
             tags = setOf(MealCategory.DRINK.tag),
             source = RecipeSource("barcode", externalId = product.barcode),
         )
-        return Made(drinkFood, recipe, servingMl, abv, abvRead == null)
+        return Made(drinkFood, drinkFood.id, recipe, servingMl, abv, abvRead == null)
+    }
+
+    private fun wine(product: BarcodeProduct, style: WineStyle): Made {
+        val ml = Kind.WINE.servingMl
+        val recipe = Recipe(
+            id = "drink:${style.slug}",
+            title = style.title,
+            servings = 1.0,
+            // By weight, so it doesn't depend on the shared wine food having a density.
+            ingredients = listOf(RecipeIngredient(name = style.title, foodId = style.foodId, quantity = 147.0, unit = MeasureUnit.G, role = Role.FIXED)),
+            intro = "One glass: ${AmountText.ml(ml)} (5 fl oz) at about 12% ABV, the usual for table wine. Any ${style.title.lowercase().removeSuffix(" wine").ifEmpty { "wine" }} in the kitchen counts as this.",
+            tags = setOf(MealCategory.DRINK.tag, "alcohol", "wine"),
+            source = RecipeSource("manual"),
+        )
+        return Made(null, style.foodId, recipe, ml, Kind.WINE.abv, true)
     }
 
     /** What was made, in a line for a message. */
