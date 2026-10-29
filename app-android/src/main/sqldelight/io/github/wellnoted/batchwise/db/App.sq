@@ -472,3 +472,13 @@ SELECT value FROM meta WHERE key = ?;
 
 setMeta:
 INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?);
+
+deleteMeta:
+DELETE FROM meta WHERE key = ?;
+
+-- Keys with a common prefix, e.g. 'photo-server:%'. Callers use prefixes with no LIKE wildcards in them.
+metaLike:
+SELECT key AS name, value AS content FROM meta WHERE key LIKE ?;
+
+deleteMetaLike:
+DELETE FROM meta WHERE key LIKE ?;

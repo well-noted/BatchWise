@@ -51,6 +51,7 @@ class AppContainer(context: Context) {
     val agent by lazy { io.github.wellnoted.batchwise.agent.AgentSession(store, catalog, matching, imagesDir = imagesDir) }
 
     init {
+        SyncClient.defaultImagesDir = imagesDir
         // Every logged edit goes to the server shortly after, when sync is set up.
         store.onCommit = { if (syncConfigured()) SyncWorker.soon(app) }
     }
