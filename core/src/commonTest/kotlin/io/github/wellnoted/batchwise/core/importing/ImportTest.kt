@@ -189,6 +189,8 @@ class StepAnnotatorTest {
         assertFalse(sear.passive)
         assertEquals(Phase.PACK, StepAnnotator.annotate("Divide between 4 containers and refrigerate.").phase)
         assertEquals(Phase.SERVE, StepAnnotator.annotate("When it's time to eat, reheat for 2 minutes.").phase)
+        // "Preheat" contains "reheat" but is a cooking step, not a serve-time one.
+        assertEquals(Phase.COOK, StepAnnotator.annotate("Preheat air fryer to 375°F / 190°C.").phase)
         assertFalse(Equipment.MICROWAVE in StepAnnotator.annotate("Mix the sauce in a microwave-safe bowl.").equipment)
     }
 

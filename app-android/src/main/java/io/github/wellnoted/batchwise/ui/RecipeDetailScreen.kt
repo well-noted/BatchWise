@@ -403,15 +403,6 @@ fun RecipeDetailScreen(
                         Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
                     }
                 }
-                val servingNow = if (m.entry != null) ServingSteps.split(m.recipe).second else emptyList()
-                if (servingNow.isNotEmpty()) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("When you eat it", style = MaterialTheme.typography.titleMedium)
-                            servingNow.forEach { i -> Text(m.recipe.steps[i].text, style = MaterialTheme.typography.bodyLarge) }
-                        }
-                    }
-                }
 
                 if (!m.portionable && !m.isDrink) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
@@ -526,8 +517,6 @@ fun RecipeDetailScreen(
                 }
 
                 if (m.recipe.steps.isNotEmpty()) {
-                    // A bulk recipe's reheating and plating steps happen at each meal, not when it's cooked.
-                    val (cooking, serving) = ServingSteps.split(m.recipe)
                     @Composable
                     fun StepRow(i: Int) {
                         val done = i in struck
@@ -547,12 +536,7 @@ fun RecipeDetailScreen(
                     HorizontalDivider()
                     Text("Steps", style = MaterialTheme.typography.titleLarge)
                     Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    cooking.forEach { StepRow(it) }
-                    if (serving.isNotEmpty()) {
-                        Text("When you eat it", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
-                        Text("Done at each meal, not when the batch is cooked.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        serving.forEach { StepRow(it) }
-                    }
+                    m.recipe.steps.indices.forEach { StepRow(it) }
                 }
 
                 // Nutrients for each person's portion, this phone's person first. How to portion it folds out under each.
@@ -858,21 +842,3 @@ private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
 }
 
 
-
-/** Which of a recipe's steps happen when a meal is eaten rather than when it's cooked. */
-internal object ServingSteps {
-    /**
-     * Step indexes split into (cooking, serving). Only a bulk recipe has
-     * serving steps of its own: reheating, plating or garnishing each meal.
-     * Fresh and ready-to-eat recipes are made at the meal, so every step is
-     * one list.
-     */
-    fun split(recipe: io.github.wellnoted.batchwise.core.recipe.Recipe): Pair<List<Int>, List<Int>> {
-        val all = recipe.steps.indices.toList()
-        if (recipe.prep != io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK) return all to emptyList()
-        return all.partition { i ->
-            val st = recipe.steps[i]
-            (st.annotation ?: io.github.wellnoted.batchwise.core.steps.StepAnnotator.annotate(st.text)).phase != io.github.wellnoted.batchwise.core.steps.Phase.SERVE
-        }
-    }
-}

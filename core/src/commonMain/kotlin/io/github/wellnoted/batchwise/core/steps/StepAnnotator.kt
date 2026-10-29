@@ -86,7 +86,7 @@ object StepAnnotator {
         Equipment.MICROWAVE, Equipment.FRIDGE, Equipment.FREEZER, Equipment.AIR_FRYER,
     )
     private val PASSIVE_WORDS = Regex("""marinat|soak|overnight|\bset aside\b|\brest\b|\bcool\b|\bsimmer""", RegexOption.IGNORE_CASE)
-    private val SERVE_WORDS = Regex("""time to (re)?heat|time to (eat|serve)|^to reheat|when (you're )?ready to (eat|serve)|reheat""", RegexOption.IGNORE_CASE)
+    private val SERVE_WORDS = Regex("""time to (re)?heat|time to (eat|serve)|^to reheat|when (you're )?ready to (eat|serve)|\breheat""", RegexOption.IGNORE_CASE)
     private val PACK_WORDS = Regex("""containers?|portion (out|remaining|into)|divide .* between|\bstore\b""", RegexOption.IGNORE_CASE)
     private val PREP_WORDS = Regex("""\b(chop|dice|slice|mince|grate|wash|rinse|peel|measure|mix|combine|whisk|stir together|rub|season|toss|mash|drain|defrost|thaw)""", RegexOption.IGNORE_CASE)
     private val ALTERNATIVE = Regex("""^(alternatively|or,? |if you prefer)""", RegexOption.IGNORE_CASE)

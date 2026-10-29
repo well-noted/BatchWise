@@ -12,7 +12,6 @@ import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
-import io.github.wellnoted.batchwise.ui.ServingSteps
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -110,13 +109,5 @@ class ReadyToEatTest {
         val snacks = view.entries.filter { it.recipeId == yogurt.id }
         assertTrue(snacks.all { it.readyToEat && it.cookDay }, "never a leftover, never on the grid")
         assertTrue(view.entries.filter { it.recipeId == stew.id }.none { it.readyToEat })
-    }
-
-    @Test
-    fun servingStepsBelongToTheMealOfABulkRecipe() {
-        assertEquals(listOf(0, 1) to listOf(2), ServingSteps.split(stew))
-        // Made fresh, it's all done at the meal anyway.
-        assertEquals(listOf(0, 1, 2) to emptyList<Int>(), ServingSteps.split(stew.copy(prep = PrepStyle.FRESH)))
-        assertEquals(listOf(0) to emptyList<Int>(), ServingSteps.split(yogurt.copy(prep = PrepStyle.READY_TO_EAT)))
     }
 }
