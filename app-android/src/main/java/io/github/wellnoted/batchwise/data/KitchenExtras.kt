@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
 import io.github.wellnoted.batchwise.core.inventory.CheckReason
 import io.github.wellnoted.batchwise.core.inventory.Cookability
 import io.github.wellnoted.batchwise.core.inventory.Cookable
+import io.github.wellnoted.batchwise.core.inventory.DrinkProducts
 import io.github.wellnoted.batchwise.core.inventory.Gtin
 import io.github.wellnoted.batchwise.core.inventory.InventoryCheck
 import io.github.wellnoted.batchwise.core.inventory.InventoryMatching
@@ -91,14 +92,17 @@ object Barcodes {
     fun changes(store: Store, catalog: FoodCatalog, purchase: Purchase, product: BarcodeProduct?, today: IsoDate): List<Change> {
         val code = purchase.barcode
         val existing = code?.let { known(store, it) }
-        val newFood = if (existing == null && product != null) product.toFood("off:${product.barcode}") else null
+        val plainFood = if (existing == null && product != null) product.toFood("off:${product.barcode}") else null
+        // A beer, wine or spirit also becomes a known drink to add to a day; buying it isn't drinking it.
+        val drink = if (product != null && plainFood != null) DrinkProducts.make(product, plainFood) else null
+        val newFood = drink?.food ?: plainFood
         val foodId = purchase.foodId ?: existing?.id ?: newFood?.id
         val matches = store.confirmedMatches()
         // A scanned pack's weight decides how it's tracked (Kitchen.byWeight); the new food isn't in the catalog yet, so it's passed in.
         // Scanned again without the product (offline, or known already): the pack size of what's in the kitchen with that barcode.
         val size = purchase.unitSize ?: product?.unitSize ?: code?.let { c -> store.inventory().firstOrNull { it.barcode == c }?.unitSize }
         val p = Kitchen.byWeight(purchase.copy(foodId = foodId, unitSize = size), catalog, matches, newFood ?: existing)
-        return listOfNotNull(newFood?.let { Change.UpsertFood(it) }) +
+        return listOfNotNull(newFood?.let { Change.UpsertFood(it) }, drink?.let { Change.UpsertRecipe(it.recipe) }) +
             Purchases.changes(listOf(p), store.inventory(), catalog, today, Kitchen::newId, matches)
     }
 }

@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.BarcodeProduct
+import io.github.wellnoted.batchwise.core.inventory.DrinkProducts
 import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
 import io.github.wellnoted.batchwise.core.inventory.Cookability
 import io.github.wellnoted.batchwise.core.inventory.Cookable
@@ -240,6 +241,8 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
     val matcher = matcher(s)
     val notes = mutableListOf<String>()
     val newFoods = linkedMapOf<String, Food>()
+    // Beer, wine and spirits also become known drinks (a one-serving drink recipe), never counted as drunk.
+    val newDrinks = linkedMapOf<String, DrinkProducts.Made>()
     val resolved = purchases.map { raw ->
         var pur = raw
         pur.barcode?.let { code ->
@@ -252,7 +255,8 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
                 newFoods.getOrPut(code) {
                     val base = newFoodId(pr.displayName)
                     val id = generateSequence(1) { it + 1 }.map { n -> if (n == 1) base else "$base-$n" }.first { c -> newFoods.values.none { it.id == c } }
-                    pr.toFood(id)
+                    val plain = pr.toFood(id)
+                    DrinkProducts.make(pr, plain)?.let { made -> newDrinks[code] = made; notes += "Added ${DrinkProducts.describe(made)} to the known drinks"; made.food } ?: plain
                 }
             }
             // Named once by a person: the item already in the house remembers its barcode.
@@ -272,7 +276,7 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
         pur
     }
     val catalog = CompositeCatalog(listOf(MapFoodCatalog(newFoods.values), catalog(s)))
-    val changes = newFoods.values.map { Change.UpsertFood(it) } +
+    val changes = newFoods.values.map { Change.UpsertFood(it) } + newDrinks.values.map { Change.UpsertRecipe(it.recipe) } +
         Purchases.changes(resolved, s.data.inventory, catalog, today, { newInventoryId() }, s.data.ingredientMatches)
     val after = changes.fold(s) { acc, c -> c.apply(acc) }
     val touched = changes.mapNotNull {

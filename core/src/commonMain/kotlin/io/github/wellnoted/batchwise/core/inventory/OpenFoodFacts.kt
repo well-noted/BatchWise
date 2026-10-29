@@ -34,6 +34,8 @@ data class BarcodeProduct(
     val per100g: Nutrients? = null,
     val allergens: Set<FoodTrait> = emptySet(),
     val imageUrl: String? = null,
+    /** Alcohol by volume in percent, when the source says (Open Food Facts, or "5% ABV" in a title). */
+    val abv: Double? = null,
 ) {
     /** The name to show and store: brand first when it isn't already in the name. */
     val displayName: String
@@ -48,6 +50,7 @@ data class BarcodeProduct(
         per100g = per100g ?: extra.per100g,
         allergens = allergens + extra.allergens,
         imageUrl = imageUrl ?: extra.imageUrl,
+        abv = abv ?: extra.abv,
     )
 
     /**
@@ -104,6 +107,8 @@ object OpenFoodFacts {
             per100g = nutrients(p["nutriments"] as? JsonObject),
             allergens = (p["allergens_tags"] as? JsonArray).tags().mapNotNull { ALLERGENS[it] }.toSet(),
             imageUrl = p.str("image_front_small_url") ?: p.str("image_front_url") ?: p.str("image_url"),
+            abv = ((p["nutriments"] as? JsonObject)?.get("alcohol_100g") as? JsonPrimitive)
+                ?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }?.takeIf { it in 0.0..100.0 },
         )
     }
 
