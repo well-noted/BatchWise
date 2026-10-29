@@ -196,7 +196,7 @@ private fun GroupDivider() {
 
 /** A white icon in a coloured circle, at the start of a settings row. */
 @Composable
-private fun RowIcon(icon: ImageVector, tint: Color) {
+internal fun RowIcon(icon: ImageVector, tint: Color) {
     Surface(Modifier.size(40.dp), shape = CircleShape, color = tint) {
         Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp), tint = Color.White) }
     }
@@ -463,7 +463,7 @@ fun DisplaySettingsScreen(onBack: () -> Unit, go: SettingsNav) {
                 SettingRow(Icons.Filled.Accessibility, Tint.Blue, "Accessibility", "Text size, high contrast, bold text, bigger tap areas and less motion", go.accessibility)
             }
         }
-        item { SettingsGroup { MeasurementsSetting() } }
+        item { SettingsGroup { MeasurementsSetting(); GroupDivider(); KitchenLayoutSetting() } }
     }
 }
 

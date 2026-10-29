@@ -38,6 +38,7 @@ import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.data.SyncClient
 import io.github.wellnoted.batchwise.data.SyncReport
 import io.github.wellnoted.batchwise.data.SyncWorker
+import androidx.compose.material.icons.outlined.Sync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -226,5 +227,42 @@ fun ProposalsScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/**
+ * Sync now, from a top bar: spins while the sync runs, then says how it went.
+ * Shown only once a server is set up; setting one up stays in Settings.
+ */
+@Composable
+fun SyncButton() {
+    val context = LocalContext.current
+    val configured by rememberQuery { syncConfigured() }
+    if (configured != true) return
+    val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW) }.collectAsState(emptyList())
+    val running = work.any { it.state == androidx.work.WorkInfo.State.RUNNING }
+    var asked by remember { mutableStateOf(false) }
+    var seenRunning by remember { mutableStateOf(false) }
+    val c = appContainer()
+    LaunchedEffect(running) {
+        if (running) seenRunning = true
+        else if (asked && seenRunning) {
+            asked = false
+            seenRunning = false
+            val error = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                c.store.meta(SyncClient.META_REPORT)?.let { runCatching { AppJson.decodeFromString(SyncReport.serializer(), it) }.getOrNull() }?.error
+            }
+            context.toast(if (error == null) "Synced" else "Couldn't sync: $error")
+        }
+    }
+    androidx.compose.material3.IconButton(enabled = !running, onClick = {
+        asked = true
+        SyncWorker.now(context)
+        // With no connection the sync waits for one; say so rather than look stuck.
+        val net = context.getSystemService(android.net.ConnectivityManager::class.java)
+        if (net?.activeNetwork == null) context.toast("Syncs when you're back online")
+    }) {
+        if (running) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Sync, "Sync now")
     }
 }

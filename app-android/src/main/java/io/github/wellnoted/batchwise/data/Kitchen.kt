@@ -39,6 +39,13 @@ object Kitchen {
 
     fun setShowEveryone(store: Store, on: Boolean) = store.setMeta(META_SHOW_EVERYONE, if (on) "1" else "")
 
+    const val META_LIST_LAYOUT = "kitchen_list_layout"
+
+    /** Whether the kitchen opens as lists rather than rows of picture cards. Per phone; the screen can switch for a while. */
+    fun listLayout(store: Store): Boolean = store.meta(META_LIST_LAYOUT) == "1"
+
+    fun setListLayout(store: Store, on: Boolean) = store.setMeta(META_LIST_LAYOUT, if (on) "1" else "")
+
     fun newId() = "inv-" + UUID.randomUUID().toString().take(8)
 
     data class Row(

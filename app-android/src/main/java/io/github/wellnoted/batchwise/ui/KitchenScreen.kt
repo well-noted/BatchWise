@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -29,6 +32,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -50,6 +56,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -107,17 +116,49 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
     // A check question from a notice, shown at the top of the item's sheet.
     var question by remember { mutableStateOf<io.github.wellnoted.batchwise.core.inventory.CheckQuestion?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var showOut by rememberSaveable { mutableStateOf(false) }
-    var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    // The section shown as a list ("View all"), as the Recipes screen does; null shows every section as a row of cards.
+    var listing by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val listingState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Each row of cards keeps its own scroll; a notice replaces one to start at its item.
+    val rowStates = remember { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
     var flashId by remember { mutableStateOf<String?>(null) }
+    // Lists or rows of cards: Settings sets which the kitchen opens with, the top bar switches for now.
+    val listByDefault by rememberQuery { Kitchen.listLayout(store) }
+    var switched by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val asList = switched ?: listByDefault ?: false
+    var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    androidx.activity.compose.BackHandler(enabled = listing != null) { listing = null }
 
     ScreenScaffold(
-        "Kitchen",
+        listing?.let { k -> sectionTitle(k) } ?: "Kitchen",
+        onBack = if (listing != null) ({ listing = null }) else null,
         actions = {
-            IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
-            IconButton(onClick = onInProgress) { Icon(Icons.Outlined.Science, "In progress: ferments and starters") }
-            IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
+            if (listing == null) {
+                IconButton(onClick = { switched = !asList }) {
+                    Icon(
+                        if (asList) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+                        if (asList) "Show as cards" else "Show as lists",
+                    )
+                }
+                IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
+                SyncButton()
+                // Less used: in a menu, so the bar has room for sync.
+                var more by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                    androidx.compose.material3.DropdownMenu(more, { more = false }) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("In progress: ferments and starters") }, leadingIcon = { Icon(Icons.Outlined.Science, null) },
+                            onClick = { more = false; onInProgress() },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Settings") }, leadingIcon = { Icon(Icons.Outlined.Settings, null) },
+                            onClick = { more = false; onSettings() },
+                        )
+                    }
+                }
+            }
         },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
         inbox = true,
@@ -135,7 +176,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
         )
         val batchActions = RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)
-        // Each section is one card; a notice's item is found by the card it's in.
+        // Each section is one row of cards; a notice's item is found by the row it's in.
         val sections = buildList {
             if (v.useSoon.isNotEmpty()) add("soon" to v.useSoon)
             if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) add("prepped" to (v.prepped + v.others.flatMap { it.rows }))
@@ -158,43 +199,74 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                 question = withContext(Dispatchers.IO) { KitchenCheck.questions(c.store, c.catalog, v.today, limit = 50).firstOrNull { it.itemId == t.itemId } }
                 open = row
             }
-            // Out items are folded away; open the section so the item can be seen.
-            if (v.out.any { it.item.id == t.itemId }) showOut = true
-            v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
-            scrollAndFlash(listState, { sections.map { it.first } }, { k -> sections.first { it.first == k }.second.any { it.item.id == t.itemId } }) { k -> flashId = if (k == null) null else t.itemId }
+            val key = sections.firstOrNull { (_, rows) -> rows.any { it.item.id == t.itemId } }?.first
+            if (listing != null && listing != key) listing = null
+            if (asList) v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
+            if (key != null && listing == null && !asList) {
+                // Start the section's row of cards at the item (others' meals are one card per person).
+                val i = cardsOf(v, key).indexOfFirst { card -> card.any { it.item.id == t.itemId } }
+                if (i >= 0) rowStates[key] = androidx.compose.foundation.lazy.LazyListState((i - 1).coerceAtLeast(0))
+            }
+            if (listing != null) scrollAndFlash(listingState, { sections.first { it.first == listing }.second.map { it.item.id } }, { it == t.itemId }) { k -> flashId = k as String? }
+            else scrollAndFlash(listState, { sections.map { it.first } }, { k -> k == key }) { k -> flashId = if (k == null) null else t.itemId }
             target = null
         }
-        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
-            if (v.useSoon.isNotEmpty()) item(key = "soon") {
-                KitchenSection("Use soon") { v.useSoon.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+        val shownList = listing?.let { k -> sections.firstOrNull { it.first == k } }
+        if (listing != null && shownList == null) listing = null
+        if (shownList != null) {
+            // The list view: every item in the section as a wide card, with its counter.
+            val (key, rows) = shownList
+            LazyColumn(Modifier.fillMaxSize().padding(pad), state = listingState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+                items(rows, key = { it.item.id }) { ItemRow(it, v, if (key == "proc") batchActions else actions, who = key == "prepped", flashing = flashId == it.item.id) }
             }
-            if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) item(key = "prepped") {
-                KitchenSection("Prepped meals", action = { TextButton(onClick = onPrepped) { Text("See all") } }) {
-                    v.prepped.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) }
-                    v.others.forEach { g ->
-                        OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
-                            ItemRow(r, v, actions, flashing = flashId == r.item.id)
-                        }
+        } else if (asList) LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+            // The list layout: every section in full, each item a wide card with its counter.
+            sections.forEach { (key, rows) ->
+                item(key = key) {
+                    val seeAll = when (key) { "prepped" -> onPrepped; "proc" -> onInProgress; else -> null }
+                    KitchenSection(
+                        sectionTitle(key) + if (key == "out") " (${v.out.size})" else "",
+                        action = seeAll?.let { f -> { TextButton(onClick = f) { Text("See all") } } },
+                    ) {
+                        if (key == "prepped") {
+                            v.prepped.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) }
+                            v.others.forEach { g ->
+                                OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
+                                    ItemRow(r, v, actions, flashing = flashId == r.item.id)
+                                }
+                            }
+                        } else rows.forEach { ItemRow(it, v, if (key == "proc") batchActions else actions, flashing = flashId == it.item.id) }
                     }
                 }
             }
-            StorageLocation.entries.forEach { loc ->
-                val rows = v.byLocation[loc].orEmpty()
-                if (rows.isNotEmpty()) item(key = "loc:${loc.name}") {
-                    KitchenSection(loc.title) { rows.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+        } else LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+            // The card view, as the Recipes screen: each section a row of picture cards, View all for the list.
+            sections.forEach { (key, _) ->
+                item(key = key) {
+                    val viewAll = when (key) {
+                        "prepped" -> onPrepped
+                        "proc" -> onInProgress
+                        else -> ({ listing = key })
+                    }
+                    val title = sectionTitle(key) + if (key == "out") " (${v.out.size})" else ""
+                    KitchenSection(title, action = { TextButton(onClick = viewAll) { Text("View all") } }) {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            state = rowStates[key] ?: androidx.compose.foundation.lazy.rememberLazyListState(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(cardsOf(v, key), key = { card -> card.first().item.id }) { card ->
+                                val first = card.first()
+                                val group = v.others.firstOrNull { g -> g.rows === card }
+                                ItemTile(
+                                    first, faded = key == "out", flashing = card.any { it.item.id == flashId },
+                                    groupTitle = group?.let { g -> "${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}" },
+                                    onClick = { if (group != null) onPrepped() else if (key == "proc") onBatch(first.item.id) else open = first },
+                                )
+                            }
+                        }
+                    }
                 }
-            }
-            if (v.inProgress.isNotEmpty()) item(key = "proc") {
-                // A batch opens its own page: stages, log, check, move on.
-                KitchenSection("In progress", action = { TextButton(onClick = onInProgress) { Text("See all") } }) {
-                    v.inProgress.forEach { ItemRow(it, v, batchActions, flashing = flashId == it.item.id) }
-                }
-            }
-            if (v.out.isNotEmpty()) item(key = "out") {
-                KitchenSection(
-                    "Out (${v.out.size})",
-                    action = { IconButton(onClick = { showOut = !showOut }) { Icon(if (showOut) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (showOut) "Hide" else "Show") } },
-                ) { if (showOut) v.out.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
             }
         }
         open?.let { r ->
@@ -408,18 +480,94 @@ private fun ItemCard(onClick: () -> Unit, modifier: Modifier = Modifier, content
     }
 }
 
-/** The item's picture: its recipe's photo, or a tile with an emoji for its kind of food. */
+/** A section's heading, by its key. */
+private fun sectionTitle(key: String): String = when {
+    key == "soon" -> "Use soon"
+    key == "prepped" -> "Prepped meals"
+    key == "proc" -> "In progress"
+    key == "out" -> "Out"
+    key.startsWith("loc:") -> StorageLocation.valueOf(key.removePrefix("loc:")).title
+    else -> key
+}
+
+/** The cards in a section's row: one per item, and one per person for others' prepped meals. */
+private fun cardsOf(v: Kitchen.View, key: String): List<List<Kitchen.Row>> = when {
+    key == "soon" -> v.useSoon.map(::listOf)
+    key == "prepped" -> v.prepped.map(::listOf) + v.others.map { it.rows }
+    key == "proc" -> v.inProgress.map(::listOf)
+    key == "out" -> v.out.map(::listOf)
+    key.startsWith("loc:") -> v.byLocation[StorageLocation.valueOf(key.removePrefix("loc:"))].orEmpty().map(::listOf)
+    else -> emptyList()
+}
+
+/**
+ * An item as a picture card in a section's row, like the recipe cards: the
+ * photo, its amount on the corner, the name and the use-by. [groupTitle]
+ * makes it someone else's meals, as one card.
+ */
 @Composable
-private fun ItemThumb(r: Kitchen.Row) {
-    if (r.imagePath != null) return RecipeThumb(r.imagePath, 56)
-    androidx.compose.material3.Surface(
-        Modifier.size(56.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+private fun ItemTile(r: Kitchen.Row, faded: Boolean, flashing: Boolean, groupTitle: String?, onClick: () -> Unit) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    Card(
+        onClick, Modifier.width(168.dp).flash(flashing, shape).then(if (faded) Modifier.alpha(0.6f) else Modifier), shape = shape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(if (r.item.process != null) "🫙" else r.useBy.category.emoji, fontSize = androidx.compose.ui.unit.TextUnit(26f, androidx.compose.ui.unit.TextUnitType.Sp))
+        Box {
+            ItemPicture(r, Modifier.fillMaxWidth().height(120.dp))
+            amountText(r.item)?.takeIf { groupTitle == null }?.let { amount ->
+                androidx.compose.material3.Surface(
+                    Modifier.align(Alignment.TopEnd).padding(8.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                ) { Text(amount, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium) }
+            }
+        }
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(groupTitle ?: r.label, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(40.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                UseByDot(r)
+                Text(
+                    if (groupTitle != null) "soonest ${r.useByText()}" else r.useByText(),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
+
+/** The use-by colour as a dot. With high contrast it gets a ring, so it shows on any background. */
+@Composable
+private fun UseByDot(r: Kitchen.Row) {
+    val ring = if (io.github.wellnoted.batchwise.ui.theme.LocalDisplay.current.highContrast) Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
+    Box(Modifier.size(10.dp).background(useByColor(r), CircleShape).then(ring))
+}
+
+/**
+ * A card's picture, filling [modifier]: a recipe photo cropped to fit, a pack
+ * photo whole on white (they're shot on white, and cropping cuts bottles off),
+ * or the food's emoji.
+ */
+@Composable
+private fun ItemPicture(r: Kitchen.Row, modifier: Modifier) {
+    val path = r.imagePath
+    val pack = path != null && java.io.File(path).parentFile?.name == "products"
+    androidx.compose.material3.Surface(
+        modifier, color = if (pack) Color.White else if (path != null) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        if (path != null) coil3.compose.AsyncImage(
+            java.io.File(path), null, Modifier.fillMaxSize().then(if (pack) Modifier.padding(8.dp) else Modifier),
+            contentScale = if (pack) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
+        )
+        else Box(contentAlignment = Alignment.Center) {
+            Text(r.emoji, fontSize = androidx.compose.ui.unit.TextUnit(44f, androidx.compose.ui.unit.TextUnitType.Sp))
+        }
+    }
+}
+
+/** The list card's picture: [ItemPicture], small. */
+@Composable
+private fun ItemThumb(r: Kitchen.Row) = ItemPicture(r, Modifier.size(56.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)))
+
+/** The emoji for an item without a photo: a jar for a batch being made, else its kind of food. */
+private val Kitchen.Row.emoji: String get() = if (item.process != null) "🫙" else useBy.category.emoji
 
 private val io.github.wellnoted.batchwise.core.inventory.ShelfCategory.emoji: String get() = when (this) {
     io.github.wellnoted.batchwise.core.inventory.ShelfCategory.LEAFY_GREENS -> "🥬"
@@ -469,9 +617,7 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
             Text(r.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // The use-by leads, with its colour: green, orange or red.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                // With high contrast the dot gets a ring, so it shows on any background.
-                val ring = if (io.github.wellnoted.batchwise.ui.theme.LocalDisplay.current.highContrast) Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
-                Box(Modifier.size(10.dp).background(useByColor(r), CircleShape).then(ring))
+                UseByDot(r)
                 Text(r.useByText(), style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val parts = listOfNotNull(
@@ -805,6 +951,33 @@ internal fun DrinkSettings() {
         if (avoids) "Off, because this phone's person avoids alcohol." else "Off, only coffee, tea, juice and other non-alcoholic drinks are suggested.",
         alcohol && !avoids, enabled = !avoids,
     ) { v -> scope.launch(Dispatchers.IO) { io.github.wellnoted.batchwise.data.Drinks.setAlcohol(c.store, v) } }
+}
+
+/** Whether the kitchen opens as rows of picture cards or as lists. */
+@Composable
+internal fun KitchenLayoutSetting() {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val asList by rememberQuery { Kitchen.listLayout(store) }
+    // The choice gets its own line under the words, as Measurements does.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RowIcon(Icons.Outlined.GridView, Tint.Teal)
+            Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                Text("Kitchen layout", style = MaterialTheme.typography.titleMedium)
+                Text("How the kitchen opens. The button at its top switches for now.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 56.dp, top = 10.dp)) {
+            listOf(false to "Cards", true to "List").forEachIndexed { i, (list, label) ->
+                SegmentedButton(
+                    (asList ?: false) == list,
+                    { scope.launch(Dispatchers.IO) { Kitchen.setListLayout(c.store, list) } },
+                    SegmentedButtonDefaults.itemShape(i, 2),
+                ) { Text(label) }
+            }
+        }
+    }
 }
 
 /** "Show everyone's leftovers": a per-phone setting for whoever does the main cooking. */
