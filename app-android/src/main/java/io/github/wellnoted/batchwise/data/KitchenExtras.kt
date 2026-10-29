@@ -71,6 +71,61 @@ object Barcodes {
     }
 }
 
+/**
+ * Pack photos for scanned items, from Open Food Facts (CC BY-SA), kept on this
+ * phone by barcode so the kitchen cards show them offline. A barcode with no
+ * photo gets an empty marker file, so it isn't asked about again.
+ */
+object ProductPhotos {
+    private const val MAX_BYTES = 2_000_000
+
+    /** Codes looked up this run that couldn't be reached, so a bad connection doesn't retry on every reload. */
+    private val failed = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun dir(images: java.io.File) = java.io.File(images, "products")
+    private fun file(images: java.io.File, code: String) = java.io.File(dir(images), "${code.filter(Char::isLetterOrDigit)}.jpg")
+    private fun none(images: java.io.File, code: String) = java.io.File(dir(images), "${code.filter(Char::isLetterOrDigit)}.none")
+
+    /** The saved photo for [code], if there is one. */
+    fun path(images: java.io.File, code: String): String? = file(images, code).takeIf { it.isFile && it.length() > 0 }?.path
+
+    /** Whether [code] has been dealt with: a photo saved, or known to have none. */
+    fun settled(images: java.io.File, code: String): Boolean = path(images, code) != null || none(images, code).isFile || code in failed
+
+    /** Saves the photo at [url] for [code]; with no [url], marks it as having none. True when a photo was saved. */
+    fun save(images: java.io.File, code: String, url: String?): Boolean {
+        dir(images).mkdirs()
+        if (url == null || !url.startsWith("https://")) {
+            none(images, code).createNewFile()
+            return false
+        }
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 8_000
+        c.readTimeout = 8_000
+        c.setRequestProperty("User-Agent", "BatchWise Android (household meal prep)")
+        return try {
+            if (c.responseCode !in 200..299) throw IOException("Photo answered ${c.responseCode}")
+            val bytes = c.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16_384)
+                while (out.size() <= MAX_BYTES) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n) }
+                out.toByteArray()
+            }
+            if (bytes.size > MAX_BYTES) { none(images, code).createNewFile(); return false }
+            val tmp = java.io.File(dir(images), "${file(images, code).name}.tmp")
+            tmp.writeBytes(bytes)
+            tmp.renameTo(file(images, code))
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Looks up and saves photos for [codes] not settled yet. Returns how many were saved. */
+    fun fetchMissing(images: java.io.File, codes: Collection<String>): Int = codes.distinct().filterNot { settled(images, it) }.count { code ->
+        runCatching { save(images, code, Barcodes.fetch(code)?.imageUrl) }.getOrElse { failed += code; false }
+    }
+}
+
 /** "What can I cook?" from what's at home ([Cookability]). */
 object WhatToCook {
     /** Ready or almost ready recipes, best first. Staples kept at home never block. */

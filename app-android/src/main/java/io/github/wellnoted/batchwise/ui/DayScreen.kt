@@ -28,7 +28,7 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.Card
+import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -280,7 +280,7 @@ private fun MealCard(
     val label = v.household.occasionsOn(e.entry.date).firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
     val eaten = personId != null && v.isEaten(e, personId)
     val attending = personId != null && e.entry.attendees.any { it.personId == personId }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clickable(onClick = onOpen)) {
+    Card(onOpen, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Box {
             Surface(Modifier.fillMaxWidth().aspectRatio(16f / 10f), color = MaterialTheme.colorScheme.surfaceVariant) {
                 if (e.imagePath != null) AsyncImage(File(e.imagePath), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

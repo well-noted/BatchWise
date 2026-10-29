@@ -94,4 +94,20 @@ class KitchenExtrasTest {
         assertEquals("usda:8", store.confirmedMatches()["zorp"])
         assertEquals(0, NameThis.count(store))
     }
+
+    @Test fun aScannedPacksPhotoShowsOnItsCardAndABarcodeWithNoPhotoIsNotAskedAgain() {
+        val (store, catalog) = setUp()
+        store.commit("Stock", listOf(Change.UpsertInventoryItem(InventoryItem("b", "Zorp beans", quantity = Quantity(1.0, MeasureUnit.CAN), barcode = "0001", added = today))))
+        val images = kotlin.io.path.createTempDirectory("photos").toFile()
+        java.io.File(images, "products").mkdirs()
+        java.io.File(images, "products/0001.jpg").writeBytes(byteArrayOf(1, 2, 3))
+        val row = Kitchen.load(store, catalog, today) { ProductPhotos.path(images, it) }.byLocation.values.flatten().single()
+        assertEquals(java.io.File(images, "products/0001.jpg").path, row.imagePath)
+
+        // No photo: a marker, so the next reload doesn't look it up again.
+        ProductPhotos.save(images, "0002", null)
+        assertTrue(ProductPhotos.settled(images, "0002"))
+        assertEquals(null, ProductPhotos.path(images, "0002"))
+        assertEquals(0, ProductPhotos.fetchMissing(images, listOf("0001", "0002")))
+    }
 }

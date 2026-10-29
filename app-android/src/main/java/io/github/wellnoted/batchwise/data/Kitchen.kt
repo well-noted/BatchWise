@@ -49,6 +49,8 @@ object Kitchen {
         val recipeTitle: String? = null,
         /** A leftover's person, by name; null for shared containers and ordinary stock. */
         val personName: String? = null,
+        /** A photo to show: the leftover's recipe, or a recipe of the same name (a jar of kimchi planned as a dish). */
+        val imagePath: String? = null,
     ) {
         val shared: Boolean get() = item.isLeftover && item.personId == null
     }
@@ -90,11 +92,12 @@ object Kitchen {
         today: IsoDate,
         me: String?,
         showEveryone: Boolean,
+        image: (InventoryItem) -> String? = { null },
     ): View {
         val rows = items.map { item ->
             val r = item.recipeId?.let(recipe)
             val useBy = ShelfLife.useBy(item, item.foodId?.let(catalog::food), r)
-            Row(item, useBy, if (item.inProgress) null else useBy.daysLeft(today), r?.title, item.personId?.let { household?.person(it)?.name ?: it })
+            Row(item, useBy, if (item.inProgress) null else useBy.daysLeft(today), r?.title, item.personId?.let { household?.person(it)?.name ?: it }, image(item))
         }
         val shown = rows.filter { visible(it.item, me, showEveryone) }
         val soonest = compareBy<Row, Int?>(nullsLast()) { it.daysLeft }.thenBy { it.item.name.lowercase() }
@@ -117,9 +120,14 @@ object Kitchen {
         )
     }
 
-    fun load(store: Store, catalog: FoodCatalog, today: IsoDate): View {
+    /** [productPhoto] is a scanned pack's saved photo by barcode ([ProductPhotos]). */
+    fun load(store: Store, catalog: FoodCatalog, today: IsoDate, productPhoto: (String) -> String? = { null }): View {
         val h = store.household()
-        return build(store.inventory(), catalog, store::recipe, h, today, ThisPhone.personId(store, h), showEveryone(store))
+        val photos = store.summaries().filter { it.imagePath != null }.associate { it.title.lowercase() to it.imagePath }
+        val image = { item: InventoryItem ->
+            item.recipeId?.let(store::imagePath) ?: item.barcode?.let(productPhoto) ?: photos[item.name.lowercase()]
+        }
+        return build(store.inventory(), catalog, store::recipe, h, today, ThisPhone.personId(store, h), showEveryone(store), image)
     }
 
     /** Changes that put bought shopping-list lines away, as [Purchases.fromListItem] reads them. */

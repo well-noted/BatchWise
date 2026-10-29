@@ -40,7 +40,6 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -369,8 +368,13 @@ private fun PricesCard(item: ChatItem.Prices) {
             val stores = item.lines.map { it.storeName }.distinct()
             Text("Prices" + (stores.singleOrNull()?.let { " at $it" } ?: ""), style = MaterialTheme.typography.titleSmall)
             item.lines.forEachIndexed { i, l ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(i in keep, { on -> if (on) keep += i else keep -= i }, enabled = item.waiting)
+                val on = i in keep
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (item.waiting) Modifier.pickable(on) { if (on) keep -= i else keep += i } else Modifier)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text(l.product.name + " · " + io.github.wellnoted.batchwise.data.Money.format(l.product.priceCents ?: 0), style = MaterialTheme.typography.bodyMedium)
                         Text(
@@ -379,6 +383,7 @@ private fun PricesCard(item: ChatItem.Prices) {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (item.waiting) PickedTick(on)
                 }
             }
             when {

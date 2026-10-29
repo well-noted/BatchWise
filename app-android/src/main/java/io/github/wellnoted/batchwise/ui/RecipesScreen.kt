@@ -18,7 +18,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -163,12 +162,14 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
 
 @Composable
 private fun RecipeRow(r: RecipeSummary, versions: Int, otherVersion: Boolean, checked: Boolean?, onClick: () -> Unit) {
+    // Selecting highlights the row, as on the Shopping overview, rather than showing tick boxes.
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .then(if (checked != null) Modifier.pickable(checked, androidx.compose.ui.graphics.RectangleShape, onClick) else Modifier.clickable(onClick = onClick))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (checked != null) Checkbox(checked, { onClick() })
         RecipeThumb(r.imagePath, 64)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(r.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -181,6 +182,7 @@ private fun RecipeRow(r: RecipeSummary, versions: Int, otherVersion: Boolean, ch
                 if (otherVersion) Chip("other version")
             }
         }
+        if (checked != null) PickedTick(checked)
     }
 }
 

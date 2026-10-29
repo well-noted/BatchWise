@@ -25,7 +25,9 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material3.Card
+import io.github.wellnoted.batchwise.ui.theme.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -130,7 +132,7 @@ fun WeekScreen(
         val v = data?.first ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val mains = setOf("lunch", "dinner")
         val shown = v.entries.filter { !mainsOnly || it.entry.occasionId in mains }
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)) {
             item {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp)) {
                     SegmentedButton(!mainsOnly, { mainsOnly = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("All") }
@@ -152,7 +154,7 @@ fun WeekScreen(
 
 /**
  * Recipes down the side, days across: a pink dot where it's cooked, green where leftovers are eaten.
- * "Prep session" turns the rows into tick boxes to cook several recipes together.
+ * "Prep session" makes the rows pickable, highlighted when picked, to cook several recipes together.
  */
 @Composable
 private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<String>) -> Unit) {
@@ -162,20 +164,34 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
     val ids = recipes.map { it.first().recipeId!! }
     var picked by rememberSaveable(ids.joinToString(",")) { mutableStateOf(ids.toSet()) }
     val prepMinutes = entries.filter { it.cookDay && !it.readyToEat }.distinctBy { it.recipeId to it.entry.date }.sumOf { it.prepMinutes ?: 0 }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f))
                 listOf("M", "T", "W", "T", "F", "S", "S").forEach { Text(it, Modifier.width(26.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium) }
             }
+            if (picking) Text("Tap recipes to leave them out or put them back.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             recipes.forEach { es ->
                 val first = es.first()
                 val id = first.recipeId!!
-                Row(Modifier.then(if (picking) Modifier.clickable { picked = if (id in picked) picked - id else picked + id } else Modifier), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (picking) androidx.compose.material3.Checkbox(id in picked, { on -> picked = if (on) picked + id else picked - id })
-                        RecipeThumb(first.imagePath, 32)
-                        Text(first.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                val on = picking && id in picked
+                // Picking works as on the Shopping overview: a picked recipe is highlighted, tapping it again lets it go.
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (picking) Modifier.pickable(on) { picked = if (on) picked - id else picked + id } else Modifier)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(Modifier.weight(1f).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RecipeThumb(first.imagePath, 40)
+                        Text(
+                            first.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (on) FontWeight.SemiBold else null,
+                            color = if (picking && !on) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                     (0L..6L).forEach { d ->
                         val date = monday.plusDays(d).toString()

@@ -22,9 +22,8 @@ import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
+import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -211,7 +210,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             item {
                 HorizontalDivider()
                 if (s.schedule.atServing.isNotEmpty()) Text(
-                    "Reheating and serving steps aren't part of the session: they're on each meal, under When you eat it.",
+                    "Reheating and serving steps aren't part of the session: do them when you eat, from the recipe.",
                     Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("Portion each recipe when it's done: weigh the cooked batch and the calculator splits it by person. Portioned marks the meals cooked and puts the containers in the Kitchen.",
@@ -276,9 +275,16 @@ private fun Section(title: String) = Text(title, Modifier.padding(top = 8.dp), s
 
 @Composable
 private fun CheckRow(checked: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, { onToggle() })
-        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { content() }
+    // A round tick, as on the shopping list.
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = checked, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = { onToggle() }).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            if (checked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        )
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f).alpha(if (checked) 0.6f else 1f)) { content() }
     }
 }
 

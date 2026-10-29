@@ -1,7 +1,10 @@
 package io.github.wellnoted.batchwise.ui
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -116,6 +119,24 @@ fun Chip(text: String, color: Color = MaterialTheme.colorScheme.secondaryContain
     Surface(color = color, contentColor = textColor, shape = RoundedCornerShape(8.dp)) {
         Text(text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }
+}
+
+/**
+ * Picking by pressing, as on the Shopping overview: a picked row takes the
+ * highlight colour, and pressing it again lets it go. No tick boxes.
+ */
+@Composable
+fun Modifier.pickable(picked: Boolean, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp), onToggle: () -> Unit): Modifier =
+    clip(shape)
+        .then(if (picked) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+        .toggleable(picked, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = { onToggle() })
+
+/** The filled tick a picked row shows at its end. */
+@Composable
+fun PickedTick(picked: Boolean) {
+    if (picked) androidx.compose.material3.Icon(
+        androidx.compose.material.icons.Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary,
+    )
 }
 
 @Composable

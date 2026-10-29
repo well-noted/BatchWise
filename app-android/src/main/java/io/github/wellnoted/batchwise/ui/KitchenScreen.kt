@@ -43,7 +43,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import io.github.wellnoted.batchwise.ui.theme.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -79,6 +80,7 @@ import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.data.Barcodes
 import io.github.wellnoted.batchwise.data.Kitchen
 import io.github.wellnoted.batchwise.data.KitchenCheck
+import io.github.wellnoted.batchwise.data.ProductPhotos
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.outlined.Restaurant
@@ -98,7 +100,8 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    val view by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) }
+    var photos by remember { mutableStateOf(0) }
+    val view by rememberQuery(photos) { Kitchen.load(store, catalog, Dates.today().toString()) { ProductPhotos.path(imagesDir, it) } }
     var scanned by remember { mutableStateOf<Scanned?>(null) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     // A check question from a notice, shown at the top of the item's sheet.
@@ -140,6 +143,10 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             if (v.inProgress.isNotEmpty()) add("proc" to v.inProgress)
             if (v.out.isNotEmpty()) add("out" to v.out)
         }
+        LaunchedEffect(v) {
+            val codes = sections.flatMap { it.second }.mapNotNull { it.item.barcode }
+            if (codes.isNotEmpty() && withContext(Dispatchers.IO) { ProductPhotos.fetchMissing(c.imagesDir, codes) } > 0) photos++
+        }
         // Taking the target clears it, which would restart this effect: the scroll and flash run in their own.
         val pendingFocus by FocusBus.pending.collectAsState()
         var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem?>(null) }
@@ -159,10 +166,10 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         }
         LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
             if (v.useSoon.isNotEmpty()) item(key = "soon") {
-                SectionCard("Use soon") { v.useSoon.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+                KitchenSection("Use soon") { v.useSoon.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
             }
             if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) item(key = "prepped") {
-                SectionCard("Prepped meals", action = { TextButton(onClick = onPrepped) { Text("See all") } }) {
+                KitchenSection("Prepped meals", action = { TextButton(onClick = onPrepped) { Text("See all") } }) {
                     v.prepped.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) }
                     v.others.forEach { g ->
                         OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
@@ -174,17 +181,17 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             StorageLocation.entries.forEach { loc ->
                 val rows = v.byLocation[loc].orEmpty()
                 if (rows.isNotEmpty()) item(key = "loc:${loc.name}") {
-                    SectionCard(loc.title) { rows.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
+                    KitchenSection(loc.title) { rows.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
                 }
             }
             if (v.inProgress.isNotEmpty()) item(key = "proc") {
                 // A batch opens its own page: stages, log, check, move on.
-                SectionCard("In progress", action = { TextButton(onClick = onInProgress) { Text("See all") } }) {
+                KitchenSection("In progress", action = { TextButton(onClick = onInProgress) { Text("See all") } }) {
                     v.inProgress.forEach { ItemRow(it, v, batchActions, flashing = flashId == it.item.id) }
                 }
             }
             if (v.out.isNotEmpty()) item(key = "out") {
-                SectionCard(
+                KitchenSection(
                     "Out (${v.out.size})",
                     action = { IconButton(onClick = { showOut = !showOut }) { Icon(if (showOut) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (showOut) "Hide" else "Show") } },
                 ) { if (showOut) v.out.forEach { ItemRow(it, v, actions, flashing = flashId == it.item.id) } }
@@ -216,6 +223,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         scope.launch {
             val today = Dates.today().toString()
             val id = withContext(Dispatchers.IO) {
+                if (s?.product != null) runCatching { ProductPhotos.save(c.imagesDir, s.code, s.product.imageUrl) }
                 val changes = if (s == null) Kitchen.addChanges(c.store, c.catalog, p, today)
                 else Barcodes.changes(c.store, c.catalog, p.copy(barcode = s.code), s.product, today)
                 c.store.commit("Add ${p.name}", changes)
@@ -228,13 +236,13 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
 /** Someone else's containers, folded to "Ande · 3 meals" until opened. */
 @Composable
 private fun OthersGroup(g: Kitchen.OthersGroup, expanded: Boolean, onToggle: () -> Unit, row: @Composable (Kitchen.Row) -> Unit) {
-    ListItem(
-        headlineContent = { Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}") },
-        supportingContent = { Text(g.rows.firstOrNull()?.let { "Soonest: ${it.useByText()}" } ?: "") },
-        trailingContent = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show") },
-        colors = cardRowColors(),
-        modifier = Modifier.clickable(onClick = onToggle),
-    )
+    ItemCard(onToggle) {
+        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+            Text("${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}", style = MaterialTheme.typography.titleMedium)
+            g.rows.firstOrNull()?.let { Text("Soonest: ${it.useByText()}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (expanded) "Hide" else "Show", Modifier.padding(end = 12.dp))
+    }
     if (expanded) g.rows.forEach { row(it) }
 }
 
@@ -247,7 +255,7 @@ private fun OthersGroup(g: Kitchen.OthersGroup, expanded: Boolean, onToggle: () 
 fun PreppedMealsScreen(onBack: () -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
-    val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) to WeightUnits.of(store) }
+    val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) { ProductPhotos.path(imagesDir, it) } to WeightUnits.of(store) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -284,7 +292,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
                 item(key = key) {
                     val n = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
                     if (key == "OTHERS") {
-                        SectionCard("Everyone else") {
+                        KitchenSection("Everyone else") {
                             v.others.forEach { g ->
                                 OthersGroup(g, g.personId in openGroups, { openGroups = if (g.personId in openGroups) openGroups - g.personId else openGroups + g.personId }) { r ->
                                     ItemRow(r, v, actions, who = true, units = units, flashing = flashId == r.item.id)
@@ -293,7 +301,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
                         }
                     } else {
                         val title = if (key == "ELSEWHERE") "Elsewhere" else StorageLocation.valueOf(key).title
-                        SectionCard("$title · $n meal${if (n == 1) "" else "s"}") {
+                        KitchenSection("$title · $n meal${if (n == 1) "" else "s"}") {
                             rows.forEach { ItemRow(it, v, actions, who = true, units = units, flashing = flashId == it.item.id) }
                         }
                     }
@@ -372,21 +380,100 @@ internal fun useByColor(r: Kitchen.Row): Color {
 }
 
 /**
- * One row. [who] always names whose container a leftover is (the prepped-meals
- * screen); otherwise only when everyone's show. [units] adds a container's weight.
+ * A section of the kitchen: a heading, then each item as its own card, like the
+ * recipes. [action] sits at the heading's end ("See all").
+ */
+@Composable
+private fun KitchenSection(title: String, action: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
+            action?.invoke()
+        }
+        content()
+    }
+}
+
+/** The rounded card each kitchen item sits on. */
+@Composable
+private fun ItemCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Card(
+        onClick, modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), content = content,
+        )
+    }
+}
+
+/** The item's picture: its recipe's photo, or a tile with an emoji for its kind of food. */
+@Composable
+private fun ItemThumb(r: Kitchen.Row) {
+    if (r.imagePath != null) return RecipeThumb(r.imagePath, 56)
+    androidx.compose.material3.Surface(
+        Modifier.size(56.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(if (r.item.process != null) "🫙" else r.useBy.category.emoji, fontSize = androidx.compose.ui.unit.TextUnit(26f, androidx.compose.ui.unit.TextUnitType.Sp))
+        }
+    }
+}
+
+private val io.github.wellnoted.batchwise.core.inventory.ShelfCategory.emoji: String get() = when (this) {
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.LEAFY_GREENS -> "🥬"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.FRESH_HERBS -> "🌿"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BERRIES -> "🍓"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.ROOT_VEG -> "🥔"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.VEGETABLES -> "🥕"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.FRUIT -> "🍎"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.MILK -> "🥛"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.YOGURT -> "🥣"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.SOFT_CHEESE, io.github.wellnoted.batchwise.core.inventory.ShelfCategory.HARD_CHEESE -> "🧀"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BUTTER -> "🧈"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.EGGS -> "🥚"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.RAW_POULTRY -> "🍗"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.GROUND_MEAT, io.github.wellnoted.batchwise.core.inventory.ShelfCategory.RAW_MEAT -> "🥩"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.RAW_FISH -> "🐟"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.CURED_MEAT -> "🥓"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.TOFU -> "🥢"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.COOKED -> "🍲"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BREAD -> "🍞"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.CANNED -> "🥫"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.DRY_GOODS -> "🌾"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.CONDIMENTS -> "🫙"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.OILS -> "🫒"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.SPICES -> "🧂"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.NUTS -> "🥜"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.SNACKS -> "🍪"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.SWEETS -> "🍯"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BEVERAGES -> "🧃"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.FROZEN -> "🧊"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.LEFTOVERS -> "🍱"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.OTHER -> "🍽"
+}
+
+/**
+ * One item as a card. [who] always names whose container a leftover is (the
+ * prepped-meals screen); otherwise only when everyone's show. [units] adds a container's weight.
  */
 @Composable
 private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null, flashing: Boolean = false) {
     val item = r.item
     val counted = item.count != null
-    ListItem(
-        leadingContent = {
-            // With high contrast the dot gets a ring, so it shows on any background.
-            val ring = if (io.github.wellnoted.batchwise.ui.theme.LocalDisplay.current.highContrast) Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
-            Box(Modifier.size(12.dp).background(useByColor(r), CircleShape).then(ring))
-        },
-        headlineContent = { Text(r.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    ItemCard({ a.onOpen(r) }, Modifier.flash(flashing, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) {
+        ItemThumb(r)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(r.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // The use-by leads, with its colour: green, orange or red.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // With high contrast the dot gets a ring, so it shows on any background.
+                val ring = if (io.github.wellnoted.batchwise.ui.theme.LocalDisplay.current.highContrast) Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
+                Box(Modifier.size(10.dp).background(useByColor(r), CircleShape).then(ring))
+                Text(r.useByText(), style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             val parts = listOfNotNull(
                 // Whose it is, wherever more than this phone's own can show.
                 if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
@@ -394,35 +481,28 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
                 // In the use-soon and prepped lists the place isn't in a header.
                 if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true) item.location.title else null,
                 levelText(item.level),
-                r.useByText(),
             )
-            Column {
-                Text(parts.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (item.restock || item.inProgress) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
-                    if (item.inProgress) Chip("In progress")
-                    if (item.restock) Chip("Regular")
+            if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (item.restock || item.inProgress) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
+                if (item.inProgress) Chip("In progress")
+                if (item.restock) Chip("Regular")
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (item.isLeftover) {
+                // One-tap freeze or thaw for prepped meals.
+                val to = if (item.location == StorageLocation.FREEZER) StorageLocation.FRIDGE else StorageLocation.FREEZER
+                IconButton(onClick = { a.onMove(r, to) }) {
+                    Icon(if (to == StorageLocation.FREEZER) Icons.Outlined.AcUnit else Icons.Outlined.Kitchen, if (to == StorageLocation.FREEZER) "Freeze" else "Thaw in the fridge")
                 }
             }
-        },
-        trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (item.isLeftover) {
-                    // One-tap freeze or thaw for prepped meals.
-                    val to = if (item.location == StorageLocation.FREEZER) StorageLocation.FRIDGE else StorageLocation.FREEZER
-                    IconButton(onClick = { a.onMove(r, to) }) {
-                        Icon(if (to == StorageLocation.FREEZER) Icons.Outlined.AcUnit else Icons.Outlined.Kitchen, if (to == StorageLocation.FREEZER) "Freeze" else "Thaw in the fridge")
-                    }
-                }
-                if (counted && !item.inProgress) {
-                    IconButton(onClick = { a.onAdjust(r, -1.0) }, enabled = (item.count ?: 0.0) > 0) { Icon(Icons.Outlined.Remove, "One fewer") }
-                    Text(amountText(item) ?: "", style = MaterialTheme.typography.titleSmall)
-                    IconButton(onClick = { a.onAdjust(r, 1.0) }) { Icon(Icons.Outlined.Add, "One more") }
-                } else amountText(item)?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
-            }
-        },
-        colors = cardRowColors(),
-        modifier = Modifier.padding(horizontal = 4.dp).flash(flashing).clickable { a.onOpen(r) },
-    )
+            if (counted && !item.inProgress) {
+                IconButton(onClick = { a.onAdjust(r, -1.0) }, enabled = (item.count ?: 0.0) > 0) { Icon(Icons.Outlined.Remove, "One fewer") }
+                Text(amountText(item) ?: "", style = MaterialTheme.typography.titleSmall)
+                IconButton(onClick = { a.onAdjust(r, 1.0) }) { Icon(Icons.Outlined.Add, "One more") }
+            } else amountText(item)?.let { Text(it, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleSmall) }
+        }
+    }
 }
 
 private fun levelText(level: StockLevel): String? = when (level) {
@@ -659,7 +739,8 @@ private fun AddItemSheet(scanned: Scanned?, onScan: () -> Unit, onDismiss: () ->
                 scanned?.let { s ->
                     Text(
                         when {
-                            s.known != null || s.product != null -> "Scanned ${s.code}" + (s.product?.quantityText?.let { " · $it" } ?: "")
+                            s.product != null -> "Scanned ${s.code}" + (s.product.quantityText?.let { " · $it" } ?: "") + " · details and photo from Open Food Facts"
+                            s.known != null -> "Scanned ${s.code}"
                             s.offline -> "Couldn't look up ${s.code} without a connection. Name it and it's remembered."
                             else -> "Open Food Facts doesn't know ${s.code}. Name it and it's remembered."
                         },

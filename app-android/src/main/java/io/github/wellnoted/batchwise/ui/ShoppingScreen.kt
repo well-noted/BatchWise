@@ -781,7 +781,7 @@ internal fun BuyAtDialog(
     )
 }
 
-/** After shopping: what was bought goes into the kitchen, each where it usually goes. Untick what isn't food or isn't staying. */
+/** After shopping: what was bought goes into the kitchen, each where it usually goes. Tapping a line leaves out what isn't food or isn't staying. */
 @Composable
 private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
     var keep by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
@@ -790,13 +790,16 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
         title = { Text("Put away") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("These go in the kitchen, in the fridge, freezer or pantry as usual. Untick anything that isn't staying.", style = MaterialTheme.typography.bodySmall)
+                Text("These go in the kitchen, in the fridge, freezer or pantry as usual. Tap anything that isn't staying to leave it out.", style = MaterialTheme.typography.bodySmall)
                 items.forEach { i ->
                     val on = i.key in keep
-                    Row(Modifier.fillMaxWidth().clickable { keep = if (on) keep - i.key else keep + i.key }, verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(on, { keep = if (on) keep - i.key else keep + i.key })
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp).pickable(on) { keep = if (on) keep - i.key else keep + i.key }.padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         // What the list asked for reads better than "1" of a pack.
-                        Text(listOfNotNull((i.needed ?: Purchases.fromListItem(i).quantity)?.let { fmt(RangeList.buyable(it)) }, i.name).joinToString(" "))
+                        Text(listOfNotNull((i.needed ?: Purchases.fromListItem(i).quantity)?.let { fmt(RangeList.buyable(it)) }, i.name).joinToString(" "), Modifier.weight(1f))
+                        PickedTick(on)
                     }
                 }
             }

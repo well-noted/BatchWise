@@ -24,7 +24,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -236,9 +235,14 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                         }
                         if (mine.any { it in occasions }) dayOccasions.filter { it.first in occasions }.forEach { (id, label) ->
                             HorizontalDivider()
-                            Row(Modifier.fillMaxWidth().clickable { people[p.id] = if (id in mine) mine - id else mine + id }.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val on = id in mine
+                            Row(
+                                Modifier.fillMaxWidth().pickable(on, androidx.compose.ui.graphics.RectangleShape) { people[p.id] = if (on) mine - id else mine + id }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(label, Modifier.weight(1f))
-                                Checkbox(id in mine, { on -> people[p.id] = if (on) mine + id else mine - id })
+                                PickedTick(on)
                             }
                         }
                     }

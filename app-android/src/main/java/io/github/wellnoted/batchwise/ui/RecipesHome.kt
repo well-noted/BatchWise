@@ -135,7 +135,7 @@ private fun <T> List<T>.shuffledStable(seed: Int) = shuffled(java.util.Random(se
 
 @Composable
 private fun RecipeCard(r: RecipeSummary, versions: Int, onOpen: () -> Unit, onAdd: () -> Unit) {
-    Card(Modifier.width(260.dp).clickable(onClick = onOpen)) {
+    Card(onOpen, Modifier.width(260.dp)) {
         Box {
             Surface(Modifier.fillMaxWidth().height(150.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                 if (r.imagePath != null) AsyncImage(File(r.imagePath), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
