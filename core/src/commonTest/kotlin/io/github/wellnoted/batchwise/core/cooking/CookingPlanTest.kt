@@ -109,4 +109,54 @@ class CookingPlanTest {
         assertEquals(setOf("roast", "stirfry"), p.segments(0).map { it.recipeId }.toSet())
         assertEquals(listOf("roast" to "Roast", "stirfry" to "Stir fry"), p.recipes)
     }
+
+    private val pizza = Recipe(
+        "tt-chickpea-wheat-pizza", "Chickpea-Wheat Pizza with Mozzarella and Olives", 4.0,
+        listOf(
+            "Chickpea flour (besan)", "Bread flour", "Instant or active dry yeast", "Water, warm", "Olive oil, for the dough",
+            "Olive oil, for the pan and crust", "Marinara sauce", "Mozzarella, low-moisture part-skim", "Green olives", "Black olives", "Dried oregano",
+        ).map { ing(it) },
+        listOf(
+            "Pour the flour mixture and the dough olive oil into the yeast water.",
+            "Oil a 12-inch pizza pan with part of the pan-and-crust olive oil.",
+            "Spread the marinara over the crust, leaving a ½-inch border.",
+            "Sprinkle on the mozzarella, then scatter the green and black olives over it and finish with oregano.",
+        ).map { Step(it) },
+    )
+
+    private fun names(step: Int) = CookingPlan.forRecipe(pizza).pages[step].ingredients.map { it.ingredient.name }
+
+    @Test
+    fun marinaraStepNamesTheSauceNotTheCrustOil() {
+        assertEquals(listOf("Marinara sauce"), names(2))
+    }
+
+    @Test
+    fun mozzarellaStepListsCheeseOlivesAndOregano() {
+        assertEquals(
+            listOf("Mozzarella, low-moisture part-skim", "Green olives", "Black olives", "Dried oregano"),
+            names(3),
+        )
+    }
+
+    @Test
+    fun sameHeadOilLinesAreToldApartByPurpose() {
+        assertEquals(
+            listOf("Chickpea flour (besan)", "Bread flour", "Instant or active dry yeast", "Water, warm", "Olive oil, for the dough"),
+            names(0),
+        )
+        assertEquals(listOf("Olive oil, for the pan and crust"), names(1))
+    }
+
+    @Test
+    fun modifierPicksBetweenSiblingsAndBareNounListsThemAll() {
+        val r = Recipe(
+            "r", "R", 2.0, listOf("Chickpea flour (besan)", "Bread flour", "Olive oil, for the dough", "Olive oil, for the pan").map { ing(it) },
+            listOf("Whisk the bread flour.", "Add the flour.", "Add the olive oil.").map { Step(it) },
+        )
+        val p = CookingPlan.forRecipe(r)
+        assertEquals(listOf("Bread flour"), p.pages[0].ingredients.map { it.ingredient.name })
+        assertEquals(listOf("Chickpea flour (besan)", "Bread flour"), p.pages[1].ingredients.map { it.ingredient.name })
+        assertEquals(listOf("Olive oil, for the dough", "Olive oil, for the pan"), p.pages[2].ingredients.map { it.ingredient.name })
+    }
 }
