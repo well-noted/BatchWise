@@ -26,7 +26,7 @@ object Leftovers {
     }
 
     /** [personId]'s containers of [recipeId] in the order they're eaten from: their own first, the fridge before the freezer, oldest first. */
-    internal fun candidates(recipeId: String, personId: String, inventory: List<InventoryItem>) =
+    fun candidates(recipeId: String, personId: String, inventory: List<InventoryItem>) =
         inventory.filter { it.recipeId == recipeId && (it.personId == personId || it.personId == null) && (it.quantity?.amount ?: 0.0) > 0 }
             .sortedWith(compareBy<InventoryItem>({ it.personId == null }, { it.location == StorageLocation.FREEZER }, { it.added ?: "" }, { it.id }))
 
@@ -68,6 +68,7 @@ object Leftovers {
         val item = containerFor(entry, personId, s.data.inventory)
             ?: if (!eaten) unmarkTarget(entry, personId, s.data.inventory) else null
         item ?: return made
+        if (item.batch?.single == true) return made + singleEaten(entry, personId, eaten, item, s, catalog, share)
         val servings = (entry.attendees.firstOrNull { it.personId == personId }?.servings ?: 1.0) * containerShare(share)
         if (!eaten) return made + Change.AdjustInventory(item.id, servings, item.name)
         // Their own containers in eating order, starting with this one, while the serving needs more.
@@ -82,6 +83,21 @@ object Leftovers {
             if (c.id == item.id && share == 1.0) break
         }
         return made + out
+    }
+
+    /**
+     * Eating from a container that holds the whole batch (a lasagna): the
+     * portion's share of the batch comes off what's left, so the next
+     * portion is cut from the rest. What's left under [BatchShare.EMPTY]
+     * finishes it. Unmarking puts the share back.
+     */
+    private fun singleEaten(entry: PlanEntry, personId: String, eaten: Boolean, item: InventoryItem, s: Snapshot, catalog: FoodCatalog?, share: Double): List<Change> {
+        val servings = entry.attendees.firstOrNull { it.personId == personId }?.servings ?: 1.0
+        val units = BatchShare.eatenFraction(entry, personId, item, s, catalog, share)
+            ?: (servings / ((entry.source as? MealSource.FromRecipe)?.let { src -> s.library.recipes.firstOrNull { it.id == src.recipeId }?.servings }?.takeIf { it > 0 } ?: 1.0))
+        if (!eaten) return listOf(Change.AdjustInventory(item.id, units, item.name))
+        val left = item.quantity?.amount ?: 1.0
+        return listOf(if (left - units <= BatchShare.EMPTY) Change.DeleteInventoryItem(item.id) else Change.AdjustInventory(item.id, -units, item.name))
     }
 
     /** A balanced serving's share of a container, to the nearest 5%. */
@@ -103,7 +119,7 @@ object Leftovers {
      * haven't been eaten.
      */
     fun free(s: Snapshot, today: IsoDate): List<Free> {
-        val items = s.data.inventory.filter { it.isLeftover && (it.quantity?.amount ?: 0.0) > 0 }
+        val items = s.data.inventory.filter { it.isLeftover && it.batch?.single != true && (it.quantity?.amount ?: 0.0) > 0 }
         if (items.isEmpty()) return emptyList()
         val left = items.associate { it.id to (it.quantity?.amount ?: 0.0) }.toMutableMap()
         val ate = s.data.eaten.map { it.entryId to it.personId }.toSet()

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Kitchen
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -80,6 +81,8 @@ import io.github.wellnoted.batchwise.AppContainer
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.inventory.BatchShare
+import io.github.wellnoted.batchwise.data.BatchShares
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
@@ -415,6 +418,8 @@ private val Kitchen.Row.label: String get() = recipeTitle ?: item.name
 
 /** "2 cans", "3", "500 g"; null when nobody counted. */
 internal fun amountText(item: InventoryItem): String? {
+    // A whole dish in one container: how much of it is left, not a count.
+    if (item.batch?.single == true) return BatchShare.roundPercent((item.quantity?.amount ?: 1.0).coerceIn(0.0, 1.0)).toString() + "% left"
     val q = item.quantity ?: return null
     val n = InventoryStock.fmt(q.amount)
     return when {
@@ -422,6 +427,12 @@ internal fun amountText(item: InventoryItem): String? {
         q.unit.dimension == Dimension.COUNT -> "$n ${q.unit.symbol}${if (q.amount == 1.0) "" else "s"}"
         else -> "$n ${q.unit.symbol}"
     }
+}
+
+/** Grams left in a whole dish's container, when the batch has been weighed. */
+private fun batchLeftGrams(item: InventoryItem): Double? {
+    val b = item.batch?.takeIf { it.single } ?: return null
+    return b.grams?.let { BatchShare.roundGrams(it * (item.quantity?.amount ?: 1.0).coerceIn(0.0, 1.0)) }
 }
 
 /** "use today", "2 days past", "use by Thu"; the basis is left to the sheet. */
@@ -609,7 +620,7 @@ private val io.github.wellnoted.batchwise.core.inventory.ShelfCategory.emoji: St
 @Composable
 private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null, flashing: Boolean = false) {
     val item = r.item
-    val counted = item.count != null
+    val counted = item.count != null && item.batch?.single != true
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     ItemCard({ a.onOpen(r) }, Modifier.flash(flashing, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) {
         ItemThumb(r)
@@ -624,6 +635,7 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
                 // Whose it is, wherever more than this phone's own can show.
                 if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
                 units?.let { u -> item.portionGrams?.let { Measures.weight(it, u) + " each" } },
+                units?.let { u -> batchLeftGrams(item)?.let { "about ${Measures.weight(it, u)} left" } },
                 // In the use-soon and prepped lists the place isn't in a header.
                 if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true) item.location.title else null,
                 levelText(item.level),
@@ -754,6 +766,8 @@ private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnot
                 }
             }
 
+            if (item.isLeftover && !item.inProgress) BatchSection(item, today, onCommit)
+
             if (!item.isLeftover) Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("A regular")
@@ -799,6 +813,76 @@ private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnot
         text = { Text("To say it's used up instead, mark it Out: it stays here so it can be restocked.") },
         confirmButton = { TextButton(onClick = { confirmDelete = false; onDismiss(); onCommit("Remove ${r.label}", listOf(Change.DeleteInventoryItem(item.id))) }) { Text("Remove") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+    )
+}
+
+/**
+ * A cooked batch's weight, optional: said once (or estimated), it turns each
+ * planned portion into grams to take. Nothing asks for it.
+ */
+@Composable
+private fun BatchSection(item: InventoryItem, today: String, onCommit: (String, List<Change>) -> Unit) {
+    val c = appContainer()
+    val units = remember { WeightUnits.of(c.store) }
+    val shares by rememberQuery(item.id, item.quantity, item.batch) { BatchShares.planned(store, catalog, item, today) { g -> Measures.weight(g, units) } }
+    var weighing by remember { mutableStateOf(false) }
+    val total = item.batch?.grams
+    Text("Weight", style = MaterialTheme.typography.labelLarge)
+    Text(
+        when {
+            total == null -> "Not weighed. Add the batch's weight, or a guess, to see the grams to take for each portion."
+            else -> "The whole batch is about ${Measures.weight(total, units)}" + (if (item.batch?.estimated == true) " (an estimate)" else "") +
+                (batchLeftGrams(item)?.let { ", about ${Measures.weight(it, units)} left" } ?: "") + "."
+        },
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    shares?.forEach { Text("${it.label}: ${it.text}", style = MaterialTheme.typography.bodyMedium) }
+    TextButton(onClick = { weighing = true }) { Text(if (total == null) "Add weight" else "Update weight") }
+    if (weighing) WeighDialog(item, units, onDismiss = { weighing = false }) { changes ->
+        weighing = false
+        onCommit("Weigh ${item.name}", changes)
+    }
+}
+
+/** Says what a batch weighs, or what's left of it, in the phone's unit. */
+@Composable
+private fun WeighDialog(item: InventoryItem, units: WeightUnits, onDismiss: () -> Unit, onSave: (List<Change>) -> Unit) {
+    val canLeft = item.batch?.grams != null || !(item.batch?.single ?: false)
+    var whole by remember { mutableStateOf(item.batch?.grams == null || !canLeft) }
+    var text by remember { mutableStateOf("") }
+    var estimate by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val unit = if (units == WeightUnits.OUNCES) "oz" else "g"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Weigh ${item.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(whole, { whole = true }, label = { Text("The whole batch") })
+                    FilterChip(!whole, { if (canLeft) whole = false }, label = { Text("What's left") }, enabled = canLeft)
+                }
+                OutlinedTextField(
+                    text, { text = it; error = null }, label = { Text("Weight in $unit") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                )
+                if (whole) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(estimate, { estimate = it })
+                    Text("It's a guess", style = MaterialTheme.typography.bodyMedium)
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val n = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
+                if (n == null) { error = "Enter a weight above zero"; return@TextButton }
+                val grams = Measures.toGrams(n, units)
+                runCatching { BatchShare.weighed(item, if (whole) grams else null, if (whole) null else grams, estimate) }
+                    .onSuccess(onSave).onFailure { error = it.message }
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

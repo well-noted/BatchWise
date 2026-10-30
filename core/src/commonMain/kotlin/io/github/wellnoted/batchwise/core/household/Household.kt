@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.household
 
+import io.github.wellnoted.batchwise.core.inventory.BatchInfo
 import io.github.wellnoted.batchwise.core.food.MixedBatchSettings
 import io.github.wellnoted.batchwise.core.inventory.Process
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
@@ -161,6 +162,8 @@ data class InventoryItem(
     val personId: String? = null,
     /** Leftovers: grams in one container, when the batch was weighed. */
     val portionGrams: Double? = null,
+    /** Leftovers: the batch this came from (its weight, and whether it all sits in this one container), when known. See [io.github.wellnoted.batchwise.core.inventory.BatchShare]. */
+    val batch: BatchInfo? = null,
     /** The product's barcode, so scanning another one adds to this item. */
     val barcode: String? = null,
     /** A regular: it goes on the shopping list when it's low or out. */

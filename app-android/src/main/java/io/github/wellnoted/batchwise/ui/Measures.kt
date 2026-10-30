@@ -72,6 +72,9 @@ object Measures {
         Dimension.COUNT -> AmountFormat.format(q)
     }
 
+    /** [amount] typed in the phone's weight unit (g, or oz), in grams. */
+    fun toGrams(amount: Double, units: WeightUnits): Double = if (units == WeightUnits.OUNCES) amount * G_PER_OZ else amount
+
     fun weight(grams: Double, units: WeightUnits): String = when (units) {
         WeightUnits.GRAMS -> if (grams >= 1000) "${AmountFormat.decimal(grams / 1000)} kg" else "${AmountFormat.decimal(grams)} g"
         WeightUnits.OUNCES -> {

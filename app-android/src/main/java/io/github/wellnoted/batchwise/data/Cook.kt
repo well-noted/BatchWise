@@ -30,7 +30,7 @@ object Cook {
      * Loads only what core reads: those entries, their recipes, the household,
      * the inventory and the match memory.
      */
-    fun plan(store: Store, catalog: FoodCatalog, entryIds: List<String>, on: IsoDate, cookedGrams: Map<String, Double> = emptyMap()): CookPlan {
+    fun plan(store: Store, catalog: FoodCatalog, entryIds: List<String>, on: IsoDate, cookedGrams: Map<String, Double> = emptyMap(), wholeDish: Set<String> = emptySet()): CookPlan {
         val entries = entryIds.distinct().mapNotNull(store::planEntry)
         val recipes = entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
         val snapshot = Snapshot(
@@ -42,7 +42,7 @@ object Cook {
                 ingredientMatches = store.confirmedMatches(),
             ),
         )
-        return Cooking.cookEntries(entryIds, on, snapshot, catalog, cookedGrams)
+        return Cooking.cookEntries(entryIds, on, snapshot, catalog, cookedGrams, wholeDish)
     }
 
     /**
@@ -59,11 +59,13 @@ object Cook {
         servings: Double = recipe.servings,
         leftovers: Int = (servings.roundToInt() - eatingNow).coerceAtLeast(0),
         location: StorageLocation = StorageLocation.FRIDGE,
+        whole: Boolean = false,
+        cookedGrams: Double? = null,
     ): CookPlan {
         val snapshot = Snapshot(
             data = HouseholdData(household = store.household() ?: Household(), inventory = store.inventory(), ingredientMatches = store.confirmedMatches()),
         )
-        return Cooking.cookRecipe(recipe, servings, on, snapshot, catalog, leftovers = leftovers, location = location)
+        return Cooking.cookRecipe(recipe, servings, on, snapshot, catalog, leftovers = leftovers, location = location, whole = whole, cookedGrams = cookedGrams)
     }
 
     /**

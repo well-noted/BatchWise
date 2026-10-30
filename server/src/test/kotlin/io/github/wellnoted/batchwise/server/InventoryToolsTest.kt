@@ -317,6 +317,65 @@ class InventoryToolsTest {
     }
 
     @Test
+    fun aWholeDishSaysEachPortionAsAShareAndGramsOnceWeighed() {
+        val s = seeded()
+        runBlocking {
+            s.submit(admin, "stock", listOf(
+                Change.UpsertInventoryItem(InventoryItem("beans", "Black beans", beans.id, Quantity(8.0, MeasureUnit.CAN), unitSize = Quantity(425.0, MeasureUnit.G), added = today)),
+                Change.UpsertInventoryItem(InventoryItem("rice", "Brown rice", rice.id, Quantity(3000.0, MeasureUnit.G), added = today)),
+            ))
+        }
+        withServer(s) { call, _, _ ->
+            // Nothing is weighed unless somebody says: one container, no grams.
+            val cooked = call("record_cooking", """{"entry_ids":["sun","mon","fri"],"whole_dish":["bowls"]}""").obj
+            assertEquals("applied", cooked["result"]!!.jsonObject.str("status"))
+            val id = "leftover-bowls-whole-$today-freezer" // Friday is past the fridge life, so the one container goes in the freezer
+            val box = s.item(id)
+            assertTrue(box.batch!!.single)
+            assertNull(box.batch!!.grams)
+            assertTrue(s.snapshot.data.inventory.none { it.id.startsWith("leftover-bowls-thomas") })
+
+            suspend fun mondayShare(): JsonObject = call("get_recipe", """{"id":"bowls","people":["thomas"],"date":"2026-10-26","occasion":"lunch"}""").obj["portions"]!!
+                .jsonArray.single().jsonObject["ofBatch"]!!.jsonObject
+            val unweighed = mondayShare()
+            assertEquals(id, unweighed.str("itemId"))
+            assertNull(unweighed["grams"]?.takeIf { it !is kotlinx.serialization.json.JsonNull })
+            assertTrue(unweighed.str("text")!!.startsWith("about "))
+            val pct = unweighed["percent"]!!.jsonPrimitive.content.toInt()
+            assertTrue(pct in 1..99)
+
+            // Weighing is the user's to give; the estimate flag is carried into the wording.
+            val weighed = call("weigh_batch", """{"item_id":"$id","total_grams":2400,"estimated":true}""").obj
+            assertEquals("applied", weighed.str("status"))
+            val withGrams = mondayShare()
+            val grams = withGrams["grams"]!!.jsonPrimitive.content.toDouble()
+            assertTrue(grams > 0 && grams < 2400)
+            assertTrue(withGrams.str("text")!!.contains("take about") && withGrams.str("text")!!.contains("estimate"))
+            assertEquals(true, withGrams["estimated"]!!.jsonPrimitive.content.toBoolean())
+
+            // get_inventory lists the item's planned shares and what's left.
+            val inv = call("get_inventory", "{}").json.jsonArray.map { it.jsonObject }.first { it.str("id") == id }
+            assertTrue(inv["batchLeftGrams"]!!.jsonPrimitive.content.toDouble() > 0)
+            val planned = inv["plannedShares"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("mon", "fri"), planned.map { it.str("entryId") })
+
+            // Eating Monday's lunch takes its share off, and Friday's share of what's left is the same size.
+            val before = s.item(id).quantity!!.amount
+            call("mark_eaten", """{"entry_id":"mon"}""")
+            val after = s.item(id).quantity!!.amount
+            assertTrue(after < before)
+            val invAfter = call("get_inventory", "{}").json.jsonArray.map { it.jsonObject }.first { it.str("id") == id }
+            assertTrue(invAfter["batchLeftGrams"]!!.jsonPrimitive.content.toDouble() < inv["batchLeftGrams"]!!.jsonPrimitive.content.toDouble())
+            assertEquals(listOf("fri"), invAfter["plannedShares"]!!.jsonArray.map { it.jsonObject.str("entryId") })
+
+            // A scale reading of what's left sets the container; asking nothing of it is an error.
+            call("weigh_batch", """{"item_id":"$id","left_grams":300}""")
+            assertEquals(0.125, s.item(id).quantity!!.amount, 1e-6)
+            assertTrue(call("weigh_batch", """{"item_id":"$id"}""").isError)
+        }
+    }
+
+    @Test
     fun aRecipeMealEatenBeforeItWasCookedCountsAsMadeThatDay() {
         val s = seeded()
         withServer(s) { call, get, _ ->

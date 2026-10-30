@@ -252,12 +252,12 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                 if (r.sharesByTarget) "${r.recipe.title}: split by each person's calorie target, since it has no nutrition to portion by."
                 else "${r.recipe.title}: split by each person's portion calories.",
                 units, onDismiss = { portioning = null },
-                save = PortionSave("Portioned") { grams, eatingNow ->
+                save = PortionSave("Portioned") { grams, eatingNow, whole ->
                     portioning = null
                     scope.launch {
                         val today = Dates.today().toString()
                         val plan = withContext(Dispatchers.IO) {
-                            Cook.withEatingNow(Cook.plan(c.store, c.catalog, r.entries.map { it.id }, today, grams?.let { mapOf(r.recipe.id to it) }.orEmpty()), eatingNow, r.entries, today)
+                            Cook.withEatingNow(Cook.plan(c.store, c.catalog, r.entries.map { it.id }, today, grams?.let { mapOf(r.recipe.id to it) }.orEmpty(), if (whole) setOf(r.recipe.id) else emptySet()), eatingNow, r.entries, today)
                         }
                         val id = withContext(Dispatchers.IO) { Cook.commit(c.store, plan, "Cooked ${r.recipe.title}") }
                         val made = Cook.madeText(plan)

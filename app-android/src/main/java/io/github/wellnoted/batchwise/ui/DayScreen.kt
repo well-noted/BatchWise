@@ -306,6 +306,15 @@ private fun MealCard(
                 )
                 AvatarStack(e.entry.attendees.map { v.avatar(it.personId) })
             }
+            // Cooked already: how much of the batch is their portion, and grams to take once it's been weighed.
+            val store = appContainer().store
+            val units = remember { WeightUnits.of(store) }
+            personId?.let { e.batchShares[it] }?.let { share ->
+                Text(
+                    share.text { g -> Measures.weight(g, units) }.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (attending) {
                     if (eaten) FilledTonalButton(onClick = { onEaten(false) }) { Icon(Icons.Outlined.Check, null); Text(" Eaten") }
