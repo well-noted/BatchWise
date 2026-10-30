@@ -52,6 +52,7 @@ import io.github.wellnoted.batchwise.data.PlanView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.wellnoted.batchwise.core.cooking.FinishFlow
 import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.cooking.SessionRecipe
 
@@ -91,11 +92,17 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     /** Speaking to the assistant: "" for the whole session, else the recipe card the mic was on. */
     var speaking by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Back from Cooking Mode with the batch finished: lead into the Portion dialog, the existing record-cooking flow.
+    var celebrating by rememberSaveable { mutableStateOf<String?>(null) }
+    var eating by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Back from Cooking Mode with the batch finished: a cheer, then the Portion dialog (the existing record-cooking flow); one portion asks to eat it now.
     val finished by CookingFinish.recipeId.collectAsState()
     LaunchedEffect(finished, data) {
         val id = finished
-        if (id != null && id in recipeIds && data != null) { CookingFinish.recipeId.value = null; portioning = id }
+        if (id == null || id !in recipeIds || data == null) return@LaunchedEffect
+        CookingFinish.recipeId.value = null
+        val r = data?.session?.recipes?.firstOrNull { it.recipe.id == id }
+        if (r != null && Cook.finishFlow(r.recipe, r.entries) == FinishFlow.EAT_OR_SAVE) eating = id else celebrating = id
     }
 
     ScreenScaffold("Prep session", onBack, floating = { if (data != null) SpeakButton { speaking = "" } }) { pad ->
@@ -255,6 +262,19 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             )
         }
 
+        celebrating?.let { id -> Celebration { celebrating = null; portioning = id } }
+        eating?.let { id ->
+            val r = s.recipes.firstOrNull { it.recipe.id == id } ?: return@let
+            fun finishSingle(eatNow: Boolean) {
+                eating = null
+                scope.launch {
+                    val (logId, plan) = withContext(Dispatchers.IO) { Cook.cookSingle(c.store, c.catalog, r.recipe, r.entries, Dates.today().toString(), eatNow) }
+                    cookNotes = plan.notes
+                    UndoBus.offer("${r.recipe.title}: ${if (eatNow) "eaten" else Cook.madeText(plan)}", logId)
+                }
+            }
+            EatNowDialog(r.recipe.title, onDismiss = { eating = null }, onEat = { finishSingle(true) }, onSave = { finishSingle(false) })
+        }
         portioning?.let { id ->
             val r: SessionRecipe = s.recipes.firstOrNull { it.recipe.id == id } ?: return@let
             PortionCalculatorDialog(

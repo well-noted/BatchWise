@@ -84,6 +84,8 @@ object Cooking {
      * cooked on their own day, with a note. One that's ready to eat
      * ([PrepStyle.READY_TO_EAT]) is the same: nothing's boxed, and later
      * meals come out of the inventory when they're eaten.
+     *
+     * With [boxToday], meals planned for [on] are boxed too, for someone who cooked a single portion and is saving it.
      */
     fun cookEntries(
         entryIds: List<String>,
@@ -92,6 +94,7 @@ object Cooking {
         catalog: FoodCatalog,
         cookedGrams: Map<String, Double> = emptyMap(),
         wholeDish: Set<String> = emptySet(),
+        boxToday: Boolean = false,
     ): CookPlan {
         requireIsoDate(on)
         val byId = s.data.plan.associateBy { it.id }
@@ -122,7 +125,7 @@ object Cooking {
         val leftoverChanges = mutableListOf<Change>()
         entries.groupBy { (it.source as MealSource.FromRecipe).recipeId }.forEach { (recipeId, mine) ->
             val recipe = recipes[recipeId] ?: return@forEach
-            val later = containerDays(mine, on)
+            val later = if (boxToday) mine else containerDays(mine, on)
             if (later.isEmpty()) return@forEach
             val fridgeDays = ShelfLife.keepDays(ShelfCategory.LEFTOVERS, null, recipe).fridge ?: ShelfCategory.LEFTOVERS.days.fridge!!
             val people = later.flatMap { e -> e.attendees.map { it.personId } }.distinct()

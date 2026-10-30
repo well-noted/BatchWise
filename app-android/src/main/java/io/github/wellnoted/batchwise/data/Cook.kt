@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.cooking.FinishFlow
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDate
@@ -30,7 +31,7 @@ object Cook {
      * Loads only what core reads: those entries, their recipes, the household,
      * the inventory and the match memory.
      */
-    fun plan(store: Store, catalog: FoodCatalog, entryIds: List<String>, on: IsoDate, cookedGrams: Map<String, Double> = emptyMap(), wholeDish: Set<String> = emptySet()): CookPlan {
+    fun plan(store: Store, catalog: FoodCatalog, entryIds: List<String>, on: IsoDate, cookedGrams: Map<String, Double> = emptyMap(), wholeDish: Set<String> = emptySet(), boxToday: Boolean = false): CookPlan {
         val entries = entryIds.distinct().mapNotNull(store::planEntry)
         val recipes = entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
         val snapshot = Snapshot(
@@ -42,7 +43,20 @@ object Cook {
                 ingredientMatches = store.confirmedMatches(),
             ),
         )
-        return Cooking.cookEntries(entryIds, on, snapshot, catalog, cookedGrams, wholeDish)
+        return Cooking.cookEntries(entryIds, on, snapshot, catalog, cookedGrams, wholeDish, boxToday)
+    }
+
+    /**
+     * Finishing a single-portion meal: [eatNow] records the cooking and marks it eaten; otherwise the portion is boxed for
+     * later. [entries] are the planned meals being cooked (none when the recipe isn't planned); returns the log id and the plan.
+     */
+    fun cookSingle(store: Store, catalog: FoodCatalog, recipe: Recipe, entries: List<PlanEntry>, on: IsoDate, eatNow: Boolean): Pair<Long?, CookPlan> {
+        val plan = if (entries.isNotEmpty()) {
+            val boxed = plan(store, catalog, entries.map { it.id }, on, boxToday = !eatNow)
+            val person = entries.flatMap { it.attendees }.map { it.personId }.distinct()
+            if (eatNow) withEatingNow(boxed, person.toSet(), entries, on) else boxed
+        } else planUnplanned(store, catalog, recipe, on, eatingNow = if (eatNow) 1 else 0)
+        return commit(store, plan, if (eatNow) "Ate ${recipe.title}" else "Cooked ${recipe.title}") to plan
     }
 
     /**
@@ -100,6 +114,9 @@ object Cook {
         }
         return plan.copy(changes = changes, leftovers = leftovers)
     }
+
+    /** Which way finishing [recipe] goes, from the planned meals [entries] still to cook. */
+    fun finishFlow(recipe: Recipe, entries: List<PlanEntry>) = FinishFlow.forEntries(entries, recipe.servings)
 
     /** Commits [plan]; the log id, for undo. */
     fun commit(store: Store, plan: CookPlan, summary: String): Long? = if (plan.changes.isEmpty()) null else store.commit(summary, plan.changes)
