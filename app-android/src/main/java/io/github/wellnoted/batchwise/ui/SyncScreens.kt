@@ -48,7 +48,7 @@ import java.time.format.DateTimeFormatter
 
 private val SYNCED_AT = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
-private class SyncInfo(val url: String, val connected: Boolean, val deviceId: String, val lastSeq: String?, val outbox: Long, val report: SyncReport?, val warnings: List<String> = emptyList())
+private class SyncInfo(val url: String, val connected: Boolean, val deviceId: String, val lastSeq: String?, val outbox: Long, val report: SyncReport?, val warnings: List<String> = emptyList(), val photoStatus: String? = null)
 
 /**
  * Connect this phone to the household's BatchWise server. Edits sync both
@@ -62,12 +62,14 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
     val scope = rememberCoroutineScope()
     val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW) }.collectAsState(emptyList())
     val running = work.any { it.state == androidx.work.WorkInfo.State.RUNNING }
-    val info by rememberQuery(running) {
+    var photoRuns by remember { mutableIntStateOf(0) }
+    var checkingPhotos by remember { mutableStateOf(false) }
+    val info by rememberQuery(running, photoRuns) {
         SyncInfo(
             store.meta(SyncClient.META_URL).orEmpty(), syncConfigured(), SyncClient.deviceId(store),
             store.meta(SyncClient.META_LAST_SEQ), store.outboxSize(),
             store.meta(SyncClient.META_REPORT)?.let { runCatching { AppJson.decodeFromString(SyncReport.serializer(), it) }.getOrNull() },
-            SyncClient.warnings(store),
+            SyncClient.warnings(store), SyncClient.photoStatus(store),
         )
     }
     var url by remember { mutableStateOf("") }
@@ -123,6 +125,14 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                 }) { Text(if (i.connected) "Save" else "Connect") }
                 if (i.connected) {
                     OutlinedButton(enabled = !running, onClick = { SyncWorker.now(context) }) { Text(if (running) "Syncing…" else "Sync now") }
+                    OutlinedButton(enabled = !checkingPhotos, onClick = {
+                        checkingPhotos = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { SyncClient.configured(c.store)?.checkPhotos() }
+                            photoRuns++
+                            checkingPhotos = false
+                        }
+                    }) { Text(if (checkingPhotos) "Checking…" else "Check photos now") }
                 }
             }
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -138,6 +148,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                         Text("This phone: ${i.deviceId}", style = MaterialTheme.typography.bodySmall)
                         Text("${i.outbox} change batch(es) waiting to send", style = MaterialTheme.typography.bodySmall)
                         Text("Server position: ${i.lastSeq ?: "not synced yet"}", style = MaterialTheme.typography.bodySmall)
+                        i.photoStatus?.let { Text("Photos: $it", style = MaterialTheme.typography.bodySmall) }
                         i.report?.let { r ->
                             Text(
                                 "Last sync ${SYNCED_AT.format(Instant.parse(r.at))}: " + (r.error?.let { "failed ($it)" }

@@ -294,6 +294,19 @@ class ImagesTest {
     }
 
     @Test
+    fun thePhotosEndpointAnswersWithJustThePointers() = app { _, service ->
+        val sha = ImageStore.sha256(picture("jpg"))
+        service.submit(principal, "Add soup", listOf(Change.UpsertRecipe(soup)))
+        service.submit(principal, "Photo", listOf(Change.SetRecipeImage("soup", sha)))
+
+        val body = json.parseToJsonElement(get("/api/sync/photos") { bearerAuth(device) }.bodyAsText()).jsonObject
+        assertEquals(setOf("seq", "recipeImages"), body.keys)
+        assertEquals(sha, body["recipeImages"]!!.jsonObject["soup"]!!.jsonPrimitive.content)
+        assertEquals(2, body["seq"]!!.jsonPrimitive.content.toInt())
+        assertEquals(HttpStatusCode.Unauthorized, get("/api/sync/photos").status)
+    }
+
+    @Test
     fun theChangeAppliesAndUndoesThroughTheService() = runBlocking<Unit> {
         val (_, service) = setup()
         val shaA = ImageStore.sha256(picture("jpg", seed = 1))

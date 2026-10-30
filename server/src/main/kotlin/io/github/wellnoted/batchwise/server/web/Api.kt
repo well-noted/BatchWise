@@ -792,6 +792,9 @@ fun Application.batchWiseModule(
             get("/sync/snapshot") {
                 call.respondJson(HttpStatusCode.OK, service.syncSnapshot(call.principal))
             }
+            get("/sync/photos") {
+                call.respondJson(HttpStatusCode.OK, service.syncPhotos(call.principal))
+            }
             get("/sync/changes") {
                 val q = call.request.queryParameters
                 call.respondJson(HttpStatusCode.OK, service.syncChanges(call.principal, q["after"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 200))

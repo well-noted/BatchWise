@@ -3,6 +3,7 @@ package io.github.wellnoted.batchwise.data
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.core.state.SyncBatch
 import io.github.wellnoted.batchwise.core.state.SyncChanges
+import io.github.wellnoted.batchwise.core.state.SyncPhotos
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
@@ -114,12 +115,57 @@ class SyncClient(
         syncOnce(now).also { refreshHealth(); refreshProposals(); downloadPhotos() }
 
     /**
-     * Fetches the photos the server points recipes at. A failure leaves them for the next
-     * sync and never fails this one.
+     * Fetches the photos the server points recipes at, and says how it went in [photoStatus].
+     * A failure leaves them for the next sync and never fails this one. The first time after an
+     * upgrade, and whenever this phone has no photo pointers, it also asks the server what it has
+     * ([checkPhotos]), because the sync feed may already have been read past those changes.
      */
     fun downloadPhotos() {
+        if (store.meta(META_PHOTOS_CHECKED) == null || store.photoPointers().isEmpty()) {
+            checkPhotos()
+            return
+        }
         val dir = imagesDir ?: return
-        runCatching { PhotoSync.run(store, dir, transport::getBytes) }
+        try {
+            val result = PhotoSync.run(store, dir, ::fetchPhoto)
+            if (result.downloaded + result.removed + result.failed > 0) setPhotoStatus(result.describe())
+        } catch (e: Exception) {
+            setPhotoStatus("Couldn't check photos: ${e.message ?: e}")
+        }
+    }
+
+    /**
+     * Asks the server which photo each recipe has, makes this phone's pointers match, and
+     * downloads the ones that differ. Returns the plain status line it also saves for the sync screen.
+     */
+    fun checkPhotos(): String {
+        val dir = imagesDir ?: return setPhotoStatus("Couldn't check photos: this phone has nowhere to keep them")
+        val line = try {
+            val server = serverPhotos()
+            val result = PhotoSync.reconcile(store, dir, server, ::fetchPhoto)
+            // Done once the server's answer is in. A download that failed is retried by every sync.
+            store.setMeta(META_PHOTOS_CHECKED, "1")
+            if (result.downloaded + result.removed + result.failed == 0) "Photos are up to date (${server.size} on the server)" else result.describe()
+        } catch (e: Exception) {
+            "Couldn't check photos: ${e.message ?: e}"
+        }
+        return setPhotoStatus(line)
+    }
+
+    /** The server's recipe photo map: the small endpoint, or the snapshot for a server that doesn't have it yet. */
+    private fun serverPhotos(): Map<String, String> = try {
+        decode(transport.get("/sync/photos"), SyncPhotos.serializer()).recipeImages
+    } catch (e: SyncHttpException) {
+        if (e.code != 404) throw e
+        decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer()).data.recipeImages
+    }
+
+    /** A photo's bytes by SHA-256, from GET /api/images/{sha256}. */
+    private fun fetchPhoto(sha256: String): ByteArray = transport.getBytes("/images/$sha256")
+
+    private fun setPhotoStatus(line: String): String {
+        store.setMeta(META_PHOTO_STATUS, line)
+        return line
     }
 
     /**
@@ -285,6 +331,11 @@ class SyncClient(
         const val META_LAST_SEQ = "sync_last_seq"
         const val META_REPORT = "sync_last_report"
         const val META_WARNINGS = "sync_server_warnings"
+        const val META_PHOTOS_CHECKED = "sync_photos_checked"
+        const val META_PHOTO_STATUS = "sync_photo_status"
+
+        /** How the last photo download or check went, as one plain line. Null before any ran. */
+        fun photoStatus(store: Store): String? = store.meta(META_PHOTO_STATUS)?.takeIf { it.isNotBlank() }
 
         const val META_PENDING = "sync_pending_proposals"
         private const val META_PENDING_LIST = "pending_proposals"
