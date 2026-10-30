@@ -20,7 +20,7 @@ class TimerNotificationsTest {
     fun runningTimerGetsACountdownToItsEnd() {
         val b = TimerBoard().start("a", "Chili", "Simmer", 35 * min, 0)
         val p = TimerNotifications.plan(b, 1000)
-        assertEquals(listOf(RunningNotification("a", "Chili", "Simmer", 35 * min)), p.running)
+        assertEquals(listOf(RunningNotification("a", "Simmer", "Chili", 35 * min)), p.running)
         assertNull(p.summary)
     }
 

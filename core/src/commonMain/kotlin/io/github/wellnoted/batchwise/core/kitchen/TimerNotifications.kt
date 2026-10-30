@@ -1,22 +1,38 @@
 package io.github.wellnoted.batchwise.core.kitchen
 
-/** An ongoing "timer running" notification: the phone counts down to [endsAtMs] by itself. */
+/** An ongoing "timer running" notification for a timer that belongs to no cooking session: the phone counts down to [endsAtMs] by itself. */
 data class RunningNotification(
     val timerId: String,
+    /** What the timer is for, short ("Knead the dough"). */
     val title: String,
+    /** The recipe it came from. */
     val text: String,
     val endsAtMs: Long,
-    /** The notification group it sits in: its cooking session's, or the general kitchen timers one. */
     val group: String = TimerNotifications.KITCHEN_GROUP,
-    /** The cooking session to return to when tapped, if it has a live one. */
-    val sessionKey: String? = null,
 )
 
 /** The header for timers that belong to no cooking session, shown when there are two or more. */
 data class TimerGroupSummary(val title: String, val text: String, val group: String = TimerNotifications.KITCHEN_GROUP)
 
-/** The ongoing notification for one cooking session; it is also the header of the timers started in it. */
-data class SessionNotification(val key: String, val title: String, val text: String, val group: String)
+/** One timer's line inside its recipe's notification: what it is for, and either a countdown to [endsAtMs] or "done". */
+data class SessionTimerRow(val timerId: String, val what: String, val endsAtMs: Long, val done: Boolean)
+
+/**
+ * The single ongoing notification for one cooking session (a recipe, or a
+ * prep session's recipes): titled with the recipe, saying which step, and
+ * listing its timers as rows with their own controls. One notification
+ * rather than a group, so the nesting under the recipe doesn't depend on how
+ * the phone's notification shade stacks groups.
+ */
+data class SessionNotification(
+    val key: String,
+    val title: String,
+    val text: String,
+    /** The timers to list, running ones soonest first, then finished ones. At most [TimerNotifications.MAX_ROWS]. */
+    val rows: List<SessionTimerRow>,
+    /** How many more timers there are than rows. */
+    val more: Int,
+)
 
 /**
  * What the notification shade should show for a [TimerBoard] and the
@@ -25,7 +41,7 @@ data class SessionNotification(val key: String, val title: String, val text: Str
  * the alert replaces it.
  */
 data class TimerNotificationPlan(
-    /** Timers still counting down, each with an ongoing notification. */
+    /** Loose timers (none of a live cooking session's) still counting down, each with an ongoing notification. */
     val running: List<RunningNotification>,
     /** Every timer that may have a notification; anything else showing is stale and should be cleared. */
     val keepIds: Set<String>,
@@ -33,38 +49,52 @@ data class TimerNotificationPlan(
     val summary: TimerGroupSummary?,
     /** One per cooking session that is open or still has timers. */
     val sessions: List<SessionNotification> = emptyList(),
-    /** Which group each listed timer belongs in, so a finished alert nests like its countdown did. */
-    val groupOf: Map<String, String> = emptyMap(),
+    /** For a timer in a live cooking session, that session's key, so its alert can lead back to it. */
+    val sessionOf: Map<String, String> = emptyMap(),
 ) {
     val keepSessionKeys: Set<String> get() = sessions.map { it.key }.toSet()
 }
 
 object TimerNotifications {
     const val KITCHEN_GROUP = "kitchen_timers"
+    const val MAX_ROWS = 4
 
-    fun sessionGroup(key: String) = "cook:$key"
+    /** What a timer is for, short enough for a title: the first sentence of its step, or its label when the step is blank. */
+    fun what(timer: KitchenTimer, max: Int = 40): String {
+        val text = timer.detail.trim().replace(Regex("""\s+"""), " ")
+        val end = text.indices.firstOrNull { text[it] in ".!?;:" && text.getOrNull(it + 1) == ' ' } ?: text.length
+        val first = text.substring(0, end).trimEnd('.', '!', '?', ';', ':', ',')
+        val s = first.ifBlank { timer.label }
+        return if (s.length <= max) s else s.take(max - 1).trimEnd() + "…"
+    }
 
     fun plan(board: TimerBoard, now: Long, cooking: CookingSessions = CookingSessions()): TimerNotificationPlan {
         val live = cooking.pruned(board).sessions.associateBy { it.key }
         // A timer whose session is gone (or was never recorded) is just a kitchen timer.
-        fun groupOf(t: KitchenTimer) = t.session?.takeIf { it in live }?.let(::sessionGroup) ?: KITCHEN_GROUP
         fun sessionOf(t: KitchenTimer) = t.session?.takeIf { it in live }
-        val running = board.timers
+        val loose = board.timers.filter { sessionOf(it) == null }
+        val running = loose
             .filter { !it.notified && !it.isRinging(now) }
             .sortedBy { it.endsAtMs }
-            .map { RunningNotification(it.id, it.label, it.detail, it.endsAtMs, groupOf(it), sessionOf(it)) }
-        val loose = board.timers.filter { sessionOf(it) == null }
+            .map { RunningNotification(it.id, what(it), it.label, it.endsAtMs) }
         val summary = if (loose.size >= 2) {
             TimerGroupSummary("${loose.size} timers", loose.sortedBy { it.endsAtMs }.map { it.label }.distinct().joinToString(", "))
         } else null
         val sessions = live.values.map { s ->
-            val n = board.timers.count { it.session == s.key }
+            val mine = board.timers.filter { it.session == s.key }
+                .sortedWith(compareBy({ it.notified || it.isRinging(now) }, { it.endsAtMs }))
+            val n = mine.size
             val text = "Step ${s.page + 1} of ${s.pageCount}" + if (n > 0) " · $n timer" + (if (n > 1) "s" else "") else ""
-            SessionNotification(s.key, s.title, text, sessionGroup(s.key))
+            SessionNotification(
+                s.key, s.title, text,
+                mine.take(MAX_ROWS).map { SessionTimerRow(it.id, what(it), it.endsAtMs, it.notified || it.isRinging(now)) },
+                (n - MAX_ROWS).coerceAtLeast(0),
+            )
         }
-        return TimerNotificationPlan(running, board.timers.map { it.id }.toSet(), summary, sessions, board.timers.associate { it.id to groupOf(it) })
+        val sessionOfTimer = board.timers.mapNotNull { t -> sessionOf(t)?.let { t.id to it } }.toMap()
+        return TimerNotificationPlan(running, board.timers.map { it.id }.toSet(), summary, sessions, sessionOfTimer)
     }
 
     /** The title of the alert when a timer has run out. */
-    fun doneTitle(timer: KitchenTimer): String = "${timer.label}: timer done"
+    fun doneTitle(timer: KitchenTimer): String = "Done: ${what(timer)}"
 }

@@ -10,11 +10,16 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.SystemClock
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import io.github.wellnoted.batchwise.MainActivity
+import io.github.wellnoted.batchwise.R
 import io.github.wellnoted.batchwise.core.kitchen.CookingSession
 import io.github.wellnoted.batchwise.core.kitchen.CookingSessions
 import io.github.wellnoted.batchwise.core.kitchen.KitchenTimer
+import io.github.wellnoted.batchwise.core.kitchen.SessionNotification
 import io.github.wellnoted.batchwise.core.kitchen.TimerBoard
 import io.github.wellnoted.batchwise.core.kitchen.TimerNotifications
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,9 +43,12 @@ import java.util.UUID
  * draws itself (a chronometer), so nothing updates it each second and no
  * foreground service is needed: it is posted when the timer starts or changes,
  * and the alarm swaps it for the alert when time is up. Cooking Mode has one
- * ongoing notification per recipe ([CookingSessions]), which is the header of
- * the group its timers sit in. Every change to the board or the sessions goes
- * through [change] / [changeSessions], so the shade always matches both.
+ * ongoing notification per recipe ([CookingSessions]); its expanded view lists
+ * that recipe's timers as rows, each with a countdown the system draws and its
+ * own Cancel / +1 / +5. One notification rather than a group, because how a
+ * phone stacks notification groups can't be relied on. Timers outside any
+ * recipe get their own ongoing notifications. Every change to the board or the
+ * sessions goes through [change] / [changeSessions], so the shade always matches both.
  */
 object KitchenTimers {
     private const val PREFS = "kitchen_timers"
@@ -128,8 +136,8 @@ object KitchenTimers {
         val board = state.value ?: load(context)
         val due = board.due(now)
         if (due.isNotEmpty()) {
-            val groups = TimerNotifications.plan(board, now, loadSessions(context)).groupOf
-            due.forEach { notify(context, it, groups[it.id] ?: TimerNotifications.KITCHEN_GROUP) }
+            val sessionOf = TimerNotifications.plan(board, now, loadSessions(context)).sessionOf
+            due.forEach { notify(context, it, sessionOf[it.id]) }
         }
         change(context) { b -> due.fold(b) { acc, t -> acc.markNotified(t.id) } }
     }
@@ -188,6 +196,37 @@ object KitchenTimers {
 
     private fun openFor(context: Context, sessionKey: String?) = if (sessionKey != null) openCooking(context, sessionKey) else openTimers(context)
 
+    /** The expanded cooking notification: recipe, step, and one row per timer with its countdown and its own Cancel / +1 / +5. */
+    private fun cookingView(context: Context, s: SessionNotification): RemoteViews {
+        val big = RemoteViews(context.packageName, R.layout.notification_cooking)
+        big.setTextViewText(R.id.cook_title, s.title)
+        big.setTextViewText(R.id.cook_step, s.text)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT
+        s.rows.forEach { r ->
+            val row = RemoteViews(context.packageName, R.layout.notification_timer_row)
+            row.setTextViewText(R.id.row_name, r.what)
+            if (r.done) {
+                row.setViewVisibility(R.id.row_time, View.GONE)
+                row.setViewVisibility(R.id.row_done, View.VISIBLE)
+                row.setTextViewText(R.id.row_cancel, "Dismiss")
+                row.setViewVisibility(R.id.row_plus5, View.GONE)
+            } else {
+                // The system draws the countdown; nothing here updates it each second.
+                row.setChronometerCountDown(R.id.row_time, true)
+                row.setChronometer(R.id.row_time, SystemClock.elapsedRealtime() + (r.endsAtMs - System.currentTimeMillis()), null, true)
+                row.setOnClickPendingIntent(R.id.row_plus5, pending(context, TimerReceiver.ACTION_ADD, r.timerId, flags, ADD_MS))
+            }
+            row.setOnClickPendingIntent(R.id.row_cancel, pending(context, TimerReceiver.ACTION_STOP, r.timerId, flags))
+            row.setOnClickPendingIntent(R.id.row_plus1, pending(context, TimerReceiver.ACTION_ADD, r.timerId, flags, ADD_ONE_MS))
+            big.addView(R.id.cook_rows, row)
+        }
+        if (s.more > 0) {
+            big.setTextViewText(R.id.cook_more, "+${s.more} more timers in the app")
+            big.setViewVisibility(R.id.cook_more, View.VISIBLE)
+        }
+        return big
+    }
+
     /**
      * Makes the shade match the board and the cooking sessions: an ongoing notification for each recipe being
      * cooked, an ongoing countdown for each running timer nested under its recipe, a header when several loose
@@ -216,9 +255,8 @@ object KitchenTimers {
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
-                .setGroup(s.group)
-                .setGroupSummary(true)
-                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomBigContentView(cookingView(context, s))
                 .setContentIntent(openCooking(context, s.key))
                 .build()
             nm.notify(SESSION_TAG, s.key.hashCode(), n)
@@ -238,7 +276,7 @@ object KitchenTimers {
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)
                 .setGroup(r.group)
-                .setContentIntent(openFor(context, r.sessionKey))
+                .setContentIntent(openTimers(context))
                 .addAction(0, "Cancel", pending(context, TimerReceiver.ACTION_STOP, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT))
                 .addAction(0, "+1 min", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT, ADD_ONE_MS))
                 .addAction(0, "+5 min", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT, ADD_MS))
@@ -301,7 +339,7 @@ object KitchenTimers {
         nm.createNotificationChannel(channel)
     }
 
-    private fun notify(context: Context, timer: KitchenTimer, group: String) {
+    private fun notify(context: Context, timer: KitchenTimer, sessionKey: String?) {
         if (!canNotify(context)) return
         ensureChannels(context)
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -309,14 +347,12 @@ object KitchenTimers {
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(TimerNotifications.doneTitle(timer))
-            .setContentText(timer.detail)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(timer.detail))
+            .setContentText(timer.label)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openFor(context, timer.session?.takeIf { group != TimerNotifications.KITCHEN_GROUP }))
+            .setContentIntent(openFor(context, sessionKey))
             .setOnlyAlertOnce(false)
-            .setGroup(group)
             // Swiping it away is the same as Dismiss: the finished timer goes from the list too.
             .setDeleteIntent(pending(context, TimerReceiver.ACTION_STOP, id, PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(0, "Dismiss", pending(context, TimerReceiver.ACTION_STOP, id, PendingIntent.FLAG_UPDATE_CURRENT))

@@ -1,6 +1,5 @@
 package io.github.wellnoted.batchwise.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -151,7 +148,6 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
     val saved = remember(key) { c.store.meta(key)?.toIntOrNull() ?: 0 }
     val pager = rememberPagerState(initialPage = plan.clamp(saved)) { plan.size }
     val scope = rememberCoroutineScope()
-    var confirmLeave by rememberSaveable { mutableStateOf(false) }
     val colors = plan.recipes.mapIndexed { i, (id, _) -> id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
 
     // Keep the screen on while cooking.
@@ -159,8 +155,6 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     // Remember where we were.
     LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { c.store.setMeta(key, it.toString()) } }
-    // No accidental exit: the back gesture asks first.
-    BackHandler { confirmLeave = true }
 
     val page = pager.currentPage
     CookingSessionEffect(recipeIds, from, to, plan.recipes.map { it.second }, page, plan.size)
@@ -185,7 +179,7 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
                 val wide = maxWidth >= 700.dp
                 Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ confirmLeave = true }, Modifier.size(56.dp)) { Icon(Icons.Outlined.Close, "Leave cooking mode") }
+                        IconButton({ onExit() }, Modifier.size(56.dp)) { Icon(Icons.Outlined.Close, "Leave cooking mode") }
                         Timeline(plan, page, colors, onJump = ::go, Modifier.weight(1f))
                     }
                     Text(
@@ -208,14 +202,6 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
             }
         }
     }
-
-    if (confirmLeave) AlertDialog(
-        onDismissRequest = { confirmLeave = false },
-        title = { Text("Leave cooking mode?") },
-        text = { Text("You'll pick up at step ${page + 1} of ${plan.size} next time. Running timers keep going.") },
-        confirmButton = { TextButton({ confirmLeave = false; onExit() }) { Text("Leave") } },
-        dismissButton = { TextButton({ confirmLeave = false }) { Text("Keep cooking") } },
-    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
