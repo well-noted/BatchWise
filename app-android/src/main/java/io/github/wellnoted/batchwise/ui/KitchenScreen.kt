@@ -82,6 +82,7 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.inventory.BatchShare
+import io.github.wellnoted.batchwise.core.inventory.Containers
 import io.github.wellnoted.batchwise.data.BatchShares
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
@@ -634,7 +635,8 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
             val parts = listOfNotNull(
                 // Whose it is, wherever more than this phone's own can show.
                 if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
-                units?.let { u -> item.portionGrams?.let { Measures.weight(it, u) + " each" } },
+                if (item.together != null) "Stored together" else null,
+                units?.let { u -> if (item.together != null) Containers.totalGrams(item)?.let { "about " + Measures.weight(it, u) } else item.portionGrams?.let { Measures.weight(it, u) + " each" } },
                 units?.let { u -> batchLeftGrams(item)?.let { "about ${Measures.weight(it, u)} left" } },
                 // In the use-soon and prepped lists the place isn't in a header.
                 if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true) item.location.title else null,
@@ -766,7 +768,10 @@ private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnot
                 }
             }
 
-            if (item.isLeftover && !item.inProgress) BatchSection(item, today, onCommit)
+            if (item.isLeftover && !item.inProgress) {
+                BatchSection(item, today, onCommit)
+                TogetherSection(item, today, onCommit)
+            }
 
             if (!item.isLeftover) Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -828,8 +833,11 @@ private fun BatchSection(item: InventoryItem, today: String, onCommit: (String, 
     var weighing by remember { mutableStateOf(false) }
     val total = item.batch?.grams
     Text("Weight", style = MaterialTheme.typography.labelLarge)
+    val inBox = item.together?.let { Containers.totalGrams(item) }
     Text(
         when {
+            item.together != null -> if (inBox == null) "Not weighed. Add what's in the container, or a guess, to see the grams to take." else
+                "About ${Measures.weight(inBox, units)} in the container" + (if (Containers.estimated(item)) " (an estimate)" else "") + "."
             total == null -> "Not weighed. Add the batch's weight, or a guess, to see the grams to take for each portion."
             else -> "The whole batch is about ${Measures.weight(total, units)}" + (if (item.batch?.estimated == true) " (an estimate)" else "") +
                 (batchLeftGrams(item)?.let { ", about ${Measures.weight(it, units)} left" } ?: "") + "."
@@ -837,18 +845,122 @@ private fun BatchSection(item: InventoryItem, today: String, onCommit: (String, 
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     shares?.forEach { Text("${it.label}: ${it.text}", style = MaterialTheme.typography.bodyMedium) }
-    TextButton(onClick = { weighing = true }) { Text(if (total == null) "Add weight" else "Update weight") }
+    TextButton(onClick = { weighing = true }) { Text(if (total == null && inBox == null) "Add weight" else "Update weight") }
     if (weighing) WeighDialog(item, units, onDismiss = { weighing = false }) { changes ->
         weighing = false
         onCommit("Weigh ${item.name}", changes)
     }
 }
 
+/**
+ * Portions stored together: what's in the container and each person's share,
+ * and the one control for rearranging them. A shared container offers
+ * "Split apart" (a second step: how many to take out); an ordinary one offers
+ * "Put together" when there's another container of the same recipe in the same
+ * place (a second step: which ones).
+ */
+@Composable
+private fun TogetherSection(item: InventoryItem, today: String, onCommit: (String, List<Change>) -> Unit) {
+    val c = appContainer()
+    val units = remember { WeightUnits.of(c.store) }
+    val household = remember { c.store.household() }
+    val who: (String?) -> String = { id -> id?.let { household?.person(it)?.name } ?: "Anyone" }
+    val peers by rememberQuery(item.id, item.quantity, item.together, item.location) {
+        store.inventory().filter { it.id != item.id && Containers.combineProblem(listOf(item, it)) == null }
+    }
+    var step by remember { mutableStateOf(false) }
+    val shared = item.together != null
+    if (shared) {
+        Text("Stored together", style = MaterialTheme.typography.labelLarge)
+        val portions = InventoryStock.fmt(item.quantity?.amount ?: 0.0)
+        Text(
+            listOfNotNull("$portions portion${if (portions == "1") "" else "s"}", Containers.totalGrams(item)?.let { "about " + Measures.weight(it, units) }).joinToString(" · "),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Containers.shares(item).forEach { s ->
+            Text(
+                "${who(s.personId)}: ${s.percent}% (${s.portions} portion${if (s.portions == 1) "" else "s"})" + (s.grams?.let { " · " + Measures.weight(it, units) } ?: ""),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    if (shared && Containers.splitProblem(item) == null) TextButton(onClick = { step = true }) { Text("Split apart…") }
+    else if (!shared && peers?.isNotEmpty() == true && Containers.wholeCount(item) != null) TextButton(onClick = { step = true }) { Text("Put together with another…") }
+    if (step && shared) SplitDialog(item, onDismiss = { step = false }) { n ->
+        step = false
+        val all = n >= (Containers.wholeCount(item) ?: 0)
+        val many = (household?.people?.size ?: 0) > 1
+        onCommit(
+            if (all) "Split ${item.name} into separate portions" else "Take $n out of ${item.name}",
+            Containers.split(item.id, n, c.store.inventory()) { p -> Containers.baseName(item.name) + if (many && p.personId != null) " (${who(p.personId)})" else "" },
+        )
+    }
+    if (step && !shared) CombineDialog(item, peers.orEmpty(), who, units, onDismiss = { step = false }) { ids ->
+        step = false
+        runCatching { Containers.combine(listOf(item.id) + ids, c.store.inventory(), c.store.planEntries(today, io.github.wellnoted.batchwise.core.household.IsoDates.plusDays(today, 60))) }
+            .onSuccess { onCommit("Put ${Containers.baseName(item.name)} portions together", it) }
+    }
+}
+
+/** Second step of splitting: how many portions come out into containers of their own. */
+@Composable
+private fun SplitDialog(item: InventoryItem, onDismiss: () -> Unit, onSplit: (Int) -> Unit) {
+    val max = Containers.wholeCount(item) ?: 1
+    var n by remember { mutableStateOf(max) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Take portions out of ${Containers.baseName(item.name)}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                    IconButton(onClick = { n = (n - 1).coerceAtLeast(1) }, enabled = n > 1) { Icon(Icons.Outlined.Remove, "Fewer") }
+                    Text("$n of $max", style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = { n = (n + 1).coerceAtMost(max) }, enabled = n < max) { Icon(Icons.Outlined.Add, "More") }
+                }
+                Text(
+                    if (n == max) "Each portion goes in a container of its own." else "These come out as containers of their own; the other ${max - n} stay together.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSplit(n) }) { Text(if (n == max) "Split apart" else "Take out") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Second step of combining: which other containers of this recipe, in this place, join [item]. */
+@Composable
+private fun CombineDialog(item: InventoryItem, peers: List<InventoryItem>, who: (String?) -> String, units: WeightUnits, onDismiss: () -> Unit, onCombine: (List<String>) -> Unit) {
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Put ${Containers.baseName(item.name)} together") },
+        text = {
+            Column {
+                Text("Choose what joins this container. The portions keep their weights and who they're for.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                peers.forEach { p ->
+                    val n = InventoryStock.fmt(p.quantity?.amount ?: 0.0)
+                    Row(Modifier.fillMaxWidth().clickable { picked = if (p.id in picked) picked - p.id else picked + p.id }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(p.id in picked, { picked = if (it) picked + p.id else picked - p.id })
+                        Text(
+                            listOfNotNull(who(p.personId), "$n portion${if (n == "1") "" else "s"}", Containers.totalGrams(p)?.let { Measures.weight(it, units) }, p.added).joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onCombine(picked.toList()) }, enabled = picked.isNotEmpty()) { Text("Put together") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 /** Says what a batch weighs, or what's left of it, in the phone's unit. */
 @Composable
 private fun WeighDialog(item: InventoryItem, units: WeightUnits, onDismiss: () -> Unit, onSave: (List<Change>) -> Unit) {
-    val canLeft = item.batch?.grams != null || !(item.batch?.single ?: false)
-    var whole by remember { mutableStateOf(item.batch?.grams == null || !canLeft) }
+    val shared = item.together != null
+    val canLeft = shared || item.batch?.grams != null || !(item.batch?.single ?: false)
+    var whole by remember { mutableStateOf(!shared && (item.batch?.grams == null || !canLeft)) }
     var text by remember { mutableStateOf("") }
     var estimate by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -858,15 +970,15 @@ private fun WeighDialog(item: InventoryItem, units: WeightUnits, onDismiss: () -
         title = { Text("Weigh ${item.name}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!shared) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(whole, { whole = true }, label = { Text("The whole batch") })
                     FilterChip(!whole, { if (canLeft) whole = false }, label = { Text("What's left") }, enabled = canLeft)
                 }
                 OutlinedTextField(
-                    text, { text = it; error = null }, label = { Text("Weight in $unit") }, singleLine = true,
+                    text, { text = it; error = null }, label = { Text(if (shared) "Everything in the container, in $unit" else "Weight in $unit") }, singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
                 )
-                if (whole) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (whole || shared) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(estimate, { estimate = it })
                     Text("It's a guess", style = MaterialTheme.typography.bodyMedium)
                 }
