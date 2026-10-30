@@ -1103,8 +1103,17 @@ class BatchWiseService(
     /** Scaled portions of a recipe for the given people at a date and occasion, without planning it. */
     fun portions(recipeId: String, personIds: List<String>, date: IsoDate, occasionId: String): Pair<EntryPortions?, List<PlanProblem>> {
         val problems = mutableListOf<PlanProblem>()
-        val entry = PlanEntry("preview", requireIsoDate(date), occasionId, MealSource.FromRecipe(recipeId), personIds.map { Attendee(it) })
         recipe(recipeId)
+        // A meal already planned for them is shown as it stands: its portion's size, and what they had (servings, amounts, a share).
+        val planned = snapshot.data.plan.firstOrNull {
+            it.date == date && it.occasionId == occasionId && (it.source as? MealSource.FromRecipe)?.recipeId == recipeId &&
+                it.attendees.any { a -> a.personId in personIds }
+        }
+        if (planned != null) {
+            val mine = personIds.map { id -> planned.attendees.firstOrNull { it.personId == id } ?: Attendee(id) }
+            return plateCalculator().portions(planned.copy(attendees = mine), problems) to problems
+        }
+        val entry = PlanEntry("preview", requireIsoDate(date), occasionId, MealSource.FromRecipe(recipeId), personIds.map { Attendee(it) })
         // A preview isn't in the plan: it's sized to the occasion's whole target, not shared with meals already there.
         return plateCalculator(withPlan = false).portions(entry, problems) to problems
     }

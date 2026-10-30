@@ -120,7 +120,7 @@ data class DetailArgs(
 )
 
 /** One person's share of this recipe across the week. */
-private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?)
+private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList())
 
 private class DetailModel(
     val recipe: Recipe,
@@ -189,10 +189,19 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
             val mine = planned.filter { e -> e.attendees.any { it.personId == p.id } }.sortedBy { it.date }
             if (mine.isEmpty()) return@mapNotNull null
             // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
-            val servings = if (recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH) mine.first().attendees.first { it.personId == p.id }.servings
+            val fresh = recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
+            val servings = if (fresh) mine.first().attendees.first { it.personId == p.id }.servings
             else mine.sumOf { e -> e.attendees.first { it.personId == p.id }.servings }
-            val portion = if (portionable) runCatching { batchCalc.portions(mine.first().copy(attendees = listOf(Attendee(p.id))))?.portions?.firstOrNull() }.getOrNull() else null
-            PersonWeek(p.id, mine.map { it.date }.distinct(), servings.roundToInt().coerceAtLeast(1), portion)
+            // Each planned meal is portioned as it stands, with the scale and amounts they set, so the list says what the calories say.
+            val eaten = if (portionable) (if (fresh) mine.take(1) else mine).mapNotNull { e ->
+                val a = e.attendees.first { it.personId == p.id }
+                runCatching { batchCalc.portions(e.copy(attendees = listOf(a)))?.portions?.firstOrNull() }.getOrNull()
+            } else emptyList()
+            val parts = eaten.map { ap ->
+                val n = ap.attendee.servings.roundToInt().coerceAtLeast(1)
+                PersonPortions(p.id, ap.solution, n, ap.attendee.servings, ap.attendee.amounts)
+            }
+            PersonWeek(p.id, mine.map { it.date }.distinct(), servings.roundToInt().coerceAtLeast(1), eaten.firstOrNull(), parts)
         }
     } else {
         portions?.portions.orEmpty().map { PersonWeek(it.attendee.personId, emptyList(), 1, it) }
@@ -441,7 +450,7 @@ fun RecipeDetailScreen(
                             UndoBus.offer("${if (on) "Removed ${p.name} from" else "Planned ${p.name} for"} ${Dates.day(day)}", id)
                         }
                     }
-                    val kcal = w?.portion?.let { it.solution.rounded().nutrients.kcal.roundToInt() }
+                    val kcal = w?.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
                     Text(
                         when {
                             !m.planned -> "Not planned this week. Tap a day to add it."
@@ -474,7 +483,7 @@ fun RecipeDetailScreen(
                 }
                 val withPortions = m.week.filter { it.portion != null }
                 if (withPortions.isNotEmpty()) {
-                    val plan = BatchPlan.of(withPortions.map { PersonPortions(it.personId, it.portion!!.solution, it.containers) }, precise)
+                    val plan = BatchPlan.of(withPortions.flatMap { it.parts }, precise)
                     val fresh = m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
                     val days = if (fresh) 1 else m.week.maxOfOrNull { it.days.size }?.coerceAtLeast(1) ?: 1
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -497,9 +506,9 @@ fun RecipeDetailScreen(
                         }
                     }
                     Text(
-                        plan.portions.joinToString("  ·  ") { pp ->
-                            val g = pp.solution.rounded(precise).lines.sumOf { it.grams ?: 0.0 }
-                            "${m.household.person(pp.personId)?.name ?: pp.personId}: ${pp.containers} × ${Measures.weight(g, m.units)}"
+                        plan.portions.groupBy { it.personId }.entries.joinToString("  ·  ") { (id, pps) ->
+                            val g = pps.first().solution.rounded(precise).lines.sumOf { it.grams ?: 0.0 }
+                            "${m.household.person(id)?.name ?: id}: ${pps.sumOf { it.containers }} × ${Measures.weight(g, m.units)}"
                         },
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

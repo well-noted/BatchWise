@@ -111,6 +111,18 @@ class PortionSolverTest {
         assertEquals(null, plan.lines[5].total)
     }
 
+    @Test
+    fun batchPlanCountsWhatSomeoneHadInsteadOfTheSolvedLine() {
+        val s = PortionSolver.solve(resolved, MacroProfile.HIGH_PROTEIN.target(660.0))
+        val grams = io.github.wellnoted.batchwise.core.units.Quantity(100.0, io.github.wellnoted.batchwise.core.units.MeasureUnit.G)
+        val plain = BatchPlan.of(listOf(PersonPortions("thomas", s, 1)), precise = true)
+        val set = BatchPlan.of(listOf(PersonPortions("thomas", s, 1, 1.0, mapOf("0" to grams))), precise = true)
+        assertEquals(100.0, set.lines[0].totalGrams!!, 1e-6)
+        assertEquals(plain.lines[1].totalGrams!!, set.lines[1].totalGrams!!, 1e-6)
+        val half = BatchPlan.of(listOf(PersonPortions("thomas", s, 1, 0.5)), precise = true)
+        assertEquals(plain.lines[1].totalGrams!! / 2, half.lines[1].totalGrams!!, 1e-6)
+    }
+
     // ---- Stated nutrition (e.g. per-serving numbers from another app's export) ----
 
     private fun stated(kcal: Double, p: Double, c: Double, f: Double) =
