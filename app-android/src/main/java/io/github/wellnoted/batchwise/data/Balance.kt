@@ -46,9 +46,9 @@ object Balance {
             .mapNotNull { p -> forPerson(store, catalog, p.id, today, household = household)?.let { p.id to it } }.toMap()
 
     /** The calculator for portions on the plate: balanced targets for those who have it on. Shopping and cooking use the plain one. */
-    fun calculator(store: Store, catalog: FoodCatalog, household: Household, today: IsoDate = LocalDate.now().toString()): PlanCalculator {
+    fun calculator(store: Store, catalog: FoodCatalog, household: Household, today: IsoDate = LocalDate.now().toString(), plan: List<io.github.wellnoted.batchwise.core.household.PlanEntry> = emptyList()): PlanCalculator {
         val balances = forHousehold(store, catalog, household, today)
-        return if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog) else Balancing.calculator(household, store::recipe, catalog, balances)
+        return if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog, plan = plan) else Balancing.calculator(household, store::recipe, catalog, balances, plan)
     }
 
     /**

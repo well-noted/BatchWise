@@ -39,11 +39,11 @@ class PlanningTest {
     }
 
     @Test
-    fun addingADayReplacesWhatWasInThatSlot() {
+    fun addingADayAddsBesideWhatWasInThatSlot() {
         val store = memoryStore()
         store.commit("People", listOf(Change.UpsertPerson(Person("a", "A", kcalOverride = 2000.0))))
         store.commit("Plan", listOf(Change.UpsertPlanEntry(Planning.entry(mon, "dinner", "tacos", listOf(Attendee("a"))))))
         Planning.toggleDay(store, "soup", "Soup", "a", mon, mon, sun, "dinner")
-        assertEquals(MealSource.FromRecipe("soup"), store.planEntries(mon, mon).single().source)
+        assertEquals(listOf("tacos", "soup"), store.planEntries(mon, mon).map { (it.source as MealSource.FromRecipe).recipeId })
     }
 }

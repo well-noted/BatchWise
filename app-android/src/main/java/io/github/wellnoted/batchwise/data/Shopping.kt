@@ -144,7 +144,7 @@ class RangeList(
             val uncooked = entries.filter { it.cookedOn == null }
             val used = if (selected == null) uncooked else uncooked.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
             val problems = mutableListOf<PlanProblem>()
-            val calc = PlanCalculator(household, store::recipe, catalog)
+            val calc = PlanCalculator(household, store::recipe, catalog, plan = entries)
             val extras = store.extras().filter { it.appliesTo(from, to) }
             // Recipes that can't be portioned come back scaled by servings (PlanProblem.ScaledByServings).
             // Extras are things to buy that no recipe needs; the builder never offsets them with inventory.

@@ -526,9 +526,12 @@ class AgentSession(
 
             Eating more or less than planned:
             - Portions are sized to each person's calories. When someone says they had more or less ("I had 4 eggs", "only half"), record what they actually ate; don't change the recipe. Find the meal with get_plan and their portion with get_recipe (people, date, occasion).
-            - Use set_portion: amounts for single ingredients when only some changed ("4 eggs, same toast": amounts [{ingredient: "egg", quantity: 4, unit: "ITEM"}]), scale when they had more or less of everything (1.5 is half as much again).
+            - Use set_portion: amounts for single ingredients when only some changed ("4 eggs, same toast": amounts [{ingredient: "egg", quantity: 4, unit: "ITEM"}]), scale when they had more or less of everything (1.5 is half as much again), share when they had a part of the whole recipe (half the pizza: share 0.5).
+            - When people split one whole recipe (a pizza with Ande, a cake), plan or record a fixed share, never hand-scale: set_meal with split=N or share=0.5, or set_portion with share. They get that much of the recipe as written, its real calories count, and the day simply ends over target with no warning. Fast food and meals out stay set_meal with external_name and a real estimate.
+            - How much to make is the user's choice: a one-off bake or cook goes on the plan once; spreading a recipe over days is something they opt into. Never default to a week of one recipe.
+            - An occasion can hold several meals: set_meal adds beside what's there (weight sets each one's part of the occasion's calories); to swap a meal pass replaces=its entry id; move_meal moves one to another food occasion, never into or out of drinks.
             - Food from a photo, eating out or fast food is logged as what's on the plate (set_meal with external_name and its kcal and macros), even when it's well over their target.
-            - Eating out, or anything else in place of a planned recipe meal: set_meal moves the planned meal to a later free slot rather than dropping it, since its food was bought or cooked. Say where it went (moved in the result), and when useBy is given, that it'll be past its use-by then. remove_meal is only for taking a meal off for good.
+            - Eating out, or anything else in place of a planned recipe meal: set_meal with replaces=its entry id moves the planned meal to a later free slot rather than dropping it, since its food was bought or cooked. Say where it went (moved in the result), and when useBy is given, that it'll be past its use-by then. remove_meal is only for taking a meal off for good.
 
             Water:
             - Plain water is each person's own and has no calories. "I drank a bottle of water" is log_water for that person (glass, bottle or an amount; the sizes are theirs), never a meal. get_water reads their day against their goal.

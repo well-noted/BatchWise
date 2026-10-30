@@ -94,7 +94,12 @@ class MoveSwappedMealTest {
         val tools = AgentTools(store, catalog, Matching(store, catalog))
         val before = store.planEntries("2000-01-01", "2999-12-31")
 
-        val r = tools.execute("set_meal", Json.parseToJsonElement("""{"date":"$today","occasion":"lunch","people":["a"],"external_name":"Lunch with Sam","kcal":800}""").jsonObject)
+        val bowls = before.single { (it.source as MealSource.FromRecipe).recipeId == "bowls" }
+        // Without replaces the meal out sits beside the bowls; with it, the bowls move on.
+        val beside = tools.execute("set_meal", Json.parseToJsonElement("""{"date":"$today","occasion":"lunch","people":["a"],"external_name":"Coffee","kcal":50}""").jsonObject)
+        assertTrue(!beside.isError && beside.result.jsonObject["moved"] == null, beside.result.toString())
+        store.undo(beside.undoId!!)
+        val r = tools.execute("set_meal", Json.parseToJsonElement("""{"date":"$today","occasion":"lunch","people":["a"],"external_name":"Lunch with Sam","kcal":800,"replaces":"${bowls.id}"}""").jsonObject)
         assertTrue(!r.isError, r.result.toString())
         val moved = r.result.jsonObject["moved"]!!.jsonArray.single().jsonObject
         assertEquals(today.plusDays(2).toString(), moved["date"]!!.jsonPrimitive.content)
@@ -104,7 +109,6 @@ class MoveSwappedMealTest {
         assertEquals(before.toSet(), store.planEntries("2000-01-01", "2999-12-31").toSet())
 
         // Taken off for good: the cooked meal's containers stay.
-        val bowls = before.single { (it.source as MealSource.FromRecipe).recipeId == "bowls" }
         assertTrue(!tools.execute("remove_meal", Json.parseToJsonElement("""{"entry_id":"${bowls.id}"}""").jsonObject).isError)
         assertTrue(store.planEntry(bowls.id) == null)
         assertEquals(listOf("box"), store.inventory().map { it.id })

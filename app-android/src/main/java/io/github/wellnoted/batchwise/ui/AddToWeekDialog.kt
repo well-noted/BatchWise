@@ -76,6 +76,11 @@ fun AddToWeekDialog(
     val start = Dates.parse(initialDate)
     var week by remember { mutableStateOf(Dates.monday(start)) }
     val days = remember { mutableStateListOf(start) }
+    // How much to make is a choice: one batch for one day, or one cook eaten over several days.
+    var spread by remember { mutableStateOf(false) }
+    // Part of the whole recipe for each person, not sized to calories (a pizza split between two).
+    var splitting by remember { mutableStateOf(initialAttendees.any { it.share != null }) }
+    var splitInto by remember { mutableStateOf(initialAttendees.firstNotNullOfOrNull { it.share }?.let { Math.round(1 / it).toInt().coerceIn(1, 12) } ?: 2) }
     var occasion by remember { mutableStateOf(if (drink) io.github.wellnoted.batchwise.data.PlannedDrinks.DRINKS else initialOccasion) }
     var choosingPeople by remember { mutableStateOf(false) }
     val servings = remember { mutableStateMapOf<String, Double>().apply { initialAttendees.forEach { put(it.personId, it.servings) } } }
@@ -135,6 +140,34 @@ fun AddToWeekDialog(
                         if (!drink) FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             occasions.forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
                         }
+                        if (!drink) {
+                            FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(!spread, { spread = false; while (days.size > 1) days.removeAt(days.lastIndex) }, label = { Text("Make once") })
+                                FilterChip(spread, { spread = true }, label = { Text("Spread over days") })
+                            }
+                            Text(
+                                if (spread) "Cooked once and eaten on each day you pick" + if (days.size > 1) ": ${days.size} days of it." else "."
+                                else "One batch, for one day. A cake or a pizza is made once; pick Spread over days to eat it over several.",
+                                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (!spread) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Split the whole recipe", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                    Switch(splitting, { splitting = it; if (it) splitInto = servings.size.coerceIn(2, 12) })
+                                }
+                                if (splitting) {
+                                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { splitInto = (splitInto - 1).coerceAtLeast(1) }) { Icon(Icons.Outlined.Remove, "Fewer shares") }
+                                        Text("$splitInto equal shares", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                        IconButton(onClick = { splitInto = (splitInto + 1).coerceAtMost(12) }) { Icon(Icons.Outlined.Add, "More shares") }
+                                    }
+                                    Text(
+                                        "Each person in the plan has one share of the recipe as written, not sized to their calories. The day counts what it holds, and may end over.",
+                                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { week = week.minusWeeks(1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
                             Text(
@@ -147,7 +180,10 @@ fun AddToWeekDialog(
                         (0L..6L).map { week.plusDays(it) }.forEach { d ->
                             val on = d in days
                             Row(
-                                Modifier.fillMaxWidth().clickable { if (on) days.remove(d) else days.add(d) }.padding(horizontal = 16.dp, vertical = 14.dp),
+                                Modifier.fillMaxWidth().clickable {
+                                    if (drink || spread) { if (on) days.remove(d) else days.add(d) }
+                                    else { days.clear(); days.add(d) }
+                                }.padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(dayLabel(d, today), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = if (on) FontWeight.SemiBold else null)
@@ -168,7 +204,8 @@ fun AddToWeekDialog(
                     enabled = servings.isNotEmpty() && days.isNotEmpty() && (drink || occasions.any { it.first == occasion }),
                     onClick = {
                         if (choosingPeople) { choosingPeople = false; return@Button }
-                        val attendees = people.filter { it.id in servings }.map { Attendee(it.id, servings.getValue(it.id)) }
+                        val each = if (splitting && !spread && !drink) 1.0 / splitInto else null
+                        val attendees = people.filter { it.id in servings }.map { Attendee(it.id, servings.getValue(it.id), share = each) }
                         onSave(days.sorted().map { d -> Planning.entry(d.toString(), occasion, recipe.id, attendees) })
                     },
                     modifier = Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(),
