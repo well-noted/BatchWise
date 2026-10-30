@@ -54,13 +54,31 @@ private val DIETS = DietRule.PRESETS.filterNot { it.id.startsWith("allergen_") }
  * [personId] null adds a new household member. [extras] go under Save:
  * settings that apply straight away, like "Your preferences" has.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, extras: @Composable () -> Unit = {}) {
+    val name by rememberQuery(personId) { personId?.let { store.household()?.person(it)?.name } }
+    ScreenScaffold(title ?: name ?: "Add a person", onBack) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
+            PersonEditor(personId, onSaved = { onBack() })
+            extras()
+        }
+    }
+}
+
+/** The parts of a person's settings, so the setup wizard can show them a few at a time. */
+enum class PersonSection { WHO, CALORIES, DAY, FOOD }
+
+/**
+ * The person's settings form without a screen around it: [sections] picks which parts show,
+ * and one save writes them all. Settings shows every part; the setup wizard a few per step.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PersonEditor(personId: String?, sections: Set<PersonSection> = PersonSection.entries.toSet(), saveLabel: String = "Save", onSaved: (personId: String) -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val loaded by rememberQuery(personId) { (store.household() ?: Household()) to store.avatars() }
-    val (h, avatars) = loaded ?: return Loading()
+    val (h, avatars) = loaded ?: return Loading(Modifier.fillMaxWidth().padding(32.dp))
     val existing = personId?.let(h::person)
 
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
@@ -80,14 +98,16 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
         )
     }
 
-    ScreenScaffold(title ?: existing?.name ?: "Add a person", onBack) { pad ->
-      Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
+    run {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+          if (PersonSection.WHO in sections) {
             Avatar(avatar, 72)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.clickable { avatar = e }) }
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          }
+          if (PersonSection.CALORIES in sections) {
             OutlinedTextField(kcal, { kcal = it.filter { ch -> ch.isDigit() } }, label = { Text("Daily calorie goal") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
             val suggested = body?.let { b -> (io.github.wellnoted.batchwise.core.people.EnergyEstimator.tdee(b) * (1 + goal.adjustment)).roundToInt() }
@@ -102,8 +122,10 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
                 onDismiss = { workingOut = false },
             )
             ProfilePicker(profile) { profile = it }
+          }
 
-            HorizontalDivider()
+          if (PersonSection.DAY in sections) {
+            if (sections.size > 1) HorizontalDivider()
             Text("Plan type", style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 h.dayTemplates.filter { it.occasions.isNotEmpty() && it.kcalMultiplier == 1.0 }.forEach { t ->
@@ -115,21 +137,25 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            HorizontalDivider()
+          }
+
+          if (PersonSection.FOOD in sections) {
+            if (sections.size > 1) HorizontalDivider()
             Text("Allergies", style = MaterialTheme.typography.titleMedium)
             RuleChips(ALLERGENS, Severity.ALLERGY, restrictions)
             Text("Diets and dislikes", style = MaterialTheme.typography.titleMedium)
             RuleChips(DIETS, Severity.PREFERENCE, restrictions)
             Text("Recipes flag ingredients that conflict. Allergen info from USDA foods is inferred, so treat flags as a prompt to check.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
 
             Button(
                 enabled = name.isNotBlank() && (kcal.toDoubleOrNull() ?: 0.0) > 0,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     scope.launch {
+                        val id = existing?.id ?: newId(name.trim(), h)
                         withContext(Dispatchers.IO) {
-                            val id = existing?.id ?: newId(name.trim(), h)
                             val person = (existing ?: Person(id, name.trim(), PersonKind.MEMBER, kcalOverride = kcal.toDouble()))
                                 .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal)
                             val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
@@ -140,13 +166,11 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
                             c.store.setAvatar(id, avatar)
                             c.store.commit(if (existing == null) "Add ${person.name}" else "Edit ${person.name}", changes)
                         }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
-                        onBack()
+                        onSaved(id)
                     }
                 },
-            ) { Text("Save") }
+            ) { Text(saveLabel) }
         }
-        extras()
-      }
     }
 }
 
