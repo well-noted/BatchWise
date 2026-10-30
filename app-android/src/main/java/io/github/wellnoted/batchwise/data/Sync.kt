@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -29,6 +30,9 @@ import java.util.UUID
 interface SyncTransport {
     fun get(path: String): String
     fun post(path: String, body: String): String
+
+    /** The raw bytes of [path], e.g. a recipe photo. */
+    fun getBytes(path: String): ByteArray = throw UnsupportedOperationException("this transport can't download files")
 }
 
 class SyncHttpException(val code: Int, message: String) : IOException(message)
@@ -37,26 +41,27 @@ class SyncHttpException(val code: Int, message: String) : IOException(message)
 class HttpTransport(baseUrl: String, private val token: String, private val readTimeoutMs: Int = 120_000) : SyncTransport {
     private val base = baseUrl.trim().trimEnd('/').let { if (it.endsWith("/api")) it else "$it/api" }
 
-    override fun get(path: String) = request("GET", path, null)
-    override fun post(path: String, body: String) = request("POST", path, body)
+    override fun get(path: String) = request("GET", path, null).toString(Charsets.UTF_8)
+    override fun post(path: String, body: String) = request("POST", path, body).toString(Charsets.UTF_8)
+    override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*")
 
-    private fun request(method: String, path: String, body: String?): String {
+    private fun request(method: String, path: String, body: String?, accept: String = "application/json"): ByteArray {
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
             c.connectTimeout = 15_000
             c.readTimeout = readTimeoutMs
             c.setRequestProperty("Authorization", "Bearer $token")
-            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("Accept", accept)
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = c.responseCode
-            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-            if (code !in 200..299) throw SyncHttpException(code, "HTTP $code from $path: ${text.take(300)}")
-            return text
+            val bytes = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+            if (code !in 200..299) throw SyncHttpException(code, "HTTP $code from $path: ${bytes.toString(Charsets.UTF_8).take(300)}")
+            return bytes
         } finally {
             c.disconnect()
         }
@@ -97,9 +102,25 @@ data class SyncReport(
  * local result matches the server's order. That saves re-downloading big
  * batches such as an import.
  */
-class SyncClient(private val store: Store, private val transport: SyncTransport, private val deviceId: String) {
+class SyncClient(
+    private val store: Store,
+    private val transport: SyncTransport,
+    private val deviceId: String,
+    /** Where recipe photos from the server are saved. Null: photos aren't downloaded. */
+    private val imagesDir: File? = defaultImagesDir,
+) {
 
-    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport = syncOnce(now).also { refreshHealth(); refreshProposals() }
+    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport =
+        syncOnce(now).also { refreshHealth(); refreshProposals(); downloadPhotos() }
+
+    /**
+     * Fetches the photos the server points recipes at. A failure leaves them for the next
+     * sync and never fails this one.
+     */
+    fun downloadPhotos() {
+        val dir = imagesDir ?: return
+        runCatching { PhotoSync.run(store, dir, transport::getBytes) }
+    }
 
     /**
      * Keeps the server's warnings (e.g. no food database) on the phone, so the
@@ -255,6 +276,9 @@ class SyncClient(private val store: Store, private val transport: SyncTransport,
     }
 
     companion object {
+        /** Set once by the app at start, so every client made by [configured] saves photos in the app's images folder. */
+        @Volatile var defaultImagesDir: File? = null
+
         const val META_URL = "sync_url"
         const val META_TOKEN = "sync_token"
         const val META_DEVICE = "sync_device_id"

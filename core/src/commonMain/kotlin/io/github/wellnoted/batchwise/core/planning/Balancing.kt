@@ -243,7 +243,7 @@ object Balancing {
         val base = days.associate { it.date to it.baseKcal }
         // Filled in as the days are worked through, so each day's portions use its balanced target.
         val factors = mutableMapOf<IsoDate, Double>()
-        val calc = PlanCalculator(household, recipes, catalog, kcalFactor = { pid, date -> if (pid == personId) factors[date] ?: 1.0 else 1.0 })
+        val calc = PlanCalculator(household, recipes, catalog, kcalFactor = { pid, date -> if (pid == personId) factors[date] ?: 1.0 else 1.0 }, plan = plan)
         val from = dates.first()
         val mine = plan.filter { it.date >= from && it.date < today && it.attendees.any { a -> a.personId == personId } }.groupBy { it.date }
         val marked = eaten.filter { it.personId == personId }.map { it.entryId }.toSet()
@@ -271,6 +271,10 @@ object Balancing {
      *   portion over. Recorded amounts count even without the mark.
      * - An outside meal logged with its nutrition counts what it had against
      *   that meal's share of the day's target.
+     * - A meal eaten as a fixed share (set_meal split/share) counts what that share
+     *   really holds, as planned. At an occasion with no other meal it replaces the
+     *   occasion's target; beside other meals it all counts as over, because it takes
+     *   nothing from them.
      * - A skipped meal counts as nothing eaten at that meal.
      * - Drinks they gave a count for count in full: drinks aren't part of the target.
      * - Meals not marked, and outside meals logged without nutrition, count as planned.
@@ -289,16 +293,23 @@ object Balancing {
     ): Double? {
         var recorded = false
         var diff = 0.0
+        // Fixed shares take nothing from the occasion's other meals: their calories sit on top of what those
+        // are sized to. With no other meal at the occasion, the share is the occasion and replaces its target.
+        val shareKcal = linkedMapOf<String, Double>()
+        val covered = mutableSetOf<String>()
         for (e in entries.filter { it.date == date }) {
             val a = e.attendees.firstOrNull { it.personId == personId } ?: continue
             fun share() = calc.targetFor(personId, date, e.occasionId)?.kcal ?: 0.0
-            when (val src = e.source) {
+            val src = e.source
+            if (a.share == null) covered += e.occasionId
+            when (src) {
                 MealSource.Skip -> { recorded = true; diff -= share() }
                 is MealSource.External -> src.nutrients?.let { n -> recorded = true; diff += n.kcal * a.servings - share() }
                 is MealSource.FromRecipe, is MealSource.Leftover -> {
                     val eatenIt = e.id in marked
-                    if (eatenIt || a.amounts.isNotEmpty()) recorded = true
-                    if (!(eatenIt || a.amounts.isNotEmpty()) || (a.servings == 1.0 && a.amounts.isEmpty())) continue
+                    val fixed = a.share != null
+                    if (eatenIt || a.amounts.isNotEmpty() || fixed) recorded = true
+                    if (!(eatenIt || a.amounts.isNotEmpty() || fixed) || (a.servings == 1.0 && a.amounts.isEmpty() && !fixed)) continue
                     val recipeId = when (src) {
                         is MealSource.FromRecipe -> src.recipeId
                         is MealSource.Leftover -> inventory.firstOrNull { it.id == src.inventoryItemId }?.recipeId
@@ -306,9 +317,13 @@ object Balancing {
                     } ?: continue
                     val one = e.copy(source = MealSource.FromRecipe(recipeId), attendees = listOf(a))
                     val p = runCatching { calc.portions(one) }.getOrNull()?.portions?.firstOrNull() ?: continue
-                    diff += p.rounded().nutrients.kcal - p.solution.rounded().nutrients.kcal
+                    if (fixed) shareKcal[e.occasionId] = (shareKcal[e.occasionId] ?: 0.0) + p.rounded().nutrients.kcal
+                    else diff += p.rounded().nutrients.kcal - p.solution.rounded().nutrients.kcal
                 }
             }
+        }
+        for ((occasion, kcal) in shareKcal) {
+            diff += kcal - if (occasion in covered) 0.0 else calc.targetFor(personId, date, occasion)?.kcal ?: 0.0
         }
         val drunk = DrinkIntake.of(personId, date, drinks, drinkCounts, recipes, catalog)
         if (drunk.drinks > 0) { recorded = true; diff += drunk.nutrients.kcal }
@@ -324,6 +339,6 @@ object Balancing {
             .mapNotNull { p -> forPerson(snapshot, catalog, p.id, today)?.let { p.id to it } }.toMap()
 
     /** A calculator whose targets follow [balances]: what each person's portions are on the plate. */
-    fun calculator(household: Household, recipes: (String) -> Recipe?, catalog: FoodCatalog, balances: Map<String, BalanceResult>): PlanCalculator =
-        PlanCalculator(household, recipes, catalog, kcalFactor = { pid, date -> balances[pid]?.factor(date) ?: 1.0 })
+    fun calculator(household: Household, recipes: (String) -> Recipe?, catalog: FoodCatalog, balances: Map<String, BalanceResult>, plan: List<PlanEntry> = emptyList()): PlanCalculator =
+        PlanCalculator(household, recipes, catalog, kcalFactor = { pid, date -> balances[pid]?.factor(date) ?: 1.0 }, plan = plan)
 }

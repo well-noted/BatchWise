@@ -52,6 +52,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -227,6 +229,7 @@ fun RecipeDetailScreen(
     onVersion: (String) -> Unit = {},
     onAsk: (String) -> Unit = {},
     onBatch: (String) -> Unit = {},
+    onCook: () -> Unit = {},
 ) {
     var startingBatch by rememberSaveable { mutableStateOf(false) }
     val c = appContainer()
@@ -239,6 +242,12 @@ fun RecipeDetailScreen(
     var speaking by rememberSaveable { mutableStateOf(false) }
     val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
     val struck = remember(args.recipeId) { mutableStateListOf<Int>() }
+
+    // Back from Cooking Mode with the recipe finished: lead into the weigh-the-batch dialog below.
+    val finished by CookingFinish.recipeId.collectAsState()
+    LaunchedEffect(finished) {
+        if (finished == args.recipeId) { CookingFinish.recipeId.value = null; weighing = true }
+    }
 
     val model by rememberQuery(args, date, occasion) { loadDetail(args, date, occasion) }
     val m = model
@@ -527,14 +536,15 @@ fun RecipeDetailScreen(
                             Box(Modifier.size(26.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
                                 Text("${i + 1}", style = MaterialTheme.typography.labelMedium)
                             }
-                            Text(m.recipe.steps[i].text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
-                                textDecoration = if (done) TextDecoration.LineThrough else null,
+                            StepText(m.recipe.steps[i].text, m.recipe.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                                decoration = if (done) TextDecoration.LineThrough else null,
                                 color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                         }
                         HorizontalDivider()
                     }
                     HorizontalDivider()
                     Text("Steps", style = MaterialTheme.typography.titleLarge)
+                    androidx.compose.material3.Button(onClick = onCook, Modifier.fillMaxWidth()) { Text("Start cooking") }
                     Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     m.recipe.steps.indices.forEach { StepRow(it) }
                 }

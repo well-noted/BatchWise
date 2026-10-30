@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.ui
 
 import android.net.Uri
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -67,6 +68,8 @@ private object Routes {
     const val CREATE_PLAN = "plan/create"
     const val PREP = "prep?recipes={recipes}&from={from}&to={to}"
     fun prep(recipeIds: List<String>, from: String, to: String) = "prep?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
+    const val COOK = "cook?recipes={recipes}&from={from}&to={to}"
+    fun cook(recipeIds: List<String>, from: String? = null, to: String? = null) = "cook?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
     const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&pickPerson={pickPerson}&quick={quick}"
     const val ALL = "recipes/all"
     const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}&person={person}"
@@ -188,7 +191,10 @@ fun BatchWiseApp() {
         },
     ) { padding ->
       CompositionLocalProvider(LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } }) {
-        NavHost(nav, startDestination = if (ready) Destination.Day.route else Routes.SETUP, modifier = Modifier.padding(padding)) {
+       Column(Modifier.padding(padding)) {
+        // Timers running anywhere show here, on every screen.
+        RunningTimersStrip()
+        NavHost(nav, startDestination = if (ready) Destination.Day.route else Routes.SETUP, modifier = Modifier.weight(1f)) {
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {
                     nav.navigate(Routes.IMPORT) { popUpTo(Routes.SETUP) { inclusive = true } }
@@ -218,7 +224,11 @@ fun BatchWiseApp() {
                     e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from")!!, e.arg("to")!!,
                     onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) },
                     onOpenChat = { nav.navigate(Routes.assistant()) },
+                    onCook = { nav.navigate(Routes.cook(e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from"), e.arg("to"))) },
                 )
+            }
+            composable(Routes.COOK) { e ->
+                CookingModeScreen(e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from"), e.arg("to"), onExit = { nav.popBackStack() })
             }
             composable(Destination.Recipes.route) {
                 RecipesHome(
@@ -261,6 +271,7 @@ fun BatchWiseApp() {
                     onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
                     onAsk = { nav.navigate(Routes.assistant(it)) },
                     onBatch = { nav.navigate(Routes.batch(it)) },
+                    onCook = { nav.navigate(Routes.cook(listOf(args.recipeId))) },
                     onVersion = { id ->
                         // Another version of the dish replaces this screen, keeping the day and meal it was opened for.
                         nav.popBackStack()
@@ -347,6 +358,7 @@ fun BatchWiseApp() {
             composable(Routes.PROPOSALS) { ProposalsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PRODUCTS) { ProductsScreen(onBack = { nav.popBackStack() }) }
         }
+       }
       }
     }
 }

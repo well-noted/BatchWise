@@ -72,6 +72,33 @@ object Measures {
         Dimension.COUNT -> AmountFormat.format(q)
     }
 
+    /**
+     * The unit a line's amount is typed and shown in for [units]: ounces for weights and fluid ounces
+     * for millilitres and litres when imperial, grams and millilitres when metric. Spoons and counts
+     * stay as they are, and so do cups when imperial.
+     */
+    fun entryUnit(unit: MeasureUnit, units: WeightUnits): MeasureUnit = when (unit.dimension) {
+        Dimension.MASS -> if (units == WeightUnits.OUNCES) MeasureUnit.OZ else MeasureUnit.G
+        Dimension.VOLUME -> when {
+            unit == MeasureUnit.TSP || unit == MeasureUnit.TBSP -> unit
+            units == WeightUnits.OUNCES -> if (unit == MeasureUnit.ML || unit == MeasureUnit.L) MeasureUnit.FL_OZ else unit
+            else -> MeasureUnit.ML
+        }
+        Dimension.COUNT -> unit
+    }
+
+    /** [q] in the unit it is typed in (see [entryUnit]). */
+    fun toEntry(q: Quantity, units: WeightUnits): Quantity {
+        val u = entryUnit(q.unit, units)
+        return if (u == q.unit) q else Quantity(q.amount * q.unit.toBase / u.toBase, u)
+    }
+
+    /** What was typed, [amount] in the unit [entryUnit] gives, as a quantity in the line's own [lineUnit]. */
+    fun fromEntry(amount: Double, lineUnit: MeasureUnit, units: WeightUnits): Quantity {
+        val u = entryUnit(lineUnit, units)
+        return Quantity(if (u == lineUnit) amount else amount * u.toBase / lineUnit.toBase, lineUnit)
+    }
+
     /** [amount] typed in the phone's weight unit (g, or oz), in grams. */
     fun toGrams(amount: Double, units: WeightUnits): Double = if (units == WeightUnits.OUNCES) amount * G_PER_OZ else amount
 

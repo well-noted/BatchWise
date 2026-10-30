@@ -1,0 +1,96 @@
+package io.github.wellnoted.batchwise.data
+
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+
+/**
+ * Brings the photos the server points recipes at ([io.github.wellnoted.batchwise.core.state.Change.SetRecipeImage],
+ * kept by [Store.photoPointers]) onto this phone as each recipe's `image_path`.
+ *
+ * It runs after a sync and compares the pointers with what was last downloaded
+ * ([Store.photoApplied]), so it can be run again at any time: whatever failed,
+ * or named a recipe that isn't here yet, is picked up on the next run.
+ *
+ * Files from the server are named `server-<sha256>.<ext>`. A photo someone chose
+ * on this phone has another name, and is only replaced when the server's photo
+ * for that recipe changes, never removed.
+ */
+object PhotoSync {
+    class Result(val downloaded: Int, val removed: Int, val failed: Int)
+
+    fun isServerFile(path: String) = File(path).name.startsWith("server-")
+
+    /** [fetch] returns the bytes of a photo by SHA-256. It throws an [IOException] when it can't. */
+    fun run(store: Store, imagesDir: File, fetch: (String) -> ByteArray): Result {
+        val wanted = store.photoPointers()
+        val applied = store.photoApplied()
+        var removed = 0
+        var downloaded = 0
+        var failed = 0
+
+        // The server dropped the photo: drop our copy of it, but not a photo chosen on this phone since.
+        for ((id, _) in applied.filterKeys { it !in wanted }) {
+            store.imagePath(id)?.takeIf(::isServerFile)?.let { path ->
+                store.setImagePath(id, null)
+                deleteIfUnused(store, path)
+                removed++
+            }
+            store.setPhotoApplied(id, null)
+        }
+
+        val recipes = store.summaries().mapTo(hashSetOf()) { it.id }
+        for ((id, sha) in wanted) {
+            if (id !in recipes) continue
+            val current = store.imagePath(id)
+            if (applied[id] == sha && current != null) continue
+            val bytes = try {
+                fetch(sha)
+            } catch (e: SyncHttpException) {
+                failed++
+                continue
+            } catch (e: IOException) {
+                // Offline or the server is down: don't wait out a timeout per photo.
+                failed++
+                break
+            }
+            val ext = extensionOf(bytes)
+            if (ext == null || sha256(bytes) != sha) {
+                failed++
+                continue
+            }
+            val file = File(imagesDir, "server-$sha.$ext")
+            if (!file.isFile || file.length() != bytes.size.toLong()) {
+                imagesDir.mkdirs()
+                val tmp = File(imagesDir, "${file.name}.part")
+                try {
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(file)) throw IOException("couldn't save ${file.name}")
+                } catch (e: IOException) {
+                    tmp.delete()
+                    failed++
+                    continue
+                }
+            }
+            store.setImagePath(id, file.path)
+            store.setPhotoApplied(id, sha)
+            if (current != null && current != file.path && isServerFile(current)) deleteIfUnused(store, current)
+            downloaded++
+        }
+        return Result(downloaded, removed, failed)
+    }
+
+    private fun deleteIfUnused(store: Store, path: String) {
+        if (store.summaries().none { it.imagePath == path }) File(path).delete()
+    }
+
+    private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /** The server stores JPEG, PNG and WebP only. */
+    private fun extensionOf(b: ByteArray): String? = when {
+        b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "jpg"
+        b.size > 4 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte() -> "png"
+        b.size > 12 && String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP" -> "webp"
+        else -> null
+    }
+}

@@ -52,8 +52,8 @@ fun BatchWiseService.balances(s: Snapshot = snapshot): Map<String, BalanceResult
  * calorie balancing. Shopping, cooking and prep use the plain one, so
  * batches are made for the normal targets.
  */
-fun BatchWiseService.plateCalculator(s: Snapshot = snapshot): PlanCalculator =
-    Balancing.calculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s), balances(s))
+fun BatchWiseService.plateCalculator(s: Snapshot = snapshot, withPlan: Boolean = true): PlanCalculator =
+    Balancing.calculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s), balances(s), if (withPlan) s.data.plan else emptyList())
 
 /**
  * How much of a container each person's serving of [entry] is: their

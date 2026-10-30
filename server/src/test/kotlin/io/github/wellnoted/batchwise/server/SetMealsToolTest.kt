@@ -52,9 +52,13 @@ class SetMealsToolTest {
             assertEquals(MealSource.FromRecipe("tacos"), dinners.first { it.date == "2026-11-02" }.source)
             assertEquals(listOf("ana"), plan.first { it.occasionId == "lunch" }.attendees.map { it.personId })
 
-            // Setting the same slots again replaces them rather than adding more.
+            // Setting the same slots again adds meals beside them; replaces names the one to swap out.
             assertTrue(!call("set_meals", """{"people":["thomas","ana"],"meals":[$week]}""").isError)
-            assertEquals(8, h.service.snapshot.data.plan.size)
+            assertEquals(15, h.service.snapshot.data.plan.size)
+            val first = "2026-11-02:dinner:ana+thomas"
+            assertTrue(!call("set_meals", """{"people":["thomas","ana"],"meals":[{"date":"2026-11-02","occasion":"dinner","recipe_id":"pasta","replaces":"$first"}]}""").isError)
+            assertEquals(15, h.service.snapshot.data.plan.size)
+            assertEquals(MealSource.FromRecipe("pasta"), h.service.snapshot.data.plan.first { it.id == first }.source)
         }
     }
 
@@ -72,8 +76,8 @@ class SetMealsToolTest {
             val noPeople = call("set_meals", """{"meals":[{"date":"2026-11-02","occasion":"dinner","recipe_id":"tacos"}]}""")
             assertTrue(noPeople.isError && noPeople.text.contains("people is required"), noPeople.text)
 
-            val twice = call("set_meals", """{"people":["thomas"],"meals":[$week,{"date":"2026-11-02","occasion":"dinner","skip":true}]}""")
-            assertTrue(twice.isError && twice.text.contains("more than once"), twice.text)
+            val nothing = call("set_meals", """{"people":["thomas"],"meals":[$week,{"date":"2026-11-02","occasion":"dinner","skip":true,"replaces":"nope"}]}""")
+            assertTrue(nothing.isError && nothing.text.contains("no planned meal nope"), nothing.text)
 
             assertTrue(h.service.snapshot.data.plan.isEmpty())
         }

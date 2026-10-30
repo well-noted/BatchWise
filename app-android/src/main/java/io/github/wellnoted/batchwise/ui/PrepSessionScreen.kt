@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +56,7 @@ import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.cooking.SessionRecipe
 
 /** A palette so each recipe's steps are easy to pick out in the timeline. */
-private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A541, 0xFFB388EB, 0xFF4DB6AC).map { androidx.compose.ui.graphics.Color(it) }
+internal val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A541, 0xFFB388EB, 0xFF4DB6AC).map { androidx.compose.ui.graphics.Color(it) }
 
 /**
  * Cook several recipes at once: gather everything, prep ingredients together
@@ -63,7 +65,7 @@ private val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A54
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit, onOpenChat: () -> Unit = {}) {
+fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit, onOpenChat: () -> Unit = {}, onCook: () -> Unit = {}) {
     // Versions made during the cook ("I'm out of rice") join the session; a recipe whose meals moved to one drops out.
     var sessionIds by rememberSaveable { mutableStateOf(recipeIds) }
     val recipeIds = sessionIds
@@ -89,6 +91,13 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     /** Speaking to the assistant: "" for the whole session, else the recipe card the mic was on. */
     var speaking by rememberSaveable { mutableStateOf<String?>(null) }
 
+    // Back from Cooking Mode with the batch finished: lead into the Portion dialog, the existing record-cooking flow.
+    val finished by CookingFinish.recipeId.collectAsState()
+    LaunchedEffect(finished, data) {
+        val id = finished
+        if (id != null && id in recipeIds && data != null) { CookingFinish.recipeId.value = null; portioning = id }
+    }
+
     ScreenScaffold("Prep session", onBack, floating = { if (data != null) SpeakButton { speaking = "" } }) { pad ->
         val d = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val (s, household, units, avatars, portionedTitles) = d
@@ -104,6 +113,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                     "${s.recipes.size} recipe${if (s.recipes.size == 1) "" else "s"} · about ${minutes(t)}" + if (seq > t) " (${minutes(seq)} one after another)" else "",
                     style = MaterialTheme.typography.titleMedium,
                 )
+                if (s.schedule.tasks.isNotEmpty()) androidx.compose.material3.Button(onClick = onCook, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Start cooking") }
                 s.notes.filter { !it.contains("already cooked") }.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
                 cookNotes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
             }
@@ -303,7 +313,7 @@ private fun TaskCard(task: io.github.wellnoted.batchwise.core.cooking.CookTask, 
             Text(task.recipeTitle, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        Text(task.text, style = MaterialTheme.typography.bodyLarge, textDecoration = if (done) TextDecoration.LineThrough else null)
+        StepText(task.text, task.recipeTitle, style = MaterialTheme.typography.bodyLarge, decoration = if (done) TextDecoration.LineThrough else null)
         val how = listOfNotNull(
             length?.let { minutes(it) },
             if (task.annotation.passive) "hands-free" else null,

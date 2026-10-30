@@ -216,6 +216,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val drinkCountKeys = linkedSetOf<Pair<String, String>>()
         val waterKeys = linkedSetOf<Pair<String, String>>()
         val recipes = linkedMapOf<String, Recipe>()
+        val imageIds = linkedSetOf<String>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
             is Change.SetRecipePairings -> recipeIds += c.recipeId
@@ -263,8 +264,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
             is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetAutoApprove -> Unit
-            // TODO: photo sync on the phone. The pointer isn't stored yet, so a pulled one changes nothing here.
-            is Change.SetRecipeImage -> Unit
+            is Change.SetRecipeImage -> imageIds += c.recipeId
         }
         recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
         return Snapshot(
@@ -277,6 +277,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 plan = planIds.mapNotNull { id -> q.planEntryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlanEntry.serializer(), it) } },
                 inventory = inventoryIds.mapNotNull { id -> q.inventoryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(InventoryItem.serializer(), it) } },
                 ingredientMatches = confirmedMatches(),
+                recipeImages = imageIds.mapNotNull { id -> q.meta(PHOTO_SERVER + id).executeAsOneOrNull()?.let { id to it } }.toMap(),
                 extras = extraIds.mapNotNull { id -> q.extraJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(ExtraItem.serializer(), it) } },
                 eaten = eatenKeys.mapNotNull { (entry, person) -> q.eatenMark(entry, person).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) } },
                 drinks = drinkIds.mapNotNull { id -> q.plannedDrinkJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlannedDrink.serializer(), it) } },
@@ -317,6 +318,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
             drop(householdRow)
         }
+        val p0 = before.data.recipeImages
+        val p1 = after.data.recipeImages
+        (p0.keys - p1.keys).forEach { q.deleteMeta(PHOTO_SERVER + it) }
+        p1.forEach { (id, sha) -> if (p0[id] != sha) q.setMeta(PHOTO_SERVER + id, sha) }
         val m0 = before.data.ingredientMatches
         val m1 = after.data.ingredientMatches
         (m0.keys - m1.keys).forEach { q.forgetMatch(it); drop(matches) }
@@ -409,6 +414,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     /** Replaces all household data with a server snapshot (first sync on an empty device). */
     fun replaceWith(snapshot: Snapshot) = write {
         q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater()
+        q.deleteMetaLike("$PHOTO_SERVER%")
         synchronized(recipeCache) { recipeCache.clear() }
         listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
@@ -488,6 +494,19 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun setImagePath(id: String, path: String?) = write {
         q.setImagePath(path, id)
         drop(index)
+    }
+
+    /**
+     * Recipe id to the SHA-256 of the photo the server has for it ([Change.SetRecipeImage]),
+     * whether or not this phone has downloaded it yet. See [PhotoSync].
+     */
+    fun photoPointers(): Map<String, String> = q.metaLike("$PHOTO_SERVER%").executeAsList().associate { it.name.removePrefix(PHOTO_SERVER) to it.content }
+
+    /** Recipe id to the server photo this phone last downloaded for it. */
+    fun photoApplied(): Map<String, String> = q.metaLike("$PHOTO_APPLIED%").executeAsList().associate { it.name.removePrefix(PHOTO_APPLIED) to it.content }
+
+    fun setPhotoApplied(id: String, sha256: String?) = write {
+        if (sha256 == null) q.deleteMeta(PHOTO_APPLIED + id) else q.setMeta(PHOTO_APPLIED + id, sha256)
     }
 
     /** Replaces all size-variant links: variant id → canonical id. */
@@ -673,6 +692,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         private val KEYS = ListSerializer(String.serializer())
         private val ADDS = ListSerializer(Double.serializer())
         private const val META_EATEN_SHARED = "eaten_shared"
+
+        /** Meta key prefixes for server photos: the pointer from the server, and what this phone downloaded. */
+        private const val PHOTO_SERVER = "photo-server:"
+        private const val PHOTO_APPLIED = "photo-applied:"
 
         /** The recipe's title plus its ingredient names, each normalised like [IngredientMatcher.normalizeName]. */
         fun searchText(r: Recipe): String =
