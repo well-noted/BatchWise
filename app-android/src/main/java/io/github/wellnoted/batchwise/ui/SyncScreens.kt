@@ -72,13 +72,8 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
             SyncClient.warnings(store), SyncClient.photoStatus(store),
         )
     }
-    var url by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    var checking by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
-    var joining by remember { mutableStateOf<io.github.wellnoted.batchwise.data.PairingLink?>(null) }
-    LaunchedEffect(info?.url) { if (url.isEmpty()) url = info?.url.orEmpty() }
 
     ScreenScaffold("Server sync", onBack) { pad ->
         val i = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -91,38 +86,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                     "Their changes wait in Proposals until you approve them here.",
                 style = MaterialTheme.typography.bodyMedium,
             )
-            OutlinedTextField(url, { url = it }, label = { Text("Server address") }, placeholder = { Text("https://nas.your-tailnet.ts.net") },
-                supportingText = { if (url.trim().startsWith("http://")) Text("Plain http sends your token unencrypted. Fine on a home network; https (tailscale serve) is better.") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it }, label = { Text(if (i.connected) "Device token (leave empty to keep)" else "Device token") },
-                supportingText = { Text("Create one on the server: batchwise-server token create --name phone --admin") },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !checking && url.isNotBlank() && (token.isNotBlank() || i.connected), onClick = {
-                    checking = true
-                    scope.launch {
-                        message = withContext(Dispatchers.IO) {
-                            val t = token.ifBlank { c.store.meta(SyncClient.META_TOKEN).orEmpty() }
-                            runCatching {
-                                // A device token can read the sync feed; an agent token can't.
-                                HttpTransport(url, t).get("/sync/changes?after=${Long.MAX_VALUE / 2}&limit=1")
-                                c.store.setMeta(SyncClient.META_URL, url.trim())
-                                c.store.setMeta(SyncClient.META_TOKEN, t)
-                                SyncWorker.schedulePeriodic(context)
-                                SyncWorker.now(context)
-                                "Connected. Syncing now."
-                            }.getOrElse { e ->
-                                when {
-                                    e.message?.contains("HTTP 401") == true -> "The server didn't accept that token."
-                                    e.message?.contains("HTTP 403") == true -> "That token can't sync. Use a device token (--admin)."
-                                    else -> "Couldn't reach the server: ${e.message}"
-                                }
-                            }
-                        }
-                        token = ""
-                        checking = false
-                    }
-                }) { Text(if (i.connected) "Save" else "Connect") }
+            ServerConnectForm(i.url, i.connected, note) {
                 if (i.connected) {
                     OutlinedButton(enabled = !running, onClick = { SyncWorker.now(context) }) { Text(if (running) "Syncing…" else "Sync now") }
                     OutlinedButton(enabled = !checkingPhotos, onClick = {
@@ -135,11 +99,6 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                     }) { Text(if (checkingPhotos) "Checking…" else "Check photos now") }
                 }
             }
-            message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            OutlinedButton(onClick = {
-                scanPairingCode(context) { link -> if (link != null) joining = link else context.toast("That isn't a BatchWise pairing code.") }
-            }, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing code") }
-            Text("Another phone in the household can show a pairing code under Add another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (i.connected && i.warnings.isNotEmpty()) ServerWarnings(i.warnings)
             if (i.connected) {
                 Card(Modifier.fillMaxWidth()) {
@@ -166,18 +125,81 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                         c.store.setMeta(SyncClient.META_TOKEN, "")
                         WorkManager.getInstance(context).cancelUniqueWork(SyncWorker.UNIQUE_NOW)
                     }
-                    message = "Disconnected. Edits stay on this phone and are sent if you reconnect."
+                    note = "Disconnected. Edits stay on this phone and are sent if you reconnect."
                 }) { Text("Disconnect") }
             }
         }
     }
-    PairingDialogs(adding, joining, onAddDone = { adding = false }, onJoinDone = { joining = null })
+    if (adding) AddPhoneDialog(onDismiss = { adding = false })
 }
 
+/**
+ * The server address and device token, Connect (which tests the token against the server
+ * before saving it), and scanning a pairing code. Server sync in Settings and the setup
+ * wizard both show this. [actions] go beside Connect; [note] replaces the last result
+ * (Disconnect uses it); [onConnected] runs after a connect or a join succeeds.
+ */
 @Composable
-private fun PairingDialogs(adding: Boolean, joining: io.github.wellnoted.batchwise.data.PairingLink?, onAddDone: () -> Unit, onJoinDone: () -> Unit) {
-    if (adding) AddPhoneDialog(onDismiss = onAddDone)
-    joining?.let { JoinServerDialog(it) { onJoinDone() } }
+internal fun ServerConnectForm(
+    savedUrl: String,
+    connected: Boolean,
+    note: String? = null,
+    onConnected: () -> Unit = {},
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+) {
+    val c = appContainer()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var joining by remember { mutableStateOf<io.github.wellnoted.batchwise.data.PairingLink?>(null) }
+    LaunchedEffect(savedUrl) { if (url.isEmpty()) url = savedUrl }
+    LaunchedEffect(note) { if (note != null) message = null }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(url, { url = it }, label = { Text("Server address") }, placeholder = { Text("https://nas.your-tailnet.ts.net") },
+                supportingText = { if (url.trim().startsWith("http://")) Text("Plain http sends your token unencrypted. Fine on a home network; https (tailscale serve) is better.") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(token, { token = it }, label = { Text(if (connected) "Device token (leave empty to keep)" else "Device token") },
+                supportingText = { Text("Create one on the server: batchwise-server token create --name phone --admin") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !checking && url.isNotBlank() && (token.isNotBlank() || connected), onClick = {
+                    checking = true
+                    scope.launch {
+                        message = withContext(Dispatchers.IO) {
+                            val t = token.ifBlank { c.store.meta(SyncClient.META_TOKEN).orEmpty() }
+                            runCatching {
+                                // A device token can read the sync feed; an agent token can't.
+                                HttpTransport(url, t).get("/sync/changes?after=${Long.MAX_VALUE / 2}&limit=1")
+                                c.store.setMeta(SyncClient.META_URL, url.trim())
+                                c.store.setMeta(SyncClient.META_TOKEN, t)
+                                SyncWorker.schedulePeriodic(context)
+                                SyncWorker.now(context)
+                                "Connected. Syncing now."
+                            }.getOrElse { e ->
+                                when {
+                                    e.message?.contains("HTTP 401") == true -> "The server didn't accept that token."
+                                    e.message?.contains("HTTP 403") == true -> "That token can't sync. Use a device token (--admin)."
+                                    else -> "Couldn't reach the server: ${e.message}"
+                                }
+                            }
+                        }
+                        token = ""
+                        checking = false
+                        if (message?.startsWith("Connected") == true) onConnected()
+                    }
+                }) { Text(if (connected) "Save" else "Connect") }
+                actions()
+            }
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            OutlinedButton(onClick = {
+                scanPairingCode(context) { link -> if (link != null) joining = link else context.toast("That isn't a BatchWise pairing code.") }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing code") }
+            Text("Another phone in the household can show a pairing code under Add another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    joining?.let { link -> JoinServerDialog(link) { joined -> joining = null; if (joined) onConnected() } }
 }
 
 /** Changes agents proposed through the server, waiting for a person. */

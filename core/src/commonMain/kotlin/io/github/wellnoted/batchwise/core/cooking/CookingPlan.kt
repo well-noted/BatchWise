@@ -67,14 +67,51 @@ object StepIngredients {
         else -> w
     }
 
-    /** The ingredients [text] mentions: every distinctive word of the name present, or just its last word when no other ingredient shares it and fully matches. */
+    /** Nouns too generic to stand for an ingredient when another ingredient has the same one ("sesame oil" and "olive oil"). */
+    private val GENERIC = setOf("sauce", "oil", "cheese", "juice", "stock", "paste")
+
+    private class Key(val ingredient: RecipeIngredient, val head: List<String>, val tail: List<String>)
+
+    /** The name before the first comma or parenthesis is the ingredient; what follows is prep or purpose ("for the pan and crust") and never names it. */
+    private fun key(ing: RecipeIngredient): Key? {
+        val cut = ing.name.indexOfFirst { it == ',' || it == '(' }
+        val head = tokens(if (cut > 0) ing.name.substring(0, cut) else ing.name).filter { it !in FILLER }
+        if (head.isEmpty()) return null
+        val tail = if (cut > 0) tokens(ing.name.substring(cut)).filter { it !in FILLER && it !in head } else emptyList()
+        return Key(ing, head, tail)
+    }
+
+    /**
+     * The ingredients [text] mentions. A name's head (before any comma or
+     * parenthesis) matches when every distinctive word is there, or when its
+     * last word is ("flour" for "chickpea flour") unless a sibling with that
+     * last word is named in full. A generic last word ("sauce") only counts
+     * alone when no other ingredient ends the same way; its modifier
+     * ("marinara") counts instead, unless that word is another ingredient's
+     * noun ("olive" in "olives" is not "olive oil"), and the other way round
+     * a noun already used as a modifier of a full match ("olive oil") isn't taken for its own ingredient ("olives"). Lines with the same
+     * head ("olive oil, for the dough" / "olive oil, for the pan") are told
+     * apart by the words of their purpose when the step uses them.
+     */
     fun mentioned(text: String, ingredients: List<RecipeIngredient>): List<RecipeIngredient> {
         val words = tokens(text).toSet()
-        val keyed = ingredients.map { ing -> ing to tokens(ing.name).filter { it !in FILLER } }.filter { it.second.isNotEmpty() }
-        val strong = keyed.filter { (_, t) -> t.all { it in words } }.map { it.first }
-        val strongHeads = strong.mapNotNull { ing -> keyed.first { it.first === ing }.second.lastOrNull() }.toSet()
-        val weak = keyed.filter { (ing, t) -> ing !in strong && t.last() in words && t.last() !in strongHeads }.map { it.first }
-        return ingredients.filter { it in strong || it in weak }
+        val keyed = ingredients.mapNotNull { key(it) }
+        val full = keyed.filter { k -> k.head.all { it in words } }
+        val fullNouns = full.map { it.head.last() }.toSet()
+        val usedAsModifier = full.flatMap { it.head.dropLast(1) }.toSet()
+        val partial = keyed.filter { k ->
+            if (k in full) return@filter false
+            val noun = k.head.last()
+            val sharesNoun = keyed.count { it.head.last() == noun } > 1
+            val byNoun = noun in words && noun !in fullNouns && noun !in usedAsModifier && (noun !in GENERIC || !sharesNoun)
+            val byModifier = noun in GENERIC && k.head.dropLast(1).any { it in words && keyed.none { o -> o !== k && o.head.last() == it } }
+            byNoun || byModifier
+        }
+        val picked = (full + partial).groupBy { it.head }.flatMap { (_, group) ->
+            val best = group.maxOf { k -> k.tail.count { it in words } }
+            if (best > 0) group.filter { k -> k.tail.count { it in words } == best } else group
+        }.map { it.ingredient }.toSet()
+        return ingredients.filter { it in picked }
     }
 }
 

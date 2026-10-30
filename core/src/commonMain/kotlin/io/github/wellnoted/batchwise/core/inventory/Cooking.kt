@@ -190,7 +190,8 @@ object Cooking {
      * [leftovers] above zero, that many portions go in as containers at
      * [location] (anyone's). With [whole], they go in as one container
      * holding the share of the batch that [leftovers] portions are, to cut
-     * portions from. [cookedGrams] is the weight of the finished batch.
+     * portions from. With [together], the [leftovers] portions go in as one shared container
+     * that remembers each portion. [cookedGrams] is the weight of the finished batch.
      */
     fun cookRecipe(
         recipe: Recipe,
@@ -202,6 +203,7 @@ object Cooking {
         location: StorageLocation = StorageLocation.FRIDGE,
         whole: Boolean = false,
         cookedGrams: Double? = null,
+        together: Boolean = false,
     ): CookPlan {
         requireIsoDate(on)
         require(servings > 0) { "servings must be positive" }
@@ -223,6 +225,14 @@ object Cooking {
             if (existing != null) listOf(Change.AdjustInventory(id, left, existing.name) to existing.adjusted(left))
             else InventoryItem(id, recipe.title, recipeId = recipe.id, quantity = Quantity(InventoryItem.roundAmount(left), MeasureUnit.ITEM), location = location, added = on, batch = batch)
                 .let { listOf(Change.UpsertInventoryItem(it) to it) }
+        } else if (leftovers > 0 && together && leftovers >= 2) {
+            // Portions boxed in one container: each remembers its weight (an equal share of the cooked batch) and that it is stored with the others.
+            val id = "leftover-${recipe.id}-$on-together" + if (location == StorageLocation.FRIDGE) "" else "-${location.name.lowercase()}"
+            val parts = List(leftovers) { PackedPortion(null, cookedGrams?.let { it / servings }, share = (1.0 / servings).coerceAtMost(1.0)) }
+            val existing = s.data.inventory.firstOrNull { it.id == id }
+            val base = existing ?: InventoryItem(id, recipe.title, recipeId = recipe.id, location = location, added = on, batch = info)
+            val box = Containers.assemble(base, id, (existing?.let(Containers::portionsOf).orEmpty()) + parts)
+            listOf(Change.UpsertInventoryItem(box) to box)
         } else if (leftovers > 0) {
             val id = "leftover-${recipe.id}-$on" + if (location == StorageLocation.FRIDGE) "" else "-${location.name.lowercase()}"
             val existing = s.data.inventory.firstOrNull { it.id == id }

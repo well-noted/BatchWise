@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Scale
@@ -134,6 +135,8 @@ class SettingsNav(
     val accessibility: () -> Unit,
     val balancing: (String) -> Unit,
     val water: (String) -> Unit,
+    /** Opens the first-time setup again. */
+    val setupAgain: () -> Unit,
 )
 
 private data class PhoneInfo(val household: Household?, val avatars: Map<String, String>, val me: String?)
@@ -274,6 +277,11 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
                         SettingRow(cat.icon, cat.tint, cat.title) { go.category(cat) }
                     }
                 }
+            }
+        }
+        item {
+            SettingsGroup {
+                SettingRow(Icons.Filled.PlayArrow, Tint.Green, "Run setup again", "Server, people, units, calories and your day, one step at a time", go.setupAgain)
             }
         }
     }
@@ -659,7 +667,7 @@ private fun debugTools(context: Context): Intent? =
 
 /** Metric or imperial for recipes, portions and shopping lists, on this phone. */
 @Composable
-private fun MeasurementsSetting() {
+internal fun MeasurementsSetting() {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val units by rememberQuery { WeightUnits.of(store) }
