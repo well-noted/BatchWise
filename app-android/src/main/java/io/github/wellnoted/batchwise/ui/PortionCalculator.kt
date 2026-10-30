@@ -34,9 +34,10 @@ private const val G_PER_OZ = 28.349523125
 
 /**
  * Saving a portioned batch to the Kitchen. [onSave] gets the weighed grams
- * (null when nothing was weighed) and who is eating a portion now.
+ * (null when nothing was weighed), who is eating a portion now, and whether
+ * the batch stays as one dish to cut portions from.
  */
-internal class PortionSave(val label: String, val onSave: (grams: Double?, eatingNow: Set<String>) -> Unit)
+internal class PortionSave(val label: String, val onSave: (grams: Double?, eatingNow: Set<String>, whole: Boolean) -> Unit)
 
 /**
  * Weigh the cooked batch, and each person's containers get their share:
@@ -55,6 +56,7 @@ internal fun PortionCalculatorDialog(
     save: PortionSave? = null,
 ) {
     var eatingNow by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var whole by rememberSaveable { mutableStateOf(false) }
     var unit by rememberSaveable { mutableStateOf(if (units == WeightUnits.OUNCES) WeighIn.POUNDS else WeighIn.GRAMS) }
     var first by rememberSaveable { mutableStateOf("") }
     var second by rememberSaveable { mutableStateOf("") }
@@ -77,7 +79,7 @@ internal fun PortionCalculatorDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             if (save == null) TextButton(onClick = onDismiss) { Text("Done") }
-            else TextButton(onClick = { save.onSave(grams.takeIf { it > 0 }, eatingNow) }) { Text(save.label) }
+            else TextButton(onClick = { save.onSave(grams.takeIf { it > 0 }, eatingNow, whole) }) { Text(save.label) }
         },
         dismissButton = if (save == null) null else ({ TextButton(onClick = onDismiss) { Text("Close") } }),
         title = { Text("Portion calculator") },
@@ -112,6 +114,13 @@ internal fun PortionCalculatorDialog(
                 }
                 if (portions.isNotEmpty()) Text(basis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (save != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Keep it as one dish", style = MaterialTheme.typography.bodyLarge)
+                            Text("A lasagna, pizza or cake: one container, and each portion shows its share of it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.Switch(whole, { whole = it })
+                    }
                     Text("Eating one now", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         shares.forEach { sh ->

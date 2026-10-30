@@ -335,6 +335,15 @@ private fun MealCard(
                 )
                 AvatarStack(e.entry.attendees.map { v.avatar(it.personId) })
             }
+            // Cooked already: how much of the batch is their portion, and grams to take once it's been weighed.
+            val store = appContainer().store
+            val units = remember { WeightUnits.of(store) }
+            personId?.let { e.batchShares[it] }?.let { share ->
+                Text(
+                    share.text { g -> Measures.weight(g, units) }.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                )
+            }
             // Portion is one tap away: quick sizes for planning ahead or for what was had, and the full dialog.
             if (attending && e.recipeId != null && !e.logged && !e.readyToEat) androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 val current = scale ?: 1.0

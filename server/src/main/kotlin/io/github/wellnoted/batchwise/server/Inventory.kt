@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.BarcodeProduct
+import io.github.wellnoted.batchwise.core.inventory.BatchShare
 import io.github.wellnoted.batchwise.core.inventory.DrinkProducts
 import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
 import io.github.wellnoted.batchwise.core.inventory.Cookability
@@ -43,7 +44,10 @@ import io.github.wellnoted.batchwise.server.foods.CompositeCatalog
 import io.github.wellnoted.batchwise.server.web.ApiJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.util.UUID
 
@@ -100,11 +104,78 @@ fun BatchWiseService.itemStatus(item: InventoryItem, s: Snapshot = snapshot, tod
     )
 }
 
-/** The item's own fields plus its [ItemStatus], flat, the way agents read it best. */
+/**
+ * A person's portion as a share of a cooked batch (see core [BatchShare]):
+ * [text] is what to say ("about 35% of the batch: take about 310 g").
+ */
+@Serializable
+data class BatchShareView(
+    /** The leftover item it comes out of. */
+    val itemId: String? = null,
+    val percent: Int,
+    /** Grams to take, when the batch has a weight; null otherwise. */
+    val grams: Double? = null,
+    /** The batch weight is an estimate, so [grams] is rougher. */
+    val estimated: Boolean = false,
+    /** It's all that's left of the container. */
+    val rest: Boolean = false,
+    /** In a single container: what's still in it. */
+    val leftPercent: Int? = null,
+    val leftGrams: Double? = null,
+    val text: String,
+)
+
+fun BatchShare.view(itemId: String?) = BatchShareView(itemId, percent, grams, estimated, rest, leftPercent, leftGrams, text())
+
+/** One planned portion that will come out of an item, with its share. */
+@Serializable
+data class PlannedShare(val entryId: String, val date: String, val occasion: String, val personId: String, val share: BatchShareView)
+
+/**
+ * The shares of the planned, uneaten meals from [today] on that come out of [item]'s batch, soonest first,
+ * each as the person's solved portion (balanced when calorie balancing is on) over the batch.
+ */
+fun BatchWiseService.plannedShares(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): List<PlannedShare> {
+    if (item.batch == null) return emptyList()
+    val recipeId = item.recipeId ?: return emptyList()
+    val ate = s.data.eaten.map { it.entryId to it.personId }.toSet()
+    val catalog = catalog(s)
+    val calc = plateCalculator(s)
+    return s.data.plan.filter { it.date >= today && (it.source as? MealSource.FromRecipe)?.recipeId == recipeId }.sortedBy { it.date }.flatMap { e ->
+        val ep = runCatching { calc.portions(e) }.getOrNull() ?: return@flatMap emptyList()
+        e.attendees.mapNotNull { a ->
+            if ((e.id to a.personId) in ate) return@mapNotNull null
+            if (BatchShare.itemFor(e, a.personId, s.data.inventory)?.id != item.id) return@mapNotNull null
+            BatchShare.of(ep, a.personId, item, catalog)?.let { PlannedShare(e.id, e.date, e.occasionId, a.personId, it.view(item.id)) }
+        }
+    }
+}
+
+/** The item's own fields plus its [ItemStatus], flat, the way agents read it best. A cooked batch also carries `batchLeft` and `plannedShares`. */
 fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
     val fields = ApiJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject
     val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject
-    return JsonObject(fields + status)
+    val batch = item.batch ?: return JsonObject(fields + status)
+    val extra = buildMap<String, JsonElement> {
+        if (batch.single) {
+            val left = (item.quantity?.amount ?: 1.0).coerceIn(0.0, 1.0)
+            put("batchLeftPercent", JsonPrimitive(BatchShare.roundPercent(left)))
+            batch.grams?.let { put("batchLeftGrams", JsonPrimitive(BatchShare.roundGrams(it * left))) }
+        }
+        val planned = plannedShares(item, s, today)
+        if (planned.isNotEmpty()) put("plannedShares", ApiJson.encodeToJsonElement(ListSerializer(PlannedShare.serializer()), planned))
+    }
+    return JsonObject(fields + status + extra)
+}
+
+/**
+ * Records a weight against a cooked batch: [totalGrams] the whole batch as cooked, [leftGrams] what's in the
+ * container now (a single container's share left follows from it). [estimated] says it was guessed, not weighed.
+ */
+suspend fun BatchWiseService.weighBatch(p: Principal, id: String, totalGrams: Double?, leftGrams: Double?, estimated: Boolean): SubmitResult {
+    val item = inventoryItem(id)
+    val changes = BatchShare.weighed(item, totalGrams, leftGrams, estimated)
+    return submit(p, "Weigh ${item.name}", changes)
 }
 
 /**
@@ -377,6 +448,8 @@ data class CookBody(
     val date: String? = null,
     /** Recipe id → weight of the finished batch in grams, to size each container. */
     @SerialName("cooked_grams") val cookedGrams: Map<String, Double> = emptyMap(),
+    /** Recipe ids boxed as one container to cut portions from (a lasagna, a pizza), instead of a container per portion. */
+    @SerialName("whole_dish") val wholeDish: List<String> = emptyList(),
     /** Save it (default); false only previews. */
     val apply: Boolean = true,
 )
@@ -403,7 +476,7 @@ suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
         body.recipeId != null -> {
             val recipe = recipe(body.recipeId)
             val where = body.leftoverLocation?.let { StorageLocation.valueOf(it.uppercase()) } ?: StorageLocation.FRIDGE
-            Cooking.cookRecipe(recipe, body.servings ?: recipe.servings, on, s, catalog, body.leftovers.coerceAtLeast(0), where) to "Cooked ${recipe.title}"
+            Cooking.cookRecipe(recipe, body.servings ?: recipe.servings, on, s, catalog, body.leftovers.coerceAtLeast(0), where, recipe.id in body.wholeDish, body.cookedGrams[recipe.id]) to "Cooked ${recipe.title}"
         }
         body.entryIds.isNotEmpty() || body.recipeIds.isNotEmpty() -> {
             val ids = body.entryIds.ifEmpty {
@@ -415,7 +488,7 @@ suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
             require(ids.isNotEmpty()) { "no uncooked planned meals of those recipes in that range" }
             val titles = ids.mapNotNull { id -> s.data.plan.firstOrNull { it.id == id }?.source as? MealSource.FromRecipe }
                 .map { src -> s.library.recipes.firstOrNull { it.id == src.recipeId }?.title ?: src.recipeId }.distinct()
-            Cooking.cookEntries(ids, on, s, catalog, body.cookedGrams) to "Cooked ${titles.joinToString()}"
+            Cooking.cookEntries(ids, on, s, catalog, body.cookedGrams, body.wholeDish.toSet()) to "Cooked ${titles.joinToString()}"
         }
         else -> throw IllegalArgumentException("give entry_ids (planned meals), recipe_ids with from/to, or recipe_id")
     }

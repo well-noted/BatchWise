@@ -590,7 +590,7 @@ fun RecipeDetailScreen(
                     if (!m.portionable) ", since this recipe has no nutrition yet." else ".",
                 m.units, onDismiss = { weighing = false },
                 // Cooked outside a prep session: the week's planned meals from today, or the whole recipe as shared containers.
-                save = PortionSave("Add to the kitchen") { grams, eatingNow ->
+                save = PortionSave("Add to the kitchen") { grams, eatingNow, whole ->
                     weighing = false
                     scope.launch {
                         val today = Dates.today().toString()
@@ -598,8 +598,8 @@ fun RecipeDetailScreen(
                             val entries = c.store.planEntries(today, m.monday.plusDays(6).toString())
                                 .filter { (it.source as? MealSource.FromRecipe)?.recipeId == m.recipe.id && it.cookedOn == null }
                             val plan = if (entries.isNotEmpty()) {
-                                Cook.withEatingNow(Cook.plan(c.store, c.catalog, entries.map { it.id }, today, grams?.let { mapOf(m.recipe.id to it) }.orEmpty()), eatingNow, entries, today)
-                            } else Cook.planUnplanned(c.store, c.catalog, m.recipe, today, eatingNow.size)
+                                Cook.withEatingNow(Cook.plan(c.store, c.catalog, entries.map { it.id }, today, grams?.let { mapOf(m.recipe.id to it) }.orEmpty(), if (whole) setOf(m.recipe.id) else emptySet()), eatingNow, entries, today)
+                            } else Cook.planUnplanned(c.store, c.catalog, m.recipe, today, eatingNow.size, whole = whole, cookedGrams = grams)
                             Cook.commit(c.store, plan, "Cooked ${m.recipe.title}") to Cook.madeText(plan)
                         }
                         UndoBus.offer("${m.recipe.title}: $made", id)

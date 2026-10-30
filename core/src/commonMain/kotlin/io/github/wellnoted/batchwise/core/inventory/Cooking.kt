@@ -73,8 +73,11 @@ object Cooking {
      * portions for later days go in as containers, one item per person sized
      * to them. Portions eaten after the recipe's fridge life go in the freezer
      * when the recipe freezes. [cookedGrams] (recipe id → weight of the
-     * finished batch) gives each container's weight. Meals already cooked are
-     * skipped, so nothing is taken out twice.
+     * finished batch) gives each container's weight. A recipe in [wholeDish]
+     * (a lasagna, a pizza, a cake) is boxed as one container holding what's
+     * left of the batch, instead of a container per portion; its portions are
+     * cut from it as they're eaten. Meals already cooked are skipped, so
+     * nothing is taken out twice.
      *
      * A recipe made fresh ([PrepStyle.FRESH]) is never boxed for later days:
      * only its meals up to [on] are cooked, and later ones are left to be
@@ -88,6 +91,7 @@ object Cooking {
         s: Snapshot,
         catalog: FoodCatalog,
         cookedGrams: Map<String, Double> = emptyMap(),
+        wholeDish: Set<String> = emptySet(),
     ): CookPlan {
         requireIsoDate(on)
         val byId = s.data.plan.associateBy { it.id }
@@ -122,6 +126,30 @@ object Cooking {
             if (later.isEmpty()) return@forEach
             val fridgeDays = ShelfLife.keepDays(ShelfCategory.LEFTOVERS, null, recipe).fridge ?: ShelfCategory.LEFTOVERS.days.fridge!!
             val people = later.flatMap { e -> e.attendees.map { it.personId } }.distinct()
+            val batchG = BatchShare.batchGrams(mine, calc, catalog)
+            val info = BatchInfo(ingredientGrams = batchG, grams = cookedGrams[recipeId])
+            if (recipeId in wholeDish) {
+                val laterG = BatchShare.batchGrams(later, calc, catalog)
+                val left = if (batchG != null && laterG != null) (laterG / batchG).coerceIn(0.05, 1.0) else 1.0
+                val freeze = recipe.storage.freezable && later.maxOf { it.date }.let { IsoDates.daysBetween(on, it) > fridgeDays }
+                val where = if (freeze) StorageLocation.FREEZER else StorageLocation.FRIDGE
+                val id = "leftover-$recipeId-whole-$on" + if (freeze) "-freezer" else ""
+                val existing = s.data.inventory.firstOrNull { it.id == id }
+                if (existing != null) {
+                    leftoverChanges += Change.AdjustInventory(id, left, existing.name)
+                    leftovers += existing.adjusted(left)
+                } else {
+                    val item = InventoryItem(
+                        id = id, name = recipe.title, recipeId = recipeId,
+                        quantity = Quantity(InventoryItem.roundAmount(left), MeasureUnit.ITEM), location = where,
+                        added = on, batch = info.copy(single = true),
+                    )
+                    leftoverChanges += Change.UpsertInventoryItem(item)
+                    leftovers += item
+                }
+                if (freeze) notes += "${recipe.title} goes in the freezer in one piece: thaw it before the first meal from it."
+                return@forEach
+            }
             val grams = cookedGrams[recipeId]?.let { batch -> portionGrams(batch, mine, calc) }.orEmpty()
             for (pid in people) {
                 val days = later.mapNotNull { e -> e.attendees.firstOrNull { it.personId == pid }?.let { e.date to it.servings } }
@@ -144,7 +172,7 @@ object Cooking {
                         val item = InventoryItem(
                             id = id, name = name, recipeId = recipeId, personId = pid,
                             quantity = Quantity(containers.toDouble(), MeasureUnit.ITEM), location = where,
-                            added = on, portionGrams = grams[pid],
+                            added = on, portionGrams = grams[pid], batch = info,
                         )
                         leftoverChanges += Change.UpsertInventoryItem(item)
                         leftovers += item
@@ -160,7 +188,9 @@ object Cooking {
     /**
      * Cooking a recipe that isn't planned: [servings] of it as written. With
      * [leftovers] above zero, that many portions go in as containers at
-     * [location] (anyone's).
+     * [location] (anyone's). With [whole], they go in as one container
+     * holding the share of the batch that [leftovers] portions are, to cut
+     * portions from. [cookedGrams] is the weight of the finished batch.
      */
     fun cookRecipe(
         recipe: Recipe,
@@ -170,6 +200,8 @@ object Cooking {
         catalog: FoodCatalog,
         leftovers: Int = 0,
         location: StorageLocation = StorageLocation.FRIDGE,
+        whole: Boolean = false,
+        cookedGrams: Double? = null,
     ): CookPlan {
         requireIsoDate(on)
         require(servings > 0) { "servings must be positive" }
@@ -182,11 +214,20 @@ object Cooking {
             )
         }
         val used = deduct(demands, on, s.data.inventory, catalog, s.data.household, s.data.ingredientMatches)
-        val made = if (leftovers > 0) {
+        val info = BatchInfo(ingredientGrams = BatchShare.recipeGrams(recipe, catalog)?.times(factor), grams = cookedGrams)
+        val made = if (leftovers > 0 && whole) {
+            val id = "leftover-${recipe.id}-whole-$on" + if (location == StorageLocation.FRIDGE) "" else "-${location.name.lowercase()}"
+            val left = (leftovers / servings).coerceIn(0.05, 1.0)
+            val batch = info.copy(single = true)
+            val existing = s.data.inventory.firstOrNull { it.id == id }
+            if (existing != null) listOf(Change.AdjustInventory(id, left, existing.name) to existing.adjusted(left))
+            else InventoryItem(id, recipe.title, recipeId = recipe.id, quantity = Quantity(InventoryItem.roundAmount(left), MeasureUnit.ITEM), location = location, added = on, batch = batch)
+                .let { listOf(Change.UpsertInventoryItem(it) to it) }
+        } else if (leftovers > 0) {
             val id = "leftover-${recipe.id}-$on" + if (location == StorageLocation.FRIDGE) "" else "-${location.name.lowercase()}"
             val existing = s.data.inventory.firstOrNull { it.id == id }
             if (existing != null) listOf(Change.AdjustInventory(id, leftovers.toDouble(), existing.name) to existing.adjusted(leftovers.toDouble()))
-            else InventoryItem(id, recipe.title, recipeId = recipe.id, quantity = Quantity(leftovers.toDouble(), MeasureUnit.ITEM), location = location, added = on)
+            else InventoryItem(id, recipe.title, recipeId = recipe.id, quantity = Quantity(leftovers.toDouble(), MeasureUnit.ITEM), location = location, added = on, batch = info)
                 .let { listOf(Change.UpsertInventoryItem(it) to it) }
         } else emptyList()
         return CookPlan(used.changes + made.map { it.first }, used.lines, used.notTracked, made.map { it.second }, used.notes)

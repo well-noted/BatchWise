@@ -40,6 +40,7 @@ import io.github.wellnoted.batchwise.server.linkInventory
 import io.github.wellnoted.batchwise.server.lookupBarcode
 import io.github.wellnoted.batchwise.server.markChecked
 import io.github.wellnoted.batchwise.server.markEaten
+import io.github.wellnoted.batchwise.server.weighBatch
 import io.github.wellnoted.batchwise.server.moveInventory
 import io.github.wellnoted.batchwise.server.newInventoryId
 import io.github.wellnoted.batchwise.server.pendingDecisions
@@ -200,6 +201,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
 - Recipe steps say what to do, never how much: "toast the bread", "crack the eggs", not "toast 2 slices". Amounts live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make the steps fit. Keep steps short, one action each.
 - Inventory is kept the way people talk about it: whole units ("2 cans", "1 box") plus a level for partly used things (opened, low, out). Don't ask anyone to weigh anything, and never ask for expiry dates: use-by dates are estimated from the kind of food and when it was added, opened or frozen (get_inventory shows useBy, daysLeft, freshness and how it was worked out). Use set_use_by only when the user reads a date off a pack or corrects one, or with estimated=true when you know a food keeps differently.
+- A cooked batch can carry a weight, but never ask anyone to weigh anything: record one only when the user gives it (or an estimate, with estimated=true) with weigh_batch. A recipe that's cooked and sitting in the kitchen has a share for each person: get_recipe with people (ofBatch) and get_inventory (plannedShares) say "about 35% of the batch" and, once the batch has a weight, "take about 310 g". Quote that text as given, keep "about", and say when the weight is an estimate. A lasagna, pizza or cake that stays in one container to cut portions from is recorded with record_cooking whole_dish=[recipe ids]; mark_eaten then takes the person's share off what's left, so the next portion adjusts. Don't invent a weight or a share.
 - Never assume anything was eaten, used up or thrown out. Change the inventory only when the user says so: adjust_inventory for counts ("used 2 eggs" is by -2), set_inventory_level for opened, low or out, move_inventory to freeze or thaw something.
 - "I just bought…", a receipt or a scanned barcode: add_purchase, one call for the whole trip. lookup_barcode says what a barcode is.
 - When the user cooks, call record_cooking: it takes what the recipes used out of the inventory, marks the planned meals cooked, and boxes portions for later days as leftovers (frozen when they'd outlast the fridge). When they eat a meal cooked ahead or a leftover, call mark_eaten so its container comes out.
@@ -388,7 +390,7 @@ object BatchWiseMcp {
         "get_household", "search_recipes", "get_recipe",
         "get_plan", "set_meal", "set_meals", "set_portion", "move_meal", "create_plan", "swap_plan_chunk", "remove_meal",
         "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory",
-        "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "mark_eaten", "thaw_plan",
+        "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "weigh_batch", "mark_eaten", "thaw_plan",
         "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
     )
 
@@ -1536,7 +1538,7 @@ object BatchWiseMcp {
                         // Everything else (dates, leftovers' recipe and person, barcode, a batch's process) carries over.
                         old?.let { prev ->
                             item.copy(
-                                recipeId = prev.recipeId, personId = prev.personId, portionGrams = prev.portionGrams, added = prev.added, process = prev.process,
+                                recipeId = prev.recipeId, personId = prev.personId, portionGrams = prev.portionGrams, batch = prev.batch, added = prev.added, process = prev.process,
                                 storedOn = prev.storedOn, opened = prev.opened, checked = prev.checked, barcode = prev.barcode,
                                 expiresEstimated = prev.expiresEstimated && o.strOrNull("expires") == null,
                             )
@@ -1800,7 +1802,8 @@ object BatchWiseMcp {
                     prop("leftovers", "integer", "With recipe_id: portions boxed for later")
                     prop("leftover_location", "string", "With recipe_id: fridge (default) or freezer")
                     prop("date", "string", "yyyy-MM-dd it was cooked (default today)")
-                    putJsonObject("cooked_grams") { put("type", "object"); put("description", "Recipe id → weight of the finished batch in grams, to size each container") }
+                    putJsonObject("cooked_grams") { put("type", "object"); put("description", "Recipe id → weight of the finished batch in grams, to size each container and tell each person's share in grams. Only when the user gives it") }
+                    stringArray("whole_dish", "Recipe ids boxed as one container to cut portions from (a lasagna, a pizza, a cake) instead of a container per portion; each portion is then a share of what's left")
                     prop("apply", "boolean", "Save it (default true); false previews")
                 },
             ) { a ->
@@ -1809,8 +1812,21 @@ object BatchWiseMcp {
                 ApiJson.encodeToJsonElement(CookResult.serializer(), service.cook(p, body))
             },
             ToolDef(
+                "weigh_batch",
+                "Record a weight against a cooked batch (a leftover item, from get_inventory), only when the user gives one or an estimate: total_grams is the whole batch as cooked, left_grams what's in the container now. " +
+                    "It lets get_recipe (ofBatch) and get_inventory (plannedShares) say how many grams to take for each person's portion. Weighing what's left of a single container (whole_dish) sets how much of it remains. Never ask anyone to weigh food.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("item_id", "string", "The leftover item's id from get_inventory")
+                    prop("total_grams", "number", "Weight of the whole batch as cooked, in grams")
+                    prop("left_grams", "number", "Weight of what's in the container now, in grams")
+                    prop("estimated", "boolean", "True when the weight is a guess, not a scale reading: shares are then said to be rough")
+                },
+                required = listOf("item_id"),
+            ) { a -> encodeResult(service.weighBatch(p, a.str("item_id"), a.num("total_grams"), a.num("left_grams"), a.bool("estimated") == true)) },
+            ToolDef(
                 "mark_eaten",
-                "Record that people ate a planned meal (or didn't, with eaten=false). For a meal cooked ahead or a leftover, each person's container comes out of the fridge; the last one removes the batch. A ready-to-eat recipe's food comes out of the inventory.",
+                "Record that people ate a planned meal (or didn't, with eaten=false). For a meal cooked ahead or a leftover, each person's container comes out of the fridge; the last one removes the batch. From a whole dish in one container (whole_dish), each person's share comes off what's left. A ready-to-eat recipe's food comes out of the inventory.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = {
                     prop("entry_id", "string", "Plan entry id from get_plan")

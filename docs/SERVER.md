@@ -411,7 +411,7 @@ The server lists only the tools a token's scopes allow.
 | `process_templates`, `list_processes`, `process_attention` | Things being made (ferments, cures, sprouts, a sourdough starter): the built-in templates, every batch with its stage, day and next action, and what needs doing today (tasting, feeding, bottling, anything past its longest time). See [Inventory](#inventory) (Things being made). |
 | `start_process`, `log_process`, `advance_process`, `finish_process`, `discard_process` | Start a batch (a template, a recipe that makes one, or a kind with its stages), log checks and feedings with notes, pH and taste, move it to the next or a named stage, finish it into ordinary stock with a use-by, or throw it out. Each is one undoable change. |
 | `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
-| `record_cooking`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
+| `record_cooking`, `weigh_batch`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
 | `build_shopping_list` | Any date range, past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
@@ -587,6 +587,25 @@ freezer), and "still have it" is `mark_inventory_checked`.
    thaw them the night before. A recipe made fresh is never boxed: only its
    meals up to the cook date are cooked, and later ones are left for their
    own day, with a note.
+
+**Shares of a cooked batch.** Optional, and only said when somebody gives a
+weight. Every container a cook boxes carries `batch` (`ingredientGrams`: what
+went into the whole batch, from the real ingredient weights of every portion
+cooked together; `grams`: the cooked weight when `cooked_grams` or
+`weigh_batch` gave one; `estimated`; `single`). A person's portion is their
+solved portion's ingredient grams over `ingredientGrams` (the recipe as
+written when that wasn't recorded), shown as "about 35% of the batch" and,
+with a weight, "take about 310 g" (percent to the nearest 5%, 1% under 10%;
+grams to the nearest 5 g, 10 g from a kilo; "(the batch weight is an
+estimate)" when it was guessed). `get_recipe` with `people` gives it as
+`portions[].ofBatch`; `get_inventory` as `plannedShares` on the item, with
+`batchLeftPercent`/`batchLeftGrams`. `record_cooking` with `whole_dish`
+(recipe ids) boxes a lasagna, pizza or cake as one container (`batch.single`)
+whose quantity is the fraction of the batch left; `mark_eaten` takes the
+person's share off it (the last portion, or one within 4% of empty, finishes
+it), so the next share is cut from what remains. `weigh_batch` records the
+whole batch's weight (`total_grams`) or what is in the container now
+(`left_grams`).
 
 `mark_eaten` (or `POST /api/plan/{id}/eaten`) takes each person's container
 out when they eat a meal cooked ahead or a leftover. The last container

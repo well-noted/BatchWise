@@ -19,6 +19,8 @@ import io.github.wellnoted.batchwise.server.foods.ProductLookup
 import io.github.wellnoted.batchwise.core.household.EntryPortions
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDates
+import io.github.wellnoted.batchwise.core.inventory.BatchShare
+import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.inventory.InventoryMigration
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
@@ -178,6 +180,8 @@ data class PortionView(
     val normalTargetKcal: Double? = null,
     /** Set when calorie balancing moved this person's target: by how much and why, in words. */
     val balancing: String? = null,
+    /** Set when this person has already cooked this recipe into a leftover batch: their portion as a share of it, and grams to take once it's weighed. */
+    val ofBatch: BatchShareView? = null,
     /** Set when this person has a fixed share of the whole recipe (mode `share`): not sized to a target, so the day may end over. */
     val share: Double? = null,
 )
@@ -1121,6 +1125,7 @@ class BatchWiseService(
             lines = lines,
             normalTargetKcal = if (moved) normal!! * p.attendee.servings else null,
             balancing = if (moved) balancingNote(p.attendee.personId, p.target.kcal - normal!!) else null,
+            ofBatch = batchShareOf(ep, p.attendee.personId),
         )
     } + ep.byServings.map { a ->
         val quantities = ep.asWritten(a)
@@ -1138,8 +1143,19 @@ class BatchWiseService(
             mode = "servings",
             ingredients = lines.map { it.text },
             lines = lines,
+            ofBatch = batchShareOf(ep, a.personId),
             share = a.share,
         )
+    }
+
+    /** [personId]'s portion in [ep] as a share of the batch they'd eat it from, when that recipe has been cooked into a batch (see core [BatchShare]). */
+    private fun batchShareOf(ep: EntryPortions, personId: String): BatchShareView? {
+        val s = snapshot
+        val recipeId = ep.recipe.id
+        val item = BatchShare.itemFor(ep.entry, personId, s.data.inventory)
+            ?: Leftovers.candidates(recipeId, personId, s.data.inventory).firstOrNull { it.batch != null }
+            ?: return null
+        return BatchShare.of(ep, personId, item, catalog(s))?.view(item.id)
     }
 
     /**
