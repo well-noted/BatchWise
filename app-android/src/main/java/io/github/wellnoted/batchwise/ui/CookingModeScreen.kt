@@ -139,12 +139,12 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
         Box(Modifier.fillMaxSize(), Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("This recipe has no steps."); TextButton(onExit) { Text("Back") } } }
         return
     }
-    CookingPages(d, recipeIds, from, onExit)
+    CookingPages(d, recipeIds, from, to, onExit)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, onExit: () -> Unit) {
+private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to: String?, onExit: () -> Unit) {
     val c = appContainer()
     val plan = d.plan
     val key = positionKey(recipeIds, from)
@@ -163,6 +163,7 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, on
     BackHandler { confirmLeave = true }
 
     val page = pager.currentPage
+    CookingSessionEffect(recipeIds, from, to, plan.recipes.map { it.second }, page, plan.size)
     fun go(to: Int) { scope.launch { pager.animateScrollToPage(plan.clamp(to)) } }
     fun finish() {
         c.store.setMeta(key, "0")

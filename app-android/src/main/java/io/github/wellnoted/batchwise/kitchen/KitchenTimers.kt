@@ -12,6 +12,8 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import io.github.wellnoted.batchwise.MainActivity
+import io.github.wellnoted.batchwise.core.kitchen.CookingSession
+import io.github.wellnoted.batchwise.core.kitchen.CookingSessions
 import io.github.wellnoted.batchwise.core.kitchen.KitchenTimer
 import io.github.wellnoted.batchwise.core.kitchen.TimerBoard
 import io.github.wellnoted.batchwise.core.kitchen.TimerNotifications
@@ -35,13 +37,15 @@ import java.util.UUID
  * A running timer also has an ongoing notification whose countdown the system
  * draws itself (a chronometer), so nothing updates it each second and no
  * foreground service is needed: it is posted when the timer starts or changes,
- * and the alarm swaps it for the alert when time is up. Every change to the
- * board goes through [change], so a timer that arrives some other way gets the
- * same notifications.
+ * and the alarm swaps it for the alert when time is up. Cooking Mode has one
+ * ongoing notification per recipe ([CookingSessions]), which is the header of
+ * the group its timers sit in. Every change to the board or the sessions goes
+ * through [change] / [changeSessions], so the shade always matches both.
  */
 object KitchenTimers {
     private const val PREFS = "kitchen_timers"
     private const val KEY = "board"
+    private const val KEY_SESSIONS = "cooking_sessions"
     private const val KEY_WARNED = "warned_notifications_off"
 
     /** The alert when a timer runs out: loud, heads-up. The id is kept from before so a sound the user chose stays. */
@@ -49,8 +53,11 @@ object KitchenTimers {
 
     /** The countdown while a timer runs: quiet. */
     const val RUNNING_CHANNEL = "kitchen_timers_running_v1"
-    private const val GROUP = "kitchen_timers"
+
+    /** The ongoing "you are cooking this" notification: quiet. */
+    const val COOKING_CHANNEL = "kitchen_cooking_v1"
     private const val TAG = "kitchen_timer"
+    private const val SESSION_TAG = "kitchen_cooking"
     private const val SUMMARY_ID = 1
     const val ADD_MS = 5 * 60_000L
     const val ADD_ONE_MS = 60_000L
@@ -66,6 +73,7 @@ object KitchenTimers {
 
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private fun load(c: Context) = TimerBoard.fromJson(prefs(c).getString(KEY, null))
+    private fun loadSessions(c: Context) = CookingSessions.fromJson(prefs(c).getString(KEY_SESSIONS, null))
 
     @Synchronized
     private fun change(context: Context, f: (TimerBoard) -> TimerBoard): TimerBoard {
@@ -74,13 +82,33 @@ object KitchenTimers {
         prefs(context).edit().putString(KEY, new.toJson()).apply()
         state.value = new
         schedule(context, new)
-        syncNotifications(context, new)
+        // A cooking session that was left stays only while its timers do.
+        val sessions = loadSessions(context).pruned(new)
+        prefs(context).edit().putString(KEY_SESSIONS, sessions.toJson()).apply()
+        syncNotifications(context, new, sessions)
         return new
     }
 
-    fun start(context: Context, label: String, detail: String, seconds: Int): String {
+    @Synchronized
+    private fun changeSessions(context: Context, f: (CookingSessions) -> CookingSessions) {
+        val board = state.value ?: load(context).also { state.value = it }
+        val sessions = f(loadSessions(context)).pruned(board)
+        prefs(context).edit().putString(KEY_SESSIONS, sessions.toJson()).apply()
+        syncNotifications(context, board, sessions)
+    }
+
+    /** Cooking Mode opened on [session]: its notification goes up. */
+    fun beginSession(context: Context, session: CookingSession) = changeSessions(context) { it.begin(session) }
+
+    /** The cook moved on; the notification says which step. */
+    fun sessionStep(context: Context, key: String, page: Int, count: Int) = changeSessions(context) { it.step(key, page, count) }
+
+    /** Cooking Mode closed: the notification goes unless timers started in it are still running or ringing. */
+    fun leaveSession(context: Context, key: String) = changeSessions(context) { it.leave(key) }
+
+    fun start(context: Context, label: String, detail: String, seconds: Int, session: String? = null): String {
         val id = UUID.randomUUID().toString()
-        change(context) { it.start(id, label, detail, seconds * 1000L, System.currentTimeMillis()) }
+        change(context) { it.start(id, label, detail, seconds * 1000L, System.currentTimeMillis(), session) }
         return id
     }
 
@@ -97,8 +125,12 @@ object KitchenTimers {
     /** Announces every timer that has run out, and arms the alarm for the next one. Called by the alarm, on boot and when the app opens. */
     fun fireDue(context: Context) {
         val now = System.currentTimeMillis()
-        val due = (state.value ?: load(context)).due(now)
-        due.forEach { notify(context, it.id, it.label, it.detail) }
+        val board = state.value ?: load(context)
+        val due = board.due(now)
+        if (due.isNotEmpty()) {
+            val groups = TimerNotifications.plan(board, now, loadSessions(context)).groupOf
+            due.forEach { notify(context, it, groups[it.id] ?: TimerNotifications.KITCHEN_GROUP) }
+        }
         change(context) { b -> due.fold(b) { acc, t -> acc.markNotified(t.id) } }
     }
 
@@ -133,7 +165,7 @@ object KitchenTimers {
 
     private fun cancelNotification(context: Context, id: String) = context.getSystemService(NotificationManager::class.java).cancel(TAG, id.hashCode())
 
-    /** Tapping a timer notification brings the app back as it was (Cooking Mode included) and shows the timer list. */
+    /** Tapping a timer notification brings the app back as it was and shows the timer list. */
     private fun openTimers(context: Context): PendingIntent = PendingIntent.getActivity(
         context, 1,
         Intent(context, MainActivity::class.java).setAction(MainActivity.OPEN_TIMERS)
@@ -141,18 +173,56 @@ object KitchenTimers {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    /** Tapping a cooking notification goes back into Cooking Mode for that recipe; it opens on the step the cook was at. */
+    private fun openCooking(context: Context, key: String): PendingIntent {
+        val s = loadSessions(context).get(key) ?: return openTimers(context)
+        return PendingIntent.getActivity(
+            context, key.hashCode(),
+            Intent(context, MainActivity::class.java).setAction(MainActivity.OPEN_COOK)
+                .putExtra(MainActivity.EXTRA_RECIPES, s.recipeIds.joinToString(","))
+                .also { i -> s.from?.let { i.putExtra(MainActivity.EXTRA_FROM, it) }; s.to?.let { i.putExtra(MainActivity.EXTRA_TO, it) } }
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
+    private fun openFor(context: Context, sessionKey: String?) = if (sessionKey != null) openCooking(context, sessionKey) else openTimers(context)
+
     /**
-     * Makes the shade match [board]: an ongoing countdown for each running timer, a header when there are
-     * several, and nothing left over for a timer that was stopped here or on another device.
+     * Makes the shade match the board and the cooking sessions: an ongoing notification for each recipe being
+     * cooked, an ongoing countdown for each running timer nested under its recipe, a header when several loose
+     * timers run, and nothing left over for a timer or session that ended here or elsewhere.
      */
-    private fun syncNotifications(context: Context, board: TimerBoard) {
+    private fun syncNotifications(context: Context, board: TimerBoard, sessions: CookingSessions) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        val plan = TimerNotifications.plan(board, System.currentTimeMillis())
+        val plan = TimerNotifications.plan(board, System.currentTimeMillis(), sessions)
         val keep = plan.keepIds.map { it.hashCode() }.toSet()
-        nm.activeNotifications.filter { it.tag == TAG && it.id != SUMMARY_ID && it.id !in keep }.forEach { nm.cancel(TAG, it.id) }
+        val keepSessions = plan.keepSessionKeys.map { it.hashCode() }.toSet()
+        nm.activeNotifications.forEach {
+            if (it.tag == TAG && it.id != SUMMARY_ID && it.id !in keep) nm.cancel(TAG, it.id)
+            if (it.tag == SESSION_TAG && it.id !in keepSessions) nm.cancel(SESSION_TAG, it.id)
+        }
         if (plan.summary == null) nm.cancel(TAG, SUMMARY_ID)
         if (!canNotify(context)) return
         ensureChannels(context)
+        plan.sessions.forEach { s ->
+            val n = NotificationCompat.Builder(context, COOKING_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(s.title)
+                .setContentText(s.text)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setGroup(s.group)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setContentIntent(openCooking(context, s.key))
+                .build()
+            nm.notify(SESSION_TAG, s.key.hashCode(), n)
+        }
         plan.running.forEach { r ->
             val n = NotificationCompat.Builder(context, RUNNING_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -167,8 +237,8 @@ object KitchenTimers {
                 .setWhen(r.endsAtMs)
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)
-                .setGroup(GROUP)
-                .setContentIntent(openTimers(context))
+                .setGroup(r.group)
+                .setContentIntent(openFor(context, r.sessionKey))
                 .addAction(0, "Cancel", pending(context, TimerReceiver.ACTION_STOP, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT))
                 .addAction(0, "+1 min", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT, ADD_ONE_MS))
                 .addAction(0, "+5 min", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT, ADD_MS))
@@ -180,7 +250,7 @@ object KitchenTimers {
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(s.title)
                 .setContentText(s.text)
-                .setGroup(GROUP)
+                .setGroup(s.group)
                 .setGroupSummary(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
@@ -208,6 +278,14 @@ object KitchenTimers {
                 setShowBadge(false)
             })
         }
+        if (nm.getNotificationChannel(COOKING_CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(COOKING_CHANNEL, "Cooking", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Which recipe and step you are on in Cooking Mode, with its timers underneath."
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            })
+        }
         if (nm.getNotificationChannel(CHANNEL) != null) return
         val channel = NotificationChannel(CHANNEL, "Finished timers", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "Rings when a cooking timer runs out, even with the screen off."
@@ -223,21 +301,22 @@ object KitchenTimers {
         nm.createNotificationChannel(channel)
     }
 
-    private fun notify(context: Context, id: String, label: String, detail: String) {
+    private fun notify(context: Context, timer: KitchenTimer, group: String) {
         if (!canNotify(context)) return
         ensureChannels(context)
         val nm = context.getSystemService(NotificationManager::class.java)
+        val id = timer.id
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(TimerNotifications.doneTitle(KitchenTimer(id, label, detail, 0, 0)))
-            .setContentText(detail)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setContentTitle(TimerNotifications.doneTitle(timer))
+            .setContentText(timer.detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(timer.detail))
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openTimers(context))
+            .setContentIntent(openFor(context, timer.session?.takeIf { group != TimerNotifications.KITCHEN_GROUP }))
             .setOnlyAlertOnce(false)
-            .setGroup(GROUP)
+            .setGroup(group)
             // Swiping it away is the same as Dismiss: the finished timer goes from the list too.
             .setDeleteIntent(pending(context, TimerReceiver.ACTION_STOP, id, PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(0, "Dismiss", pending(context, TimerReceiver.ACTION_STOP, id, PendingIntent.FLAG_UPDATE_CURRENT))
