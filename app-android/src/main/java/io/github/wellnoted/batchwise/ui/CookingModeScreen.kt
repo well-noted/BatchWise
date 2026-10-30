@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.cooking.CookPage
+import io.github.wellnoted.batchwise.core.cooking.CookingAudience
 import io.github.wellnoted.batchwise.core.cooking.CookingPlan
 import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.cooking.SegmentState
@@ -112,23 +113,42 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             val plan = CookingPlan.forSession(s, amount = { rid, ing -> lines[rid]?.get(ShoppingListBuilder.normalizeName(ing.name))?.quantity })
             CookData(plan, units, photos, "the whole batch")
         } else {
-            val recipe = store.recipe(recipeIds.first())
+            val recipe = store.recipe(recipeIds.first()) ?: return@rememberQuery null
+            val calculator = PlanCalculator(household, store::recipe, catalog)
+            val today = Dates.today()
+            // The plan decides who it is for: today's meal of this recipe, else the next one planned.
+            val audience = CookingAudience.choose(recipeIds.first(), store.planEntries(today.toString(), today.plusDays(60).toString()), today.toString(), household)
+            val planned = audience?.let { a -> a.entries.mapNotNull { runCatching { calculator.portions(it) }.getOrNull() } }.orEmpty()
+            // Everyone's amounts added up, line by line: the whole meal for the attendees.
+            val together = HashMap<RecipeIngredient, Quantity?>()
+            fun add(ing: RecipeIngredient, q: Quantity?) {
+                val have = together[ing]
+                together[ing] = if (q == null) have else if (have == null) q else if (have.unit == q.unit) Quantity(have.amount + q.amount, q.unit) else have
+            }
+            planned.forEach { ep ->
+                ep.portions.forEach { p -> p.solution.resolved.lines.map { it.ingredient }.zip(p.quantities()).forEach { (ing, q) -> add(ing, q) } }
+                ep.byServings.forEach { a -> ep.recipe.ingredients.zip(ep.asWritten(a)).forEach { (ing, q) -> add(ing, q) } }
+            }
+            val usePlan = audience != null && together.isNotEmpty()
             val me = ThisPhone.personId(store, household)
             val person = me?.let { household.person(it) } ?: household.members().firstOrNull()
-            // This person's portion when the recipe can be portioned; otherwise one serving as written.
-            val portion = person?.let {
+            // Not planned (or can't be portioned): this person's portion when the recipe can be portioned, otherwise one serving as written.
+            val portion = if (usePlan) null else person?.let {
                 runCatching {
-                    PlanCalculator(household, store::recipe, catalog)
-                        .portions(PlanEntry("cooking", Dates.today().toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
+                    calculator.portions(PlanEntry("cooking", today.toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
                         ?.portions?.firstOrNull()
                 }.getOrNull()
             }
-            val solved: Map<RecipeIngredient, Quantity?> = portion?.let { p -> p.solution.resolved.lines.map { it.ingredient }.zip(p.quantities()).toMap() }.orEmpty()
-            val plan = CookingPlan.forRecipe(recipe ?: return@rememberQuery null, amount = { ing ->
-                if (portion != null) solved[ing]
+            val solved: Map<RecipeIngredient, Quantity?> = when {
+                usePlan -> together
+                portion != null -> portion.solution.resolved.lines.map { it.ingredient }.zip(portion.quantities()).toMap()
+                else -> emptyMap()
+            }
+            val plan = CookingPlan.forRecipe(recipe, amount = { ing ->
+                if (usePlan || portion != null) solved[ing]
                 else ing.quantity?.let { q -> ing.unit?.let { u -> Quantity(q / recipe.servings, u) } }
             })
-            CookData(plan, units, photos, if (portion != null) "${person?.name ?: "you"}'s portion" else "one serving")
+            CookData(plan, units, photos, if (usePlan) audience!!.label else if (portion != null) "${person?.name ?: "you"}'s portion" else "one serving")
         }
     }
     val d = data ?: return Loading()
