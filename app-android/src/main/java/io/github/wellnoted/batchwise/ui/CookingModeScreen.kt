@@ -1,6 +1,5 @@
 package io.github.wellnoted.batchwise.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -55,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.cooking.CookPage
+import io.github.wellnoted.batchwise.core.cooking.CookingAudience
 import io.github.wellnoted.batchwise.core.cooking.CookingPlan
 import io.github.wellnoted.batchwise.core.cooking.PrepSession
 import io.github.wellnoted.batchwise.core.cooking.SegmentState
@@ -115,23 +113,42 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             val plan = CookingPlan.forSession(s, amount = { rid, ing -> lines[rid]?.get(ShoppingListBuilder.normalizeName(ing.name))?.quantity })
             CookData(plan, units, photos, "the whole batch")
         } else {
-            val recipe = store.recipe(recipeIds.first())
+            val recipe = store.recipe(recipeIds.first()) ?: return@rememberQuery null
+            val calculator = PlanCalculator(household, store::recipe, catalog)
+            val today = Dates.today()
+            // The plan decides who it is for: today's meal of this recipe, else the next one planned.
+            val audience = CookingAudience.choose(recipeIds.first(), store.planEntries(today.toString(), today.plusDays(60).toString()), today.toString(), household)
+            val planned = audience?.let { a -> a.entries.mapNotNull { runCatching { calculator.portions(it) }.getOrNull() } }.orEmpty()
+            // Everyone's amounts added up, line by line: the whole meal for the attendees.
+            val together = HashMap<RecipeIngredient, Quantity?>()
+            fun add(ing: RecipeIngredient, q: Quantity?) {
+                val have = together[ing]
+                together[ing] = if (q == null) have else if (have == null) q else if (have.unit == q.unit) Quantity(have.amount + q.amount, q.unit) else have
+            }
+            planned.forEach { ep ->
+                ep.portions.forEach { p -> p.solution.resolved.lines.map { it.ingredient }.zip(p.quantities()).forEach { (ing, q) -> add(ing, q) } }
+                ep.byServings.forEach { a -> ep.recipe.ingredients.zip(ep.asWritten(a)).forEach { (ing, q) -> add(ing, q) } }
+            }
+            val usePlan = audience != null && together.isNotEmpty()
             val me = ThisPhone.personId(store, household)
             val person = me?.let { household.person(it) } ?: household.members().firstOrNull()
-            // This person's portion when the recipe can be portioned; otherwise one serving as written.
-            val portion = person?.let {
+            // Not planned (or can't be portioned): this person's portion when the recipe can be portioned, otherwise one serving as written.
+            val portion = if (usePlan) null else person?.let {
                 runCatching {
-                    PlanCalculator(household, store::recipe, catalog)
-                        .portions(PlanEntry("cooking", Dates.today().toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
+                    calculator.portions(PlanEntry("cooking", today.toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
                         ?.portions?.firstOrNull()
                 }.getOrNull()
             }
-            val solved: Map<RecipeIngredient, Quantity?> = portion?.let { p -> p.solution.resolved.lines.map { it.ingredient }.zip(p.quantities()).toMap() }.orEmpty()
-            val plan = CookingPlan.forRecipe(recipe ?: return@rememberQuery null, amount = { ing ->
-                if (portion != null) solved[ing]
+            val solved: Map<RecipeIngredient, Quantity?> = when {
+                usePlan -> together
+                portion != null -> portion.solution.resolved.lines.map { it.ingredient }.zip(portion.quantities()).toMap()
+                else -> emptyMap()
+            }
+            val plan = CookingPlan.forRecipe(recipe, amount = { ing ->
+                if (usePlan || portion != null) solved[ing]
                 else ing.quantity?.let { q -> ing.unit?.let { u -> Quantity(q / recipe.servings, u) } }
             })
-            CookData(plan, units, photos, if (portion != null) "${person?.name ?: "you"}'s portion" else "one serving")
+            CookData(plan, units, photos, if (usePlan) audience!!.label else if (portion != null) "${person?.name ?: "you"}'s portion" else "one serving")
         }
     }
     val d = data ?: return Loading()
@@ -151,7 +168,6 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
     val saved = remember(key) { c.store.meta(key)?.toIntOrNull() ?: 0 }
     val pager = rememberPagerState(initialPage = plan.clamp(saved)) { plan.size }
     val scope = rememberCoroutineScope()
-    var confirmLeave by rememberSaveable { mutableStateOf(false) }
     val colors = plan.recipes.mapIndexed { i, (id, _) -> id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
 
     // Keep the screen on while cooking.
@@ -159,8 +175,6 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     // Remember where we were.
     LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { c.store.setMeta(key, it.toString()) } }
-    // No accidental exit: the back gesture asks first.
-    BackHandler { confirmLeave = true }
 
     val page = pager.currentPage
     CookingSessionEffect(recipeIds, from, to, plan.recipes.map { it.second }, page, plan.size)
@@ -185,7 +199,7 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
                 val wide = maxWidth >= 700.dp
                 Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ confirmLeave = true }, Modifier.size(56.dp)) { Icon(Icons.Outlined.Close, "Leave cooking mode") }
+                        IconButton({ onExit() }, Modifier.size(56.dp)) { Icon(Icons.Outlined.Close, "Leave cooking mode") }
                         Timeline(plan, page, colors, onJump = ::go, Modifier.weight(1f))
                     }
                     Text(
@@ -208,14 +222,6 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
             }
         }
     }
-
-    if (confirmLeave) AlertDialog(
-        onDismissRequest = { confirmLeave = false },
-        title = { Text("Leave cooking mode?") },
-        text = { Text("You'll pick up at step ${page + 1} of ${plan.size} next time. Running timers keep going.") },
-        confirmButton = { TextButton({ confirmLeave = false; onExit() }) { Text("Leave") } },
-        dismissButton = { TextButton({ confirmLeave = false }) { Text("Keep cooking") } },
-    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

@@ -16,12 +16,6 @@ class CookingSessionsTest {
     }
 
     @Test
-    fun openSessionShowsTitleAndStep() {
-        val p = TimerNotifications.plan(TimerBoard(), 0, CookingSessions().begin(chili))
-        assertEquals(listOf(SessionNotification("chili", "Chili", "Step 4 of 12", "cook:chili")), p.sessions)
-    }
-
-    @Test
     fun movingStepsUpdatesTheText() {
         val s = CookingSessions().begin(chili).step("chili", 4, 12)
         assertEquals("Step 5 of 12", TimerNotifications.plan(TimerBoard(), 0, s).sessions.single().text)
@@ -35,13 +29,50 @@ class CookingSessionsTest {
     }
 
     @Test
+    fun openSessionShowsTitleAndStep() {
+        val p = TimerNotifications.plan(TimerBoard(), 0, CookingSessions().begin(chili))
+        assertEquals(listOf(SessionNotification("chili", "Chili", "Step 4 of 12", emptyList(), 0)), p.sessions)
+    }
+
+    @Test
+    fun theSessionListsItsTimersAsRowsNamedByWhatTheyAreFor() {
+        val board = TimerBoard()
+            .start("t1", "Chili", "Simmer the beans for 30 minutes. Stir now and then.", 30 * min, 0, session = "chili")
+            .start("t2", "Chili", "Rest the dough", 10 * min, 0, session = "chili")
+        val p = TimerNotifications.plan(board, 0, CookingSessions().begin(chili))
+        val s = p.sessions.single()
+        assertEquals("Step 4 of 12 · 2 timers", s.text)
+        assertEquals(listOf(SessionTimerRow("t2", "Rest the dough", 10 * min, false), SessionTimerRow("t1", "Simmer the beans for 30 minutes", 30 * min, false)), s.rows)
+        // The timers are rows in the recipe's notification, not notifications of their own.
+        assertTrue(p.running.isEmpty())
+        assertEquals(mapOf("t1" to "chili", "t2" to "chili"), p.sessionOf)
+    }
+
+    @Test
+    fun finishedRowsComeAfterRunningOnesAndSayDone() {
+        val board = TimerBoard()
+            .start("a", "Chili", "Boil", min, 0, session = "chili")
+            .start("b", "Chili", "Bake", 20 * min, 0, session = "chili")
+        val rows = TimerNotifications.plan(board.markNotified("a"), 5 * min, CookingSessions().begin(chili)).sessions.single().rows
+        assertEquals(listOf("b" to false, "a" to true), rows.map { it.timerId to it.done })
+    }
+
+    @Test
+    fun moreThanFourTimersShowFourRowsAndACount() {
+        var board = TimerBoard()
+        for (i in 1..6) board = board.start("t$i", "Chili", "Step $i", i * min, 0, session = "chili")
+        val s = TimerNotifications.plan(board, 0, CookingSessions().begin(chili)).sessions.single()
+        assertEquals(4, s.rows.size)
+        assertEquals(2, s.more)
+        assertEquals("Step 4 of 12 · 6 timers", s.text)
+    }
+
+    @Test
     fun leavingKeepsTheSessionWhileItsTimersRun() {
         val board = TimerBoard().start("t", "Chili", "Simmer", 30 * min, 0, session = "chili")
         val s = CookingSessions().begin(chili).leave("chili")
         val p = TimerNotifications.plan(board, 0, s)
         assertEquals("Step 4 of 12 · 1 timer", p.sessions.single().text)
-        assertEquals("cook:chili", p.running.single().group)
-        assertEquals("chili", p.running.single().sessionKey)
         // Once the timer is cancelled or dismissed the session goes.
         assertTrue(TimerNotifications.plan(board.stop("t"), 0, s).sessions.isEmpty())
     }
@@ -52,28 +83,36 @@ class CookingSessionsTest {
         val s = CookingSessions().begin(chili).leave("chili")
         val p = TimerNotifications.plan(board, 5 * min, s)
         assertEquals(1, p.sessions.size)
-        assertEquals("cook:chili", p.groupOf["t"])
+        assertEquals("chili", p.sessionOf["t"])
     }
 
     @Test
-    fun timersWithoutASessionStayInTheGeneralGroup() {
+    fun timersWithoutASessionStayLooseUnderTheGeneralGroup() {
         val board = TimerBoard()
             .start("old", "Soup", "Heat", 5 * min, 0)
             .start("old2", "Tea", "Steep", 3 * min, 0)
             .start("new", "Chili", "Simmer", 9 * min, 0, session = "chili")
         val p = TimerNotifications.plan(board, 0, CookingSessions().begin(chili))
-        assertEquals(TimerNotifications.KITCHEN_GROUP, p.groupOf["old"])
-        assertEquals("cook:chili", p.groupOf["new"])
-        // The general header counts only the loose timers.
+        assertEquals(listOf("old2", "old"), p.running.map { it.timerId })
+        assertEquals(TimerNotifications.KITCHEN_GROUP, p.running.first().group)
         assertEquals(TimerGroupSummary("2 timers", "Tea, Soup"), p.summary)
+        assertNull(p.sessionOf["old"])
     }
 
     @Test
-    fun aTimerWhoseSessionIsGoneFallsBackToTheGeneralGroup() {
+    fun aTimerWhoseSessionIsGoneFallsBackToALooseTimer() {
         val board = TimerBoard().start("t", "Chili", "Simmer", 9 * min, 0, session = "gone")
         val p = TimerNotifications.plan(board, 0, CookingSessions())
-        assertEquals(TimerNotifications.KITCHEN_GROUP, p.running.single().group)
-        assertNull(p.running.single().sessionKey)
+        assertEquals("t", p.running.single().timerId)
+        assertTrue(p.sessionOf.isEmpty())
+    }
+
+    @Test
+    fun whatATimerIsForIsTheShortFirstSentence() {
+        fun t(d: String) = KitchenTimer("a", "Pizza", d, 0, 1)
+        assertEquals("Knead the dough for 10 minutes", TimerNotifications.what(t("Knead the dough for 10 minutes. Add flour if sticky.")))
+        assertEquals("Pizza", TimerNotifications.what(t("  ")))
+        assertEquals(40, TimerNotifications.what(t("a".repeat(100))).length)
     }
 
     @Test
@@ -82,7 +121,7 @@ class CookingSessionsTest {
         val board = TimerBoard().start("a", "Chili", "Simmer", 9 * min, 0, session = "chili").start("b", "Rice", "Steam", 5 * min, 0, session = "rice")
         val p = TimerNotifications.plan(board, 0, CookingSessions().begin(chili).begin(rice))
         assertEquals(setOf("chili", "rice"), p.keepSessionKeys)
-        assertEquals("cook:rice", p.groupOf["b"])
+        assertEquals("rice", p.sessionOf["b"])
         assertNull(p.summary)
     }
 
