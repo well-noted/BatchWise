@@ -53,13 +53,19 @@ data class BatchShare(
     /** In a single container: how much of the batch is still there, as a percent and in grams. */
     val leftPercent: Int?,
     val leftGrams: Double?,
+    /** The share is of a container holding several portions stored together, not of the cooked batch. */
+    val container: Boolean = false,
 ) {
-    /** "about 35% of the batch", or "the rest (about 30%)". */
-    fun percentText() = if (rest) "the rest of it (about $percent% of the batch)" else "about $percent% of the batch"
+    /** "about 35% of the batch", or "the rest (about 30%)"; of a shared container, "about 50% of the container" or "all that's left in it". */
+    fun percentText() = when {
+        container -> if (rest) "all that's left in the container" else "about $percent% of the container"
+        rest -> "the rest of it (about $percent% of the batch)"
+        else -> "about $percent% of the batch"
+    }
 
     /** "take about 310 g" (with a note when the weight is an estimate), or null when the batch has no weight. [weight] formats grams in the person's unit. */
     fun gramsText(weight: (Double) -> String = { "${it.roundToInt()} g" }): String? = grams?.let {
-        (if (rest) "take the rest, about " else "take about ") + weight(it) + if (estimated) " (the batch weight is an estimate)" else ""
+        (if (rest) "take the rest, about " else "take about ") + weight(it) + if (estimated) (if (container) " (the weight is an estimate)" else " (the batch weight is an estimate)") else ""
     }
 
     fun text(weight: (Double) -> String = { "${it.roundToInt()} g" }): String = listOfNotNull(percentText(), gramsText(weight)).joinToString(": ")
@@ -106,7 +112,7 @@ data class BatchShare(
          */
         fun itemFor(entry: PlanEntry, personId: String, inventory: List<InventoryItem>): InventoryItem? {
             val item = Leftovers.containerFor(entry, personId, inventory)
-            return item?.takeIf { it.batch != null }
+            return item?.takeIf { it.batch != null || it.together != null }
         }
 
         /**
@@ -116,6 +122,11 @@ data class BatchShare(
          * be measured.
          */
         fun of(ep: EntryPortions, personId: String, item: InventoryItem, catalog: FoodCatalog): BatchShare? {
+            if (item.together != null) {
+                val servings = ep.portions.firstOrNull { it.attendee.personId == personId }?.attendee?.servings
+                    ?: ep.byServings.firstOrNull { it.personId == personId }?.servings ?: 1.0
+                return Containers.serving(item, personId, servings)
+            }
             val batch = item.batch ?: return null
             val mine = portionGrams(ep, personId, catalog) ?: return null
             val whole = batch.ingredientGrams ?: recipeGrams(ep.recipe, catalog) ?: return null
@@ -153,6 +164,7 @@ data class BatchShare(
             require(item.isLeftover) { "${item.name} isn't a cooked batch; weights go on leftovers" }
             require(totalGrams != null || leftGrams != null) { "give the batch's total weight, what's left, or both" }
             listOf(totalGrams, leftGrams).forEach { g -> require(g == null || g > 0) { "a weight is a number of grams above 0" } }
+            item.together?.let { return weighedTogether(item, it, leftGrams, estimated) }
             val old = item.batch ?: BatchInfo()
             val total = totalGrams ?: old.grams
             var next = old.copy(grams = total, estimated = if (totalGrams != null) estimated else old.estimated)
@@ -169,6 +181,15 @@ data class BatchShare(
                 }
             }
             return listOf(Change.UpsertInventoryItem(out.copy(batch = next)))
+        }
+
+        /** Weighing a shared container: what's in it now, spread over its portions in proportion to what they were. */
+        private fun weighedTogether(item: InventoryItem, parts: List<PackedPortion>, leftGrams: Double?, estimated: Boolean): List<Change> {
+            require(leftGrams != null) { "weigh what's in the container" }
+            val w = Containers.weightsOf(parts)
+            val sum = w.sum()
+            val scaled = parts.mapIndexed { i, p -> p.copy(grams = InventoryItem.roundAmount(leftGrams * w[i] / sum), estimated = estimated) }
+            return listOf(Change.UpsertInventoryItem(Containers.assemble(item, item.id, scaled, item.quantity?.amount ?: scaled.size.toDouble())))
         }
     }
 }

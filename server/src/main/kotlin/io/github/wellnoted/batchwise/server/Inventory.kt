@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.BarcodeProduct
 import io.github.wellnoted.batchwise.core.inventory.BatchShare
+import io.github.wellnoted.batchwise.core.inventory.Containers
 import io.github.wellnoted.batchwise.core.inventory.DrinkProducts
 import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
 import io.github.wellnoted.batchwise.core.inventory.Cookability
@@ -49,6 +50,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 
 // The inventory as the server offers it to agents and clients. The rules live
@@ -155,8 +160,22 @@ fun BatchWiseService.plannedShares(item: InventoryItem, s: Snapshot = snapshot, 
 fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
     val fields = ApiJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject
     val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject
-    val batch = item.batch ?: return JsonObject(fields + status)
+    // Portions stored together: `together` lists them (whose, grams); these add what's in the container now.
+    val together = buildMap<String, JsonElement> {
+        if (item.together == null) return@buildMap
+        Containers.totalGrams(item)?.let { put("containerGrams", JsonPrimitive(BatchShare.roundGrams(it))) }
+        val shares = Containers.shares(item)
+        if (shares.isNotEmpty()) put("containerShares", JsonArray(shares.map { sh ->
+            buildJsonObject {
+                put("personId", sh.personId?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("portions", sh.portions); put("percent", sh.percent)
+                sh.grams?.let { put("grams", it) }
+            }
+        }))
+    }
+    val batch = item.batch ?: return JsonObject(fields + status + together)
     val extra = buildMap<String, JsonElement> {
+        putAll(together)
         if (batch.single) {
             val left = (item.quantity?.amount ?: 1.0).coerceIn(0.0, 1.0)
             put("batchLeftPercent", JsonPrimitive(BatchShare.roundPercent(left)))

@@ -201,6 +201,11 @@ data class InventoryItem(
     val portionGrams: Double? = null,
     /** Leftovers: the batch this came from (its weight, and whether it all sits in this one container), when known. See [io.github.wellnoted.batchwise.core.inventory.BatchShare]. */
     val batch: BatchInfo? = null,
+    /**
+     * Leftovers: several portions stored together in this one container, as they were put in (whose, and what each weighs).
+     * [quantity] is how many are still in it. Null for an ordinary container. See [io.github.wellnoted.batchwise.core.inventory.Containers].
+     */
+    val together: List<io.github.wellnoted.batchwise.core.inventory.PackedPortion>? = null,
     /** The product's barcode, so scanning another one adds to this item. */
     val barcode: String? = null,
     /** A regular: it goes on the shopping list when it's low or out. */

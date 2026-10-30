@@ -15,7 +15,7 @@ object BatchShares {
     /** Uneaten meals planned from [today] on that are eaten from [item], soonest first. [weight] formats grams in the phone's unit. */
     fun planned(store: Store, catalog: AppCatalog, item: InventoryItem, today: IsoDate, weight: (Double) -> String): List<Line> {
         val recipeId = item.recipeId ?: return emptyList()
-        if (item.batch == null) return emptyList()
+        if (item.batch == null && item.together == null) return emptyList()
         val household = store.household() ?: return emptyList()
         val to = IsoDates.plusDays(today, 30)
         val inventory = store.inventory()

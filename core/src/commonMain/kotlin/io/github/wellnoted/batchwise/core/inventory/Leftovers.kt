@@ -78,7 +78,12 @@ object Leftovers {
         for (c in listOf(item) + next) {
             if (need <= 1e-9) break
             val left = c.quantity?.amount ?: 0.0
-            out += if (left - need <= 1e-9) Change.DeleteInventoryItem(c.id) else Change.AdjustInventory(c.id, -need, c.name)
+            // Portions stored together lose the eater's own portion, so what's left in the container stays exact.
+            out += when {
+                left - need <= 1e-9 -> Change.DeleteInventoryItem(c.id)
+                c.together != null && Containers.takesWhole(need) -> Change.UpsertInventoryItem(Containers.afterEating(c, personId, need))
+                else -> Change.AdjustInventory(c.id, -need, c.name)
+            }
             need -= left
             if (c.id == item.id && share == 1.0) break
         }
