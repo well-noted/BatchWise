@@ -235,6 +235,9 @@ object Planning {
         return store.commit("$title: moved to $occasionId", changes)
     }
 
+    /** "Half of the recipe", "A third of the recipe", "75% of the recipe": a part of the whole recipe, for a heading. */
+    fun shareLabel(share: Double): String = shareText(share).replace(" of it", " of the recipe").replaceFirstChar { it.uppercase() }
+
     /** "half of it", "a third of it", "¾ of it": a part of the whole recipe. */
     fun shareText(share: Double): String {
         val fractions = mapOf(0.25 to "a quarter", 1.0 / 3 to "a third", 0.5 to "half", 2.0 / 3 to "two thirds", 0.75 to "three quarters", 1.0 to "all")
