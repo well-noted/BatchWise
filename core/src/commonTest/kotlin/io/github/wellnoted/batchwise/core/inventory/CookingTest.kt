@@ -169,6 +169,17 @@ class CookingTest {
     }
 
     @Test
+    fun aMealForTheCookDayIsBoxedOnlyWhenAskedTo() {
+        // Today's meal is eaten fresh, so nothing is boxed...
+        val fresh = Cooking.cookEntries(listOf("sun-dinner"), "2026-10-25", stocked, catalog)
+        assertTrue(fresh.leftovers.isEmpty())
+        // ...unless the cook is saving it for later.
+        val saved = Cooking.cookEntries(listOf("sun-dinner"), "2026-10-25", stocked, catalog, boxToday = true)
+        assertEquals(setOf("thomas", "ande"), saved.leftovers.mapNotNull { it.personId }.toSet())
+        assertTrue(saved.leftovers.all { it.quantity!!.amount == 1.0 && it.location == StorageLocation.FRIDGE })
+    }
+
+    @Test
     fun aRecipeThatDoesntFreezeStaysInTheFridgeWithAWarning() {
         val noFreeze = burritoBowls.copy(storage = burritoBowls.storage.copy(freezable = false))
         val s = stocked.copy(library = stocked.library.copy(recipes = listOf(noFreeze)))

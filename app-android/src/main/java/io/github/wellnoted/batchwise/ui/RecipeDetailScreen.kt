@@ -100,6 +100,8 @@ import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.Cook
+import io.github.wellnoted.batchwise.data.Store
+import io.github.wellnoted.batchwise.core.cooking.FinishFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -218,6 +220,11 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     )
 }
 
+/** This recipe's planned meals from today to the end of the shown week that aren't cooked yet. */
+private fun openMeals(store: Store, d: DetailModel) =
+    store.planEntries(Dates.today().toString(), d.monday.plusDays(6).toString())
+        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == d.recipe.id && it.cookedOn == null }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecipeDetailScreen(
@@ -243,14 +250,26 @@ fun RecipeDetailScreen(
     val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
     val struck = remember(args.recipeId) { mutableStateListOf<Int>() }
 
-    // Back from Cooking Mode with the recipe finished: lead into the weigh-the-batch dialog below.
-    val finished by CookingFinish.recipeId.collectAsState()
-    LaunchedEffect(finished) {
-        if (finished == args.recipeId) { CookingFinish.recipeId.value = null; weighing = true }
-    }
+    var celebrating by rememberSaveable { mutableStateOf(false) }
+    var eating by rememberSaveable { mutableStateOf(false) }
 
     val model by rememberQuery(args, date, occasion) { loadDetail(args, date, occasion) }
     val m = model
+
+    // Back from Cooking Mode with the recipe finished: a batch gets a cheer and the weigh-the-batch dialog below; one portion asks to eat it now.
+    val finished by CookingFinish.recipeId.collectAsState()
+    LaunchedEffect(finished, m) {
+        if (finished != args.recipeId || m == null) return@LaunchedEffect
+        CookingFinish.recipeId.value = null
+        val open = withContext(Dispatchers.IO) { openMeals(c.store, m) }
+        if (Cook.finishFlow(m.recipe, open) == FinishFlow.EAT_OR_SAVE) eating = true else celebrating = true
+    }
+    fun finishSingle(d: DetailModel, eatNow: Boolean) {
+        scope.launch {
+            val (id, plan) = withContext(Dispatchers.IO) { Cook.cookSingle(c.store, c.catalog, d.recipe, openMeals(c.store, d), Dates.today().toString(), eatNow) }
+            UndoBus.offer("${d.recipe.title}: ${if (eatNow) "eaten" else Cook.madeText(plan)}", id)
+        }
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch(Dispatchers.IO) {
@@ -578,6 +597,11 @@ fun RecipeDetailScreen(
             savedAction = { id, title -> if (id == m.recipe.id) null else "Show $title" to { speaking = false; onVersion(id) } },
         )
         if (startingBatch) StartBatchSheet(m.recipe.process, m.recipe.title, m.recipe.id, onDismiss = { startingBatch = false }) { id -> startingBatch = false; onBatch(id) }
+        if (celebrating) Celebration { celebrating = false; weighing = true }
+        if (eating) EatNowDialog(
+            m.recipe.title, onDismiss = { eating = false },
+            onEat = { eating = false; finishSingle(m, true) }, onSave = { eating = false; finishSingle(m, false) },
+        )
         if (weighing) {
             val byPortion = m.week.isNotEmpty() && m.week.all { it.portion != null }
             val shares = m.week.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->
