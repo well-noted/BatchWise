@@ -93,7 +93,12 @@ object KitchenTimers {
         val at = board.nextAlarmAtMs
         if (at == null) { am.cancel(fire); return }
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(at, open), fire)
+        // An exact alarm needs a permission the system can refuse or the user can revoke; a timer that rings a little late is better than a crash.
+        try {
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(at, open), fire)
+        } catch (e: SecurityException) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire)
+        }
     }
 
     private fun pending(context: Context, action: String, id: String?, flags: Int): PendingIntent {

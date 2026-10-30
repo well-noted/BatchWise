@@ -13,6 +13,9 @@
 
     <!-- Kitchen timers: ring and buzz when time is up, and come back after a reboot. The alarm itself is an alarm clock, which needs no exact-alarm permission. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Kitchen timers ring on time: USE_EXACT_ALARM is granted to timer apps on Android 13+, SCHEDULE_EXACT_ALARM covers Android 12. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Speak to the assistant from a recipe or prep session; asked for the first time the mic is used. -->
