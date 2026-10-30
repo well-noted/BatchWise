@@ -55,6 +55,8 @@ enum class Destination(val route: String, val label: String, val icon: ImageVect
 
 private object Routes {
     const val SETUP = "setup"
+    const val WIZARD = "welcome?rerun={rerun}"
+    fun wizard(rerun: Boolean) = "welcome?rerun=${if (rerun) "1" else ""}"
     const val SETTINGS = "settings"
     const val PREFERENCES = "settings/preferences/{person}"
     fun preferences(personId: String) = "settings/preferences/${Uri.encode(personId)}"
@@ -109,7 +111,12 @@ fun BatchWiseApp() {
     val c = appContainer()
     val context = LocalContext.current
     val hasHousehold by rememberQuery { store.household()?.people?.isNotEmpty() == true }
+    // The setup wizard shows once on a new install, never over an upgrade that already has data.
+    val wizardWanted by rememberQuery { io.github.wellnoted.batchwise.data.FirstRun.decide(store) }
     val ready = hasHousehold ?: return Loading()
+    val showWizard = wizardWanted ?: return Loading()
+    // Chosen once: the household appearing partway through setup must not move the app off the wizard.
+    val start = remember { if (showWizard) Routes.wizard(false) else if (ready) Destination.Day.route else Routes.SETUP }
 
     val nav = rememberNavController()
     val back by nav.currentBackStackEntryAsState()
@@ -175,6 +182,7 @@ fun BatchWiseApp() {
             accessibility = { nav.navigate(Routes.ACCESSIBILITY) },
             balancing = { nav.navigate(Routes.balancing(it)) },
             water = { nav.navigate(Routes.water(it)) },
+            setupAgain = { nav.navigate(Routes.wizard(true)) },
         )
     }
 
@@ -204,7 +212,14 @@ fun BatchWiseApp() {
        Column(Modifier.padding(padding)) {
         // Timers running anywhere show here, on every screen.
         RunningTimersStrip()
-        NavHost(nav, startDestination = if (ready) Destination.Day.route else Routes.SETUP, modifier = Modifier.weight(1f)) {
+        NavHost(nav, startDestination = start, modifier = Modifier.weight(1f)) {
+            composable(Routes.WIZARD) { e ->
+                val rerun = e.arg("rerun") != null
+                SetupWizard(rerun, onExit = {
+                    if (rerun) nav.popBackStack()
+                    else nav.navigate(Destination.Day.route) { popUpTo(Routes.WIZARD) { inclusive = true } }
+                })
+            }
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {
                     nav.navigate(Routes.IMPORT) { popUpTo(Routes.SETUP) { inclusive = true } }
