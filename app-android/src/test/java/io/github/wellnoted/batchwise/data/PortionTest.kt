@@ -69,12 +69,15 @@ class PortionTest {
         fun kcal() = PlanView.build(store, catalog, monday, monday).plannedOn("a", monday).kcal
         val before = kcal()
 
-        val lines = Planning.portionLines(store, catalog, entry, "a")!!
+        val portion = Planning.portionLines(store, catalog, entry, "a")!!
+        val lines = portion.lines
+        assertEquals(before, portion.baseKcal, 0.5)
+        assertEquals(before, lines.sumOf { it.kcal }, 1.0)
         val banana = lines.single { it.name == "Banana" }
         val one = 118 * 0.89 // a medium banana in the test foods
         val undo = Planning.setPortion(store, catalog, entry, "a", 1.0, mapOf(banana.key to banana.planned!!.copy(amount = banana.planned!!.amount + 1)), "Bowl")
         assertEquals(before + one, kcal(), 2.0, "one banana more, the chicken as planned")
-        assertEquals(banana.planned!!.amount + 1, Planning.portionLines(store, catalog, store.planEntry(entry.id)!!, "a")!!.single { it.name == "Banana" }.had!!.amount)
+        assertEquals(banana.planned!!.amount + 1, Planning.portionLines(store, catalog, store.planEntry(entry.id)!!, "a")!!.lines.single { it.name == "Banana" }.had!!.amount)
 
         store.undo(undo!!)
         assertEquals(before, kcal(), 0.5)

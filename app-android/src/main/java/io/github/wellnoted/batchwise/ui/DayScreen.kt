@@ -376,12 +376,12 @@ private fun MealCard(
     if (portioning && personId != null) {
         val c = appContainer()
         // The portion line by line, for changing one thing.
-        val lines by androidx.compose.runtime.produceState<List<Planning.PortionLine>?>(null, e.entry, personId) {
+        val lines by androidx.compose.runtime.produceState<Planning.PortionLines?>(null, e.entry, personId) {
             value = withContext(Dispatchers.IO) { Planning.portionLines(c.store, c.catalog, e.entry, personId) }
         }
         val whole by androidx.compose.runtime.produceState<Double?>(null, e.entry) { value = withContext(Dispatchers.IO) { Planning.wholeRecipeKcal(c.store, c.catalog, e.entry) } }
         PortionDialog(
-            e.title, scale ?: 1.0, personId.let(e::kcalFor), lines, if (imperial) WeightUnits.OUNCES else WeightUnits.GRAMS, share, whole,
+            e.title, scale ?: 1.0, lines, if (imperial) WeightUnits.OUNCES else WeightUnits.GRAMS, share, whole, personId.let(e::kcalFor),
             onDismiss = { portioning = false },
         ) { edit -> portioning = false; onPortion(edit) }
     }
@@ -472,109 +472,6 @@ private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: Plan
                 Text(DrinkCounts.text(had), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = { onCount(d, had + 1) }, enabled = had + 1 <= 100) { Icon(Icons.Outlined.Add, "One more") }
             }
-        }
-    }
-}
-
-/** What the portion dialog saves: the portion as a multiple, single-ingredient amounts (null leaves them), and a share of the whole recipe (null leaves it, 0 goes back to a sized portion). */
-data class PortionEdit(val scale: Double, val amounts: Map<String, io.github.wellnoted.batchwise.core.units.Quantity>?, val share: Double?)
-
-/**
- * One sheet for how much of a meal someone has or had. The main thing is a stepper with the
- * calories under it; the other ways (a fixed part of the whole recipe, one ingredient) are a tap
- * away and closed until asked for. Amounts are shown and typed in the chosen unit system and saved
- * in each line's own unit. A part of the recipe is not sized to any calories: the day counts what it holds.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-private fun PortionDialog(
-    title: String, scale: Double, kcal: Int?, lines: List<Planning.PortionLine>?, units: WeightUnits, share: Double?, wholeKcal: Double?,
-    onDismiss: () -> Unit, onSave: (PortionEdit) -> Unit,
-) {
-    var s by remember { mutableStateOf(scale) }
-    var ofWhole by remember { mutableStateOf(share != null) }
-    var part by remember { mutableStateOf(share ?: 0.5) }
-    var oneThing by remember { mutableStateOf(false) }
-    // What they had of single lines, as typed in the chosen units; blank keeps the portion's amount.
-    val typed = remember(lines, units) {
-        androidx.compose.runtime.mutableStateMapOf<String, String>().apply {
-            lines?.forEach { l -> l.had?.let { put(l.key, io.github.wellnoted.batchwise.core.inventory.InventoryStock.fmt(Measures.toEntry(it, units).amount)) } }
-        }
-    }
-    // Calories for one portion, from what's shown now.
-    val perPortion = if (share == null) kcal?.let { it / scale } else null
-    val live = if (ofWhole) wholeKcal?.let { it * part * s } else perPortion?.let { it * s }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                    onClick = { if (ofWhole) part = (part - 0.125).coerceAtLeast(0.125) else s = (s - 0.25).coerceAtLeast(0.25) },
-                    enabled = if (ofWhole) part > 0.125 else s > 0.25,
-                ) { Icon(Icons.Outlined.Remove, "Less") }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        if (ofWhole) Planning.shareLabel(part) else AmountFormat.number(s, true) + "×",
-                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold,
-                    )
-                    live?.let { Text("about ${"%,d".format(Math.round(it))} kcal", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-                OutlinedButton(onClick = { if (ofWhole) part = (part + 0.125).coerceAtMost(20.0) else s += 0.25 }) { Icon(Icons.Outlined.Add, "More") }
-            }
-            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (ofWhole) listOf(0.5 to "Half", 1.0 / 3 to "A third", 0.25 to "A quarter", 1.0 to "All").forEach { (x, label) ->
-                    androidx.compose.material3.FilterChip(Math.abs(part - x) < 0.005, { part = x }, label = { Text(label) })
-                } else listOf(0.5, 1.0, 1.5, 2.0).forEach { x ->
-                    androidx.compose.material3.FilterChip(Math.abs(s - x) < 0.01, { s = x }, label = { Text(Planning.portionChip(x) + "×") })
-                }
-            }
-            Text(
-                if (ofWhole) "A fixed share of the whole recipe, not sized to your calories. The day counts what it holds."
-                else "Sized to your calories.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = { ofWhole = !ofWhole }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                Text(if (ofWhole) "Size to my calories instead" else "Split the recipe instead")
-            }
-            val measured = lines.orEmpty().filter { it.planned != null }
-            if (measured.isNotEmpty() && !ofWhole) {
-                Row(Modifier.fillMaxWidth().clickable { oneThing = !oneThing }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Change one ingredient", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    Icon(if (oneThing) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
-                }
-                if (oneThing) {
-                    Text("What you had in total, where it differs (4 eggs where it says 3).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    measured.forEach { l ->
-                        val planned = l.planned!!
-                        val shown = Measures.toEntry(planned, units)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text(l.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("planned " + Measures.amount(planned, units), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            androidx.compose.material3.OutlinedTextField(
-                                typed[l.key].orEmpty(), { typed[l.key] = it }, Modifier.width(104.dp), singleLine = true,
-                                placeholder = { Text(io.github.wellnoted.batchwise.core.inventory.InventoryStock.fmt(shown.amount)) },
-                                suffix = { Text(shown.unit.symbol) },
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
-                            )
-                        }
-                    }
-                }
-            }
-            androidx.compose.material3.Button(
-                onClick = {
-                    // Only lines typed in count. They're typed in the chosen units and saved in the line's own.
-                    val amounts = if (lines == null || ofWhole) null else lines.filter { it.planned != null }.mapNotNull { l ->
-                        typed[l.key]?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it >= 0 }?.let { l.key to Measures.fromEntry(it, l.planned!!.unit, units) }
-                    }.toMap()
-                    onSave(PortionEdit(s, amounts, if (ofWhole) part else if (share != null) 0.0 else null))
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Save") }
         }
     }
 }
