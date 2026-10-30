@@ -177,6 +177,11 @@ data class InventoryItem(
     /** How many units (2 CAN, 1 ITEM, 3 containers), or a measured amount. Null when nobody counted. */
     val quantity: Quantity? = null,
     val location: StorageLocation = StorageLocation.PANTRY,
+    /**
+     * The storage area it sits in (see [StorageArea]). Null means the default area of its [location], which is
+     * what old data and older phones write. [location] is always the area's type; it drives use-by estimates and freezing.
+     */
+    val areaId: String? = null,
     /** A use-by date someone gave: printed on the pack, or a correction. It overrides the estimate. */
     val expires: IsoDate? = null,
     /** Set for batch-cook leftovers: the recipe this container came from. */
@@ -299,6 +304,11 @@ data class Household(
      * audited and undoable. Only a household device can switch it.
      */
     val autoApprove: Boolean = false,
+    /**
+     * The household's named storage areas. Empty means nobody has made any yet: the four default areas apply
+     * (see [StorageAreas.list]), and the first change to the list writes them out together with the new one.
+     */
+    val storageAreas: List<StorageArea> = emptyList(),
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 

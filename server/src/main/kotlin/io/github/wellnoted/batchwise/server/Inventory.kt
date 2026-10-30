@@ -9,6 +9,8 @@ import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageArea
+import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.BarcodeProduct
@@ -158,7 +160,12 @@ fun BatchWiseService.plannedShares(item: InventoryItem, s: Snapshot = snapshot, 
 
 /** The item's own fields plus its [ItemStatus], flat, the way agents read it best. A cooked batch also carries `batchLeft` and `plannedShares`. */
 fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
-    val fields = ApiJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject
+    val area = StorageAreas.areaOf(s.data.household, item)
+    // The item's own fields, with its area spelled out (an item with no area of its own sits in its type's default one).
+    val fields = JsonObject(
+        ApiJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject + ("areaId" to JsonPrimitive(area.id)) +
+            ("area" to buildJsonObject { put("id", area.id); put("name", area.name) }),
+    )
     val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject
     // Portions stored together: `together` lists them (whose, grams); these add what's in the container now.
     val together = buildMap<String, JsonElement> {
@@ -202,11 +209,16 @@ suspend fun BatchWiseService.weighBatch(p: Principal, id: String, totalGrams: Do
  * should be used within that many days (or is past it); out-of-stock items
  * are left out unless [includeOut].
  */
-fun BatchWiseService.inventoryView(location: StorageLocation? = null, withinDays: Int? = null, includeOut: Boolean = true): List<JsonObject> {
+fun BatchWiseService.inventoryView(
+    location: StorageLocation? = null, withinDays: Int? = null, includeOut: Boolean = true, area: String? = null,
+): List<JsonObject> {
     val s = snapshot
     val today = today()
+    val areas = StorageAreas.list(s.data.household)
+    val only = area?.let { resolveArea(it, s) }
     return s.data.inventory
         .filter { location == null || it.location == location }
+        .filter { only == null || StorageAreas.areaOf(areas, it).id == only.id }
         .filter { includeOut && withinDays == null || it.level != StockLevel.OUT }
         .map { it to itemStatus(it, s, today) }
         .filter { (_, st) -> withinDays == null || st.daysLeft != null && st.daysLeft <= withinDays }
@@ -239,9 +251,18 @@ suspend fun BatchWiseService.setInventoryLevels(p: Principal, levels: List<Pair<
  * that already holds the same thing (same food or leftover batch, counted the
  * same way) join it.
  */
-suspend fun BatchWiseService.moveInventory(p: Principal, id: String, to: StorageLocation, count: Double? = null): SubmitResult {
+suspend fun BatchWiseService.moveInventory(p: Principal, id: String, to: StorageLocation?, count: Double? = null, area: String? = null): SubmitResult {
     val s = snapshot
     val item = inventoryItem(id, s)
+    val areas = StorageAreas.list(s.data.household)
+    // Where it goes: the named area (whose type says fridge, freezer…), or the only area of the location asked for.
+    val target = when {
+        area != null -> resolveArea(area, s).also { a -> require(to == null || a.type == to) { "${a.name} is a ${a.type.name.lowercase()} area, not a ${to!!.name.lowercase()} one" } }
+        to != null -> areaFor(to, null, s)
+        else -> throw IllegalArgumentException("say where it goes: to (fridge, freezer, pantry, other) or area")
+    }
+    val to = target.type
+    val here = StorageAreas.areaOf(areas, item)
     val amount = item.quantity?.amount
     val partial = count != null && amount != null && count < amount - 1e-9
     if (count != null) {
@@ -249,17 +270,18 @@ suspend fun BatchWiseService.moveInventory(p: Principal, id: String, to: Storage
         require(amount != null) { "${item.name} isn't counted, so it moves as a whole: leave count out" }
         require(count <= amount + 1e-9) { "there ${if (amount == 1.0) "is" else "are"} only ${InventoryStock.fmt(amount)} of ${item.name}" }
     }
-    require(partial || item.location != to) { "${item.name} is already in the ${to.name.lowercase()}" }
+    require(partial || here.id != target.id) { "${item.name} is already in " + if (target.id == StorageAreas.defaultId(to)) "the ${to.name.lowercase()}" else target.name }
     val newId = if (!partial) null else {
         val same = s.data.inventory.firstOrNull { other ->
-            other.id != item.id && other.location == to && other.quantity?.unit == item.quantity?.unit &&
+            other.id != item.id && other.location == to && StorageAreas.areaOf(areas, other).id == target.id && other.quantity?.unit == item.quantity?.unit &&
                 (item.isLeftover && other.recipeId == item.recipeId && other.personId == item.personId ||
                     !item.isLeftover && !other.isLeftover && other.foodId != null && other.foodId == item.foodId)
         }
-        same?.id ?: generateSequence(1) { it + 1 }.map { n -> "${item.id}-${to.name.lowercase()}" + if (n == 1) "" else "-$n" }
+        val place = if (target.id == StorageAreas.defaultId(to)) to.name.lowercase() else target.id.removePrefix("area-")
+        same?.id ?: generateSequence(1) { it + 1 }.map { n -> "${item.id}-$place" + if (n == 1) "" else "-$n" }
             .first { candidate -> s.data.inventory.none { it.id == candidate } }
     }
-    val change = Change.MoveInventory(id, to, today(), count?.takeIf { partial }, newId, item.name)
+    val change = Change.MoveInventory(id, to, today(), count?.takeIf { partial }, newId, item.name, area = target.id)
     return submit(p, change.describe(), listOf(change))
 }
 
@@ -292,6 +314,10 @@ suspend fun BatchWiseService.saveInventoryItems(p: Principal, items: List<Invent
         require(raw.name.isNotBlank()) { "every item needs a name" }
         listOfNotNull(raw.expires, raw.added, raw.opened, raw.storedOn, raw.checked).forEach(::requireIsoDate)
         raw.foodId?.let { require(catalog.food(it) != null) { "no food '$it' for '${raw.name}'; search_foods or add_food first" } }
+        raw.areaId?.let { ref ->
+            val a = resolveArea(ref, s)
+            require(a.type == raw.location) { "${a.name} is a ${a.type.name.lowercase()} area, but '${raw.name}' is set to ${raw.location.name.lowercase()}" }
+        }
         val dated = if (raw.id !in existing && raw.added == null) raw.copy(added = today) else raw
         Change.UpsertInventoryItem(InventoryMatching.linked(dated.copy(name = dated.name.trim()), matcher))
     }
@@ -373,7 +399,7 @@ suspend fun BatchWiseService.addPurchases(p: Principal, purchases: List<Purchase
     }
     val catalog = CompositeCatalog(listOf(MapFoodCatalog(newFoods.values), catalog(s)))
     val changes = newFoods.values.map { Change.UpsertFood(it) } + newDrinks.values.map { it.recipe }.distinctBy { it.id }.filter { r -> s.library.recipes.none { it.id == r.id } }.map { Change.UpsertRecipe(it) } +
-        Purchases.changes(resolved, s.data.inventory, catalog, today, { newInventoryId() }, s.data.ingredientMatches)
+        Purchases.changes(resolved, s.data.inventory, catalog, today, { newInventoryId() }, s.data.ingredientMatches, StorageAreas.list(s.data.household))
     val after = changes.fold(s) { acc, c -> c.apply(acc) }
     val touched = changes.mapNotNull {
         when (it) {
@@ -463,6 +489,8 @@ data class CookBody(
     /** For an unplanned recipe: portions boxed for later. */
     val leftovers: Int = 0,
     @SerialName("leftover_location") val leftoverLocation: String? = null,
+    /** A storage area (id or name) for the boxed leftovers whose type matches it; others go in their type's default area. */
+    @SerialName("leftover_area") val leftoverArea: String? = null,
     /** When it was cooked (default today). */
     val date: String? = null,
     /** Recipe id → weight of the finished batch in grams, to size each container. */
@@ -494,7 +522,10 @@ suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
     val (plan: CookPlan, summary) = when {
         body.recipeId != null -> {
             val recipe = recipe(body.recipeId)
-            val where = body.leftoverLocation?.let { StorageLocation.valueOf(it.uppercase()) } ?: StorageLocation.FRIDGE
+            val chosen = body.leftoverArea?.let { resolveArea(it, s) }
+            val named = body.leftoverLocation?.let { StorageLocation.valueOf(it.uppercase()) }
+            require(chosen == null || named == null || chosen.type == named) { "${chosen!!.name} is a ${chosen.type.name.lowercase()} area, not a ${named!!.name.lowercase()} one" }
+            val where = chosen?.type ?: named ?: StorageLocation.FRIDGE
             Cooking.cookRecipe(recipe, body.servings ?: recipe.servings, on, s, catalog, body.leftovers.coerceAtLeast(0), where, recipe.id in body.wholeDish, body.cookedGrams[recipe.id]) to "Cooked ${recipe.title}"
         }
         body.entryIds.isNotEmpty() || body.recipeIds.isNotEmpty() -> {
@@ -511,11 +542,21 @@ suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
         }
         else -> throw IllegalArgumentException("give entry_ids (planned meals), recipe_ids with from/to, or recipe_id")
     }
-    val result = if (body.apply && plan.changes.isNotEmpty()) submit(p, summary, plan.changes) else null
+    // Boxed leftovers go in the area asked for (when their type matches), else the default area of their type.
+    val area = body.leftoverArea?.let { resolveArea(it, s) }
+    val placed = if (area == null) plan.changes else plan.changes.map { c ->
+        if (c is Change.UpsertInventoryItem && c.item.isLeftover && c.item.areaId == null && c.item.location == area.type && s.data.inventory.none { it.id == c.item.id }) {
+            c.copy(item = c.item.copy(areaId = area.id))
+        } else c
+    }
+    val leftoverNotes = if (area != null && plan.leftovers.any { it.location != area.type }) {
+        listOf("${area.name} is a ${area.type.name.lowercase()} area: leftovers that went in the ${if (area.type == StorageLocation.FRIDGE) "freezer" else "fridge"} are in its default area; move_inventory puts them elsewhere.")
+    } else emptyList()
+    val result = if (body.apply && placed.isNotEmpty()) submit(p, summary, placed) else null
     return CookResult(
-        plan.used, plan.notTracked, plan.leftovers, plan.notes,
+        plan.used, plan.notTracked, plan.leftovers.map { l -> placed.firstNotNullOfOrNull { (it as? Change.UpsertInventoryItem)?.item?.takeIf { i -> i.id == l.id } } ?: l }, plan.notes + leftoverNotes,
         status = result?.status ?: if (plan.changes.isEmpty()) "nothing to do" else "preview",
-        changes = plan.changes.map { it.describe() }, result = result,
+        changes = placed.map { it.describe() }, result = result,
     )
 }
 

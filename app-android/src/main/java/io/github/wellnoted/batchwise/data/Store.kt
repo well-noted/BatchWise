@@ -263,7 +263,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
-            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetAutoApprove -> Unit
+            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetAutoApprove,
+            is Change.UpsertStorageArea, is Change.DeleteStorageArea, is Change.SetStorageAreas -> Unit
             is Change.SetRecipeImage -> imageIds += c.recipeId
         }
         recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
@@ -574,6 +575,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /** Kept until the household changes: nearly every screen reads it. */
     fun household(): Household? = householdRow.get()
+
+    /** The household's storage areas (the four built-in ones until it makes its own). */
+    fun storageAreas(): List<io.github.wellnoted.batchwise.core.household.StorageArea> =
+        io.github.wellnoted.batchwise.core.household.StorageAreas.list(household() ?: Household())
 
     // ---- Plan ----
 

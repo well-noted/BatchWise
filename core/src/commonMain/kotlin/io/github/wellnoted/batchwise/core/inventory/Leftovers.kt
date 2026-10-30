@@ -5,6 +5,8 @@ import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.StorageArea
+import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.state.Change
@@ -16,19 +18,19 @@ object Leftovers {
     /**
      * The container [personId] eats [entry] from: a leftover entry's own item,
      * or for a meal cooked ahead, their container of that recipe (their own
-     * before anyone's, the fridge before the freezer, oldest first). Null for
+     * before anyone's, the fridge before the freezer, oldest first, then by area name). Null for
      * a meal eaten fresh.
      */
-    fun containerFor(entry: PlanEntry, personId: String, inventory: List<InventoryItem>): InventoryItem? = when (val src = entry.source) {
+    fun containerFor(entry: PlanEntry, personId: String, inventory: List<InventoryItem>, areas: List<StorageArea> = emptyList()): InventoryItem? = when (val src = entry.source) {
         is MealSource.Leftover -> inventory.firstOrNull { it.id == src.inventoryItemId }
-        is MealSource.FromRecipe -> if (!entry.fromContainer) null else candidates(src.recipeId, personId, inventory).firstOrNull()
+        is MealSource.FromRecipe -> if (!entry.fromContainer) null else candidates(src.recipeId, personId, inventory, areas).firstOrNull()
         else -> null
     }
 
     /** [personId]'s containers of [recipeId] in the order they're eaten from: their own first, the fridge before the freezer, oldest first. */
-    fun candidates(recipeId: String, personId: String, inventory: List<InventoryItem>) =
+    fun candidates(recipeId: String, personId: String, inventory: List<InventoryItem>, areas: List<StorageArea> = emptyList()) =
         inventory.filter { it.recipeId == recipeId && (it.personId == personId || it.personId == null) && (it.quantity?.amount ?: 0.0) > 0 }
-            .sortedWith(compareBy<InventoryItem>({ it.personId == null }, { it.location == StorageLocation.FREEZER }, { it.added ?: "" }, { it.id }))
+            .sortedWith(compareBy<InventoryItem>({ it.personId == null }, { it.location == StorageLocation.FREEZER }, { it.added ?: "" }, { item -> if (areas.isEmpty()) "" else StorageAreas.areaOf(areas, item).name.lowercase() }, { it.id }))
 
     /**
      * What marking [entry] eaten by [personId] (or not, with [eaten] false)
@@ -65,14 +67,15 @@ object Leftovers {
         val made = listOf(mark) + cook
         val was = s.data.eaten.any { it.entryId == entry.id && it.personId == personId }
         if (was == eaten) return made
-        val item = containerFor(entry, personId, s.data.inventory)
+        val areas = StorageAreas.list(s.data.household)
+        val item = containerFor(entry, personId, s.data.inventory, areas)
             ?: if (!eaten) unmarkTarget(entry, personId, s.data.inventory) else null
         item ?: return made
         if (item.batch?.single == true) return made + singleEaten(entry, personId, eaten, item, s, catalog, share)
         val servings = (entry.attendees.firstOrNull { it.personId == personId }?.servings ?: 1.0) * containerShare(share)
         if (!eaten) return made + Change.AdjustInventory(item.id, servings, item.name)
         // Their own containers in eating order, starting with this one, while the serving needs more.
-        val next = (entry.source as? MealSource.FromRecipe)?.let { candidates(it.recipeId, personId, s.data.inventory) }.orEmpty().filter { it.id != item.id }
+        val next = (entry.source as? MealSource.FromRecipe)?.let { candidates(it.recipeId, personId, s.data.inventory, areas) }.orEmpty().filter { it.id != item.id }
         var need = servings
         val out = mutableListOf<Change>()
         for (c in listOf(item) + next) {

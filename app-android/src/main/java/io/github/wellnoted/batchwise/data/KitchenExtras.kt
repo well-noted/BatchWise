@@ -105,7 +105,7 @@ object Barcodes {
         val size = purchase.unitSize ?: product?.unitSize ?: code?.let { c -> store.inventory().firstOrNull { it.barcode == c }?.unitSize }
         val p = Kitchen.byWeight(purchase.copy(foodId = foodId, unitSize = size), catalog, matches, newFood ?: existing)
         return listOfNotNull(newFood?.let { Change.UpsertFood(it) }, newDrink?.let { Change.UpsertRecipe(it) }) +
-            Purchases.changes(listOf(p), store.inventory(), catalog, today, Kitchen::newId, matches)
+            Purchases.changes(listOf(p), store.inventory(), catalog, today, Kitchen::newId, matches, store.storageAreas())
     }
 }
 

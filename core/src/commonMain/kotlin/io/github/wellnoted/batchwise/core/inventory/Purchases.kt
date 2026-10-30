@@ -4,6 +4,8 @@ import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageArea
+import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
@@ -25,6 +27,8 @@ data class Purchase(
     val unitSize: Quantity? = null,
     /** Where it goes; null picks the usual place for its kind of food. */
     val location: StorageLocation? = null,
+    /** The storage area it goes in (an id), whose type is [location]. Null: the default area of the location. */
+    val areaId: String? = null,
     /** A use-by printed on the pack, if someone read it out. Never asked for. */
     val expires: IsoDate? = null,
     val barcode: String? = null,
@@ -54,6 +58,7 @@ object Purchases {
         on: IsoDate,
         newId: () -> String,
         matches: Map<String, String> = emptyMap(),
+        areas: List<StorageArea> = StorageAreas.DEFAULTS,
     ): List<Change> {
         requireIsoDate(on)
         val changes = mutableListOf<Change>()
@@ -72,6 +77,7 @@ object Purchases {
             val keeps = (ShelfLife.keepDays(ShelfLife.categoryFor(draft, food), food, null).at(location) ?: 0) >= MERGE_KEEP_DAYS
             val same = (inventory + added).firstOrNull { item ->
                 !item.isLeftover && item.process == null && item.location == location && item.quantity?.unit == quantity.unit &&
+                    (p.areaId == null || StorageAreas.areaOf(areas, item).id == p.areaId) &&
                     (p.barcode != null && item.barcode == p.barcode ||
                         p.barcode == null && (foodId != null && InventoryStock.foodIdOf(item, matches) == foodId ||
                             foodId == null && InventoryStock.nameKey(item.name) == InventoryStock.nameKey(p.name))) &&
@@ -84,7 +90,7 @@ object Purchases {
                 continue
             }
             val restock = inventory.any { it.restock && (foodId != null && InventoryStock.foodIdOf(it, matches) == foodId || InventoryStock.nameKey(it.name) == InventoryStock.nameKey(p.name)) }
-            val item = draft.copy(id = newId(), location = location, restock = restock)
+            val item = draft.copy(id = newId(), location = location, areaId = p.areaId, restock = restock)
             added += item
             changes += Change.UpsertInventoryItem(item)
         }
