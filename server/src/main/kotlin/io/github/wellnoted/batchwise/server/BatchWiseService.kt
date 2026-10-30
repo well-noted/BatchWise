@@ -178,6 +178,8 @@ data class PortionView(
     val normalTargetKcal: Double? = null,
     /** Set when calorie balancing moved this person's target: by how much and why, in words. */
     val balancing: String? = null,
+    /** Set when this person has a fixed share of the whole recipe (mode `share`): not sized to a target, so the day may end over. */
+    val share: Double? = null,
 )
 
 /** One ingredient of a person's portion. */
@@ -263,6 +265,8 @@ data class CreatePlanBody(
     /** Person id → the occasions they eat. */
     val people: Map<String, List<String>> = emptyMap(),
     @SerialName("portions_per_cook") val portionsPerCook: Int = 3,
+    /** `once`: each pick is a single cook for one day, whatever [portionsPerCook] says. `spread`: spread over [portionsPerCook] days. */
+    val batch: String? = null,
     @SerialName("keep_existing") val keepExisting: Boolean = true,
     @SerialName("favorites_first") val favoritesFirst: Boolean = true,
     @SerialName("max_prep_minutes") val maxPrepMinutes: Int? = null,
@@ -287,7 +291,9 @@ data class CreatePlanBody(
         require(occasions.isNotEmpty()) { "occasions is empty" }
         require(people.isNotEmpty()) { "people is empty: give each person's occasions, e.g. {\"thomas\": [\"lunch\", \"dinner\"]}" }
         require(portionsPerCook in 1..7) { "portions_per_cook is 1 to 7" }
-        return PlanRequest(range, occasions, people, portionsPerCook, keepExisting, favoritesFirst, maxPrepMinutes, seed, useInventory, useLeftovers)
+        require(batch == null || batch == "once" || batch == "spread") { "batch is once or spread" }
+        val perCook = if (batch == "once") 1 else portionsPerCook
+        return PlanRequest(range, occasions, people, perCook, keepExisting, favoritesFirst, maxPrepMinutes, seed, useInventory, useLeftovers)
     }
 
     companion object {
@@ -871,7 +877,7 @@ class BatchWiseService(
     }
 
     internal fun calculator(s: Snapshot = snapshot) =
-        PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s))
+        PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog(s), plan = s.data.plan)
 
     // ---- Products ----
 
@@ -1087,13 +1093,14 @@ class BatchWiseService(
         val problems = mutableListOf<PlanProblem>()
         val entry = PlanEntry("preview", requireIsoDate(date), occasionId, MealSource.FromRecipe(recipeId), personIds.map { Attendee(it) })
         recipe(recipeId)
-        return plateCalculator().portions(entry, problems) to problems
+        // A preview isn't in the plan: it's sized to the occasion's whole target, not shared with meals already there.
+        return plateCalculator(withPlan = false).portions(entry, problems) to problems
     }
 
     fun portionViews(ep: EntryPortions): List<PortionView> = ep.portions.map { p ->
         val rounded = p.rounded()
-        val normal = calculator().targetFor(p.attendee.personId, ep.entry.date, ep.entry.occasionId)?.kcal
-        val moved = normal != null && kotlin.math.abs(normal - p.target.kcal) >= io.github.wellnoted.batchwise.core.planning.Balancing.SHOW_FROM_KCAL
+        val normal = calculator().targetFor(ep.entry, p.attendee.personId)?.kcal
+        val moved = p.attendee.share == null && normal != null && kotlin.math.abs(normal - p.target.kcal) >= io.github.wellnoted.batchwise.core.planning.Balancing.SHOW_FROM_KCAL
         val lines = rounded.lines.mapIndexed { i, l ->
             PortionLine(
                 i, l.name, l.quantity?.amount, l.quantity?.unit?.name,
@@ -1106,8 +1113,9 @@ class BatchWiseService(
             targetKcal = p.target.kcal * p.attendee.servings,
             kcal = rounded.nutrients.kcal, proteinG = rounded.nutrients.proteinG,
             carbsG = rounded.nutrients.carbsTotalG, fatG = rounded.nutrients.fatG,
-            mode = p.solution.mode.name.lowercase(),
+            mode = if (p.attendee.share != null) "share" else p.solution.mode.name.lowercase(),
             ingredients = lines.map { it.text },
+            share = p.attendee.share,
             basis = p.solution.basis.basis.name.lowercase(),
             basisReason = p.solution.basis.reason,
             lines = lines,
@@ -1130,6 +1138,7 @@ class BatchWiseService(
             mode = "servings",
             ingredients = lines.map { it.text },
             lines = lines,
+            share = a.share,
         )
     }
 
@@ -1140,17 +1149,25 @@ class BatchWiseService(
      * Ingredients not named keep what was recorded for them; an empty list
      * clears every recorded amount. Returns their portion as it now stands.
      */
-    suspend fun setPortion(principal: Principal, entryId: String, personId: String, scale: Double?, amounts: List<Pair<String, Quantity>>?): PortionResult {
+    suspend fun setPortion(principal: Principal, entryId: String, personId: String, scale: Double?, amounts: List<Pair<String, Quantity>>?, share: Double? = null): PortionResult {
         val entry = snapshot.data.plan.firstOrNull { it.id == entryId } ?: throw NotFoundException("planned meal $entryId; get_plan lists the ids")
         val attendee = entry.attendees.firstOrNull { it.personId == personId }
             ?: throw IllegalArgumentException("$personId isn't at that meal (${entry.attendees.joinToString { it.personId }} are)")
-        require(scale != null || amounts != null) { "give scale, amounts or both" }
+        require(scale != null || amounts != null || share != null) { "give scale, amounts, share or a combination" }
+        share?.let { require(it >= 0 && it <= 20) { "share is the part of the whole recipe they had (0.5 is half of it), or 0 to go back to a portion sized to their targets" } }
         scale?.let { require(it > 0 && it <= 10) { "scale is a number above 0 (1 is the planned portion)" } }
         val recipe = (entry.source as? MealSource.FromRecipe)?.let { recipe(it.recipeId) }
         val changes = mutableListOf<Change>()
         var updated = entry
-        if (scale != null && scale != attendee.servings) {
-            updated = updated.copy(attendees = updated.attendees.map { if (it.personId == personId) it.copy(servings = scale) else it })
+        val newShare = share?.takeIf { it > 0 }
+        if (share != null) require(recipe != null) { "only a meal cooked from a recipe can be a share of it" }
+        val shareChanged = share != null && newShare != attendee.share
+        if ((scale != null && scale != attendee.servings) || shareChanged) {
+            updated = updated.copy(
+                attendees = updated.attendees.map {
+                    if (it.personId != personId) it else it.copy(servings = scale ?: it.servings, share = if (share != null) newShare else it.share)
+                },
+            )
             changes += Change.UpsertPlanEntry(updated)
         }
         if (amounts != null) {

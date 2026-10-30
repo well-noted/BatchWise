@@ -190,8 +190,11 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Dates are ISO yyyy-MM-dd. Occasions are ids from the person's day template (get_household lists them), such as breakfast, lunch, dinner, snack1. You can also use a new id for an extra meal.
 - Portions are computed per person from their calorie and macro targets. Never hand-scale recipes; ask get_recipe with people=… instead.
 - Calorie balancing (set_balancing, off unless a person turns it on): a day someone went over or under is evened out over the coming days by making only their portions smaller or bigger, never the recipes or batches. A meal from a box is then a smaller or bigger share of it, and the rest stays as leftovers. get_recipe says when a portion is balanced. If set_balancing or get_household shows someone running over for two weeks, gently suggest working their calories out again; don't push.
-- When someone says they had more or less than planned, record what they ate with set_portion: amounts for single ingredients ("4 eggs, same toast"), scale for the whole meal. Never edit the recipe for it. get_recipe with people shows what each line of their portion was.
+- When someone says they had more or less than planned, record what they ate with set_portion: amounts for single ingredients ("4 eggs, same toast"), scale for the whole meal (a multiple of their portion), share when they had a part of the whole recipe (half the pizza). Never edit the recipe for it. get_recipe with people shows what each line of their portion was.
 - Fast food, restaurant meals and meals from a photo stay set_meal with external_name and your real estimate of what was eaten, even when it's well over their target.
+- When people split one whole recipe (a pizza shared with Ande, a cake, a pot of soup), plan or record it as a fixed share, never by hand-scaling: set_meal with split=N (equal shares, one for each person in people) or share=0.5 (each has that part of the whole recipe), or set_portion with share for someone who had X of it. They get that much of the recipe as written, its real calories and nutrients count in the day, nothing is squeezed to the occasion's share and nothing is taken from its other meals, so the day simply ends over target, with no warning to give. With calorie balancing on, the extra evens out over the coming days; with it off nothing else changes. The existing rule stands for food that isn't cooked from a recipe: fast food and meals out are set_meal with external_name and a real estimate.
+- How much to make is the user's choice, not the plan's. A one-off bake or cook (a cake, a pizza) goes on the plan once, as one set_meal with split or share, which shops for and cooks exactly one batch. Spreading a recipe over several days is something the user opts into: ask, or follow what they said, and then use create_plan with portions_per_cook (batch=spread) or set one meal per day. Never default to a week of one recipe.
+- An occasion can hold several meals for the same people (a main and a dessert, two snacks). set_meal and set_meals always add a meal beside what's there; nothing is replaced or pushed out. Each meal can carry a weight: the share of the occasion's calories it is sized to, against the other meals there (equal when unset, so two meals split it evenly). To swap a meal pass replaces=its entry id, or use remove_meal. move_meal puts a planned meal at another food occasion (dinner to a snack, lunch to breakfast) on the same or another day, keeping what was cooked, eaten and boxed; never into or out of drinks.
 - Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending. A household can choose to approve assistants' changes automatically, so go by each result's status, not by your token.
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
@@ -208,7 +211,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
-- When something else takes a planned recipe meal's slot (eating out, a different recipe, skipping it), use set_meal: the planned meal isn't lost, it moves to a later free slot with its cook date and containers, since its food was bought or cooked. Tell the user where it went (moved in the result), and that it's past its use-by then when useBy is given. Use remove_meal only when they want the meal gone for good.
+- When something else should take a planned recipe meal's place (eating out instead, a different recipe, skipping it), use set_meal with replaces=its entry id: the planned meal isn't lost, it moves to a later free slot with its cook date and containers, since its food was bought or cooked. Tell the user where it went (moved in the result), and that it's past its use-by then when useBy is given. Without replaces, set_meal adds beside it. Use remove_meal only when they want the meal gone for good.
 - When the user says which meals they want on several days ("tacos Monday, pasta Tuesday…"), set them all with one set_meals call, never one set_meal per meal.
 - To plan several days, use create_plan: show the user the preview (recipes, days, people, notes), then call it again with apply=true and the same seed. Don't call set_meal day by day. Ask before applying unless the user said to go ahead. To change one recipe in the preview, pick from its alternatives and, after applying, use swap_plan_chunk.
 - To talk someone through cooking several planned recipes at once, use prep_session.
@@ -383,7 +386,7 @@ object BatchWiseMcp {
      */
     val MOBILE_TOOLS = setOf(
         "get_household", "search_recipes", "get_recipe",
-        "get_plan", "set_meal", "set_meals", "set_portion", "create_plan", "swap_plan_chunk", "remove_meal",
+        "get_plan", "set_meal", "set_meals", "set_portion", "move_meal", "create_plan", "swap_plan_chunk", "remove_meal",
         "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory",
         "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "mark_eaten", "thaw_plan",
         "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
@@ -446,11 +449,21 @@ object BatchWiseMcp {
             prop("fat_g", "number", "Estimated fat")
             prop("skip", "boolean", "Or: nobody eats at this occasion")
             prop("servings", "number", "Portions per person (default 1; 2 = double portion)")
+            prop("split", "integer", "Recipe meals only: split the whole recipe into this many equal shares, and each person in people has one (a pizza for Thomas and Ande: 2). Not sized to the occasion's calories, so the day just ends over target")
+            prop("share", "number", "Recipe meals only: each person in people has this part of the whole recipe (0.5 is half of it). Same as split without dividing; not sized to the occasion's calories")
+            prop("weight", "number", "When the occasion has several meals for the same person, how big a part of its calorie target this one is, against the others' weights (default 1: equal). Not used by split or share meals")
+            prop("replaces", "string", "Entry id (from get_plan) of the meal this one replaces. Without it the meal is added beside whatever is already at that occasion")
             prop("note", "string", "Optional note")
             prop("eaten", "boolean", "They've already had it (default false)")
         }
 
-        fun mealEntry(a: Args): PlanEntry {
+        // The entry a meal replaces, when it names one (replaces=entry id).
+        fun replacedBy(a: Args): String? = a.strOrNull("replaces")?.also { id ->
+            if (service.snapshot.data.plan.none { it.id == id }) throw ToolInputException("there's no planned meal $id to replace; get_plan lists the ids")
+        }
+
+        // [taken] is every entry id in use, plus the ones given out so far in this call, so meals added to one slot get ids of their own.
+        fun mealEntry(a: Args, taken: MutableSet<String> = service.snapshot.data.plan.mapTo(mutableSetOf()) { it.id }): PlanEntry {
             val people = a.strings("people").sorted().ifEmpty { throw ToolInputException("people is required") }
             val chosen = listOfNotNull(a.strOrNull("recipe_id"), a.strOrNull("external_name"), a.bool("skip")?.takeIf { it }?.toString())
             if (chosen.size != 1) throw ToolInputException("give exactly one of recipe_id, external_name, skip")
@@ -463,11 +476,25 @@ object BatchWiseMcp {
                 else -> MealSource.Skip
             }
             if (a.bool("eaten") == true && source == MealSource.Skip) throw ToolInputException("a skipped meal can't be eaten")
+            val split = a.int("split")
+            val shareOf = a.num("share")
+            if (split != null && shareOf != null) throw ToolInputException("give split or share, not both")
+            if (split != null && split < 1) throw ToolInputException("split is a number of shares, 1 or more")
+            if (shareOf != null && (shareOf <= 0 || shareOf > 20)) throw ToolInputException("share is the part of the whole recipe each person has, above 0 (0.5 is half of it)")
+            val each = split?.let { 1.0 / it } ?: shareOf
+            if (each != null && source !is MealSource.FromRecipe) throw ToolInputException("split and share are for meals cooked from a recipe_id; for a meal out give external_name with your estimate")
+            val weight = a.num("weight") ?: 1.0
+            if (weight <= 0) throw ToolInputException("weight is above 0")
             val date = a.str("date")
             val occasion = a.str("occasion")
+            // A meal replacing the entry with its own id keeps that id; anything else takes the next free one in its slot.
+            val replaced = replacedBy(a)
+            val base = PlanEntry.idFor(date, occasion, people)
+            val id = PlanEntry.freeId(base, if (replaced != null) taken - replaced else taken)
+            taken += id
             return PlanEntry(
-                id = PlanEntry.idFor(date, occasion, people), date = date, occasionId = occasion, source = source,
-                attendees = people.map { Attendee(it, a.num("servings") ?: 1.0) }, note = a.strOrNull("note"),
+                id = id, date = date, occasionId = occasion, source = source,
+                attendees = people.map { Attendee(it, a.num("servings") ?: 1.0, share = each) }, note = a.strOrNull("note"), weight = weight,
             )
         }
 
@@ -1254,10 +1281,12 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "set_meal",
-                "Set what some people eat at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. " +
-                    "A planned recipe meal it replaces for any of these people (from today on, not eaten, a different recipe) isn't dropped: its food was bought or cooked, so it moves to the next free slot of the same occasion in the plan, " +
+                "Add a meal for some people at one occasion on a date. Give exactly one of recipe_id, external_name (eating out, e.g. 'McDonald's: McDouble and medium fries' with estimated macros), or skip=true. " +
+                    "It is added beside whatever is already at that occasion (an occasion can hold several meals, each a part of its calorie target by weight), so nothing is replaced or pushed out. The result's entryId is the new meal's. " +
+                    "To swap a meal instead, pass replaces=its entry id: a planned recipe meal it replaces (from today on, not eaten, a different recipe) isn't dropped: its food was bought or cooked, so it moves to the next free slot of the same occasion in the plan, " +
                     "else the next free lunch or dinner (snack for a snack), else just after the plan's last day, keeping its cook date and containers. moved says where each went, with useBy when its containers go off before then: tell the user. " +
-                    "Anything else in the slot for the same people is replaced. To take a meal off for good, use remove_meal. " +
+                    "To take a meal off for good, use remove_meal; to put it at another occasion, move_meal. " +
+                    "For a whole pizza or cake that people split, pass split (equal shares) or share instead of scaling anything: each person's portion is that part of the recipe as written, its real calories count in the day, and nothing is taken from the occasion's other meals. " +
                     "For a meal already had, pass eaten=true: it's marked eaten by everyone in people, and a recipe meal counts as cooked that day, so its ingredients stay off the shopping list. " +
                     "For more than one meal, use set_meals.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
@@ -1265,9 +1294,10 @@ object BatchWiseMcp {
                 required = listOf("date", "occasion", "people"),
             ) { a ->
                 val entry = mealEntry(a)
-                val moves = MealMoves.place(service.snapshot, listOf(entry), service.today())
+                val replaces = listOfNotNull(replacedBy(a))
+                val moves = MealMoves.place(service.snapshot, listOf(entry), service.today(), replaces)
                 val changes = mealChanges(listOf(entry to (a.bool("eaten") == true)), moves)
-                val summary = "Set ${entry.occasionId} on ${entry.date}" + moves.moved.joinToString("") { ", moving ${it.from.occasionId} to ${it.to.date} ${it.to.occasionId}" }
+                val summary = (if (replaces.isEmpty()) "Add a meal at " else "Set ") + "${entry.occasionId} on ${entry.date}" + moves.moved.joinToString("") { ", moving ${it.from.occasionId} to ${it.to.date} ${it.to.occasionId}" }
                 buildJsonObject {
                     put("entryId", entry.id)
                     if (moves.moved.isNotEmpty()) put("moved", movedJson(moves.moved))
@@ -1276,7 +1306,7 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "set_meals",
-                "Set many meals in one change, such as the dinners the user lists for the week. Each meal takes set_meal's fields and replaces any existing entry for its date, occasion and people; unlike set_meal, nothing it replaces moves to another day, because you're choosing every slot. " +
+                "Set many meals in one change, such as the dinners the user lists for the week. Each meal takes set_meal's fields and is added beside whatever is at its occasion; pass replaces (an entry id) on a meal to swap that entry out. Unlike set_meal, nothing it replaces moves to another day, because you're choosing every slot. " +
                     "people at the top is used for every meal that doesn't list its own. Every meal is checked first: if any is wrong, nothing is set and the error names it. " +
                     "Use this instead of calling set_meal once per meal. To have BatchWise pick the recipes, use create_plan.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
@@ -1297,11 +1327,14 @@ object BatchWiseMcp {
                 val meals = a.array("meals")?.takeIf { it.isNotEmpty() } ?: throw ToolInputException("'meals' is required")
                 if (meals.size > MAX_MEALS) throw ToolInputException("at most $MAX_MEALS meals at a time, got ${meals.size}")
                 val people = a.all["people"]
+                val taken = service.snapshot.data.plan.mapTo(mutableSetOf()) { it.id }
+                val replacing = mutableListOf<String>()
                 val parsed = meals.mapIndexed { i, el ->
                     val o = el as? JsonObject ?: throw ToolInputException("meal ${i + 1} is not an object")
                     val withPeople = if (o["people"] == null && people != null) JsonObject(o + ("people" to people)) else o
                     try {
-                        mealEntry(Args(withPeople)) to ((o["eaten"] as? JsonPrimitive)?.booleanOrNull == true)
+                        replacedBy(Args(withPeople))?.let { replacing += it }
+                        mealEntry(Args(withPeople), taken) to ((o["eaten"] as? JsonPrimitive)?.booleanOrNull == true)
                     } catch (e: Exception) {
                         val what = listOfNotNull((o["date"] as? JsonPrimitive)?.contentOrNull, (o["occasion"] as? JsonPrimitive)?.contentOrNull).joinToString(" ")
                         val why = if (e is NotFoundException) "no ${e.message}" else e.message
@@ -1310,16 +1343,14 @@ object BatchWiseMcp {
                 }
                 val eaten = parsed.associate { (e, had) -> e.id to had }
                 val entries = parsed.map { it.first }
-                entries.groupBy { it.id }.values.firstOrNull { it.size > 1 }?.first()?.let { e ->
-                    throw ToolInputException("${e.occasionId} on ${e.date} for ${e.attendees.joinToString { it.personId }} is in meals more than once")
-                }
+                val replaced = replacing.distinct().filter { r -> entries.none { it.id == r } }.map { Change.DeletePlanEntry(it) }
                 val dates = entries.map { it.date }.sorted()
                 val span = if (dates.first() == dates.last()) dates.first() else "${dates.first()} to ${dates.last()}"
                 buildJsonObject {
                     putJsonArray("entries") {
                         entries.forEach { e -> addJsonObject { put("date", e.date); put("occasion", e.occasionId); put("entryId", e.id) } }
                     }
-                    put("result", submit("Set ${entries.size} meal${if (entries.size == 1) "" else "s"}, $span", *mealChanges(entries.map { it to (eaten[it.id] == true) }).toTypedArray()))
+                    put("result", submit("Set ${entries.size} meal${if (entries.size == 1) "" else "s"}, $span", *(replaced + mealChanges(entries.map { it to (eaten[it.id] == true) })).toTypedArray()))
                 }
             },
             ToolDef(
@@ -1327,12 +1358,15 @@ object BatchWiseMcp {
                 "Record how much of a planned meal one person actually had, when it differs from their portion. Calories eaten follow it; the others at the meal keep theirs. " +
                     "amounts changes single ingredients and leaves the rest of the portion as it was: give what they had in total of each (4 eggs where the portion had 3). Ingredients not named keep what was recorded; amounts=[] clears them all. " +
                     "scale changes the whole portion as a multiple of it (1 is the portion sized to their targets, 1.5 half as much again). " +
+                    "share (or split) makes their portion a fixed part of the whole recipe instead of one sized to their targets: 0.5 is half of it, split 2 is the same; 0 goes back to a sized portion. Its real calories count and the day just ends over. " +
                     "get_recipe with people shows each line of a portion. Returns that person's portion and nutrients as they now stand.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false, needsFoods = true,
                 schema = {
                     prop("entry_id", "string", "Entry id from get_plan")
                     prop("person", "string", "Person id")
                     prop("scale", "number", "Multiple of their whole portion, e.g. 1.5 for half as much again")
+                    prop("share", "number", "The part of the whole recipe they had, e.g. 0.5 for half the pizza; 0 goes back to a portion sized to their targets")
+                    prop("split", "integer", "They had one of this many equal shares of the whole recipe (same as share = 1/split)")
                     putJsonObject("amounts") {
                         put("type", "array")
                         put("description", "What they had of single ingredients: [{ingredient (its name, or its index from get_recipe's lines), quantity (the total they had), unit (e.g. item, slice, g)}]")
@@ -1346,8 +1380,37 @@ object BatchWiseMcp {
                     val quantity = o.num("quantity") ?: throw ToolInputException("'quantity' is required")
                     o.str("ingredient") to Quantity(quantity, unit(o.str("unit")))
                 }
-                val r = service.setPortion(p, a.str("entry_id"), a.str("person"), a.num("scale"), amounts)
+                if (a.num("share") != null && a.int("split") != null) throw ToolInputException("give share or split, not both")
+                val split = a.int("split")?.also { if (it < 1) throw ToolInputException("split is a number of shares, 1 or more") }
+                val r = service.setPortion(p, a.str("entry_id"), a.str("person"), a.num("scale"), amounts, a.num("share") ?: split?.let { 1.0 / it })
                 ApiJson.encodeToJsonElement(PortionResult.serializer(), r)
+            },
+            ToolDef(
+                "move_meal",
+                "Move a planned meal to another food occasion (a dinner to a snack, lunch to breakfast), on its own day or, with date, another. It stays the same meal: cooked state, who has eaten it, its weight, share, containers and the drinks added to it all go with it, and it joins any meals already at that occasion. " +
+                    "Drinks can't be moved this way: nothing goes into or out of the 'drinks' occasion. Use occasion ids from get_household. To swap a meal for a different one use set_meal with replaces.",
+                Domain.PLAN, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("entry_id", "string", "Plan entry id from get_plan")
+                    prop("occasion", "string", "The occasion id to move it to, e.g. snack1")
+                    prop("date", "string", "yyyy-MM-dd: another day to move it to (default: its own day)")
+                },
+                required = listOf("entry_id", "occasion"),
+            ) { a ->
+                val id = a.str("entry_id")
+                val changes = try {
+                    MealMoves.moveToOccasion(service.snapshot, id, a.str("occasion"), a.strOrNull("date"))
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "can't move that")
+                }
+                if (changes.isEmpty()) buildJsonObject { put("entryId", id); put("status", "unchanged") }
+                else {
+                    val to = changes.filterIsInstance<Change.UpsertPlanEntry>().first().entry
+                    buildJsonObject {
+                        put("entryId", to.id)
+                        put("result", submit("Move meal to ${to.occasionId} on ${to.date}", *changes.toTypedArray()))
+                    }
+                }
             },
             ToolDef(
                 "create_plan",
@@ -1360,7 +1423,8 @@ object BatchWiseMcp {
                     prop("from", "string", "yyyy-MM-dd first day"); prop("to", "string", "yyyy-MM-dd last day (default = from)")
                     stringArray("occasions", "Occasion ids to fill, e.g. ['lunch', 'dinner']")
                     putJsonObject("people") { put("type", "object"); put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
-                    prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3). Fresh recipes are cooked every day whatever this says.")
+                    prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3): spreading a recipe over days is the user's choice, so set it to what they asked for. Fresh recipes are cooked every day whatever this says.")
+                    prop("batch", "string", "'once' makes every pick a single cook for one day (portions_per_cook 1), 'spread' spreads each over portions_per_cook days. Leave out to use portions_per_cook as given.")
                     prop("keep_existing", "boolean", "Leave meals already planned alone and fill only empty slots (default true)")
                     prop("favorites_first", "boolean", "Prefer the favorites given (default true)")
                     stringArray("favorites", "Recipe ids the user likes best")
