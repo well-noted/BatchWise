@@ -106,6 +106,8 @@ object FocusBus {
     val pending = MutableStateFlow<Inbox.Target?>(null)
     /** Set by a tap on a phone notification: open the panel. */
     val openInbox = MutableStateFlow(false)
+    /** Set by a tap on a kitchen-timer notification: show the running timers. */
+    val openTimers = MutableStateFlow(false)
 
     fun request(t: Inbox.Target) { pending.value = t }
 

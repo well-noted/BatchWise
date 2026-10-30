@@ -71,9 +71,11 @@ fun rememberTimerStarter(): (String, String, Int) -> Unit {
     var pending by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
     fun begin(t: Triple<String, String, Int>, notifyOk: Boolean) {
         KitchenTimers.start(context, t.first, t.second, t.third)
-        val msg = if (notifyOk) "Timer started: ${Durations.label(t.third)}"
-        else "Timer started, but notifications are off, so it can't ring when the app is closed. Turn them on in Settings."
-        Toast.makeText(context, msg, if (notifyOk) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+        // Told once that notifications are off; after that the timer just starts, and the timers list still says so.
+        val warn = !notifyOk && KitchenTimers.shouldWarnNotificationsOff(context)
+        val msg = if (warn) "Timer started, but notifications are off, so it can't ring when the app is closed. Turn them on in Settings."
+        else "Timer started: ${Durations.label(t.third)}"
+        Toast.makeText(context, msg, if (warn) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pending?.let { begin(it, granted) }
@@ -151,6 +153,9 @@ fun RunningTimersStrip() {
     val context = LocalContext.current
     val board by KitchenTimers.board(context).collectAsState()
     var open by remember { mutableStateOf(false) }
+    // A tap on a timer notification brings the app back where it was and shows the list.
+    val tapped by FocusBus.openTimers.collectAsState()
+    LaunchedEffect(tapped) { if (tapped) { FocusBus.openTimers.value = false; open = true } }
     // Catches timers that ran out while the app was in the background and the alarm hasn't been handled.
     LaunchedEffect(board.timers.size) { KitchenTimers.fireDue(context) }
     if (board.timers.isEmpty()) { open = false; return }

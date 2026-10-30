@@ -104,10 +104,12 @@ class MainActivity : ComponentActivity() {
     /** A tap on one of the app's phone notifications opens the notifications panel. */
     private fun openInboxIf(intent: Intent?) {
         if (intent?.action == OPEN_INBOX) io.github.wellnoted.batchwise.ui.FocusBus.openInbox.value = true
+        if (intent?.action == OPEN_TIMERS) io.github.wellnoted.batchwise.ui.FocusBus.openTimers.value = true
     }
 
     companion object {
         const val OPEN_INBOX = "io.github.wellnoted.batchwise.OPEN_INBOX"
+        const val OPEN_TIMERS = "io.github.wellnoted.batchwise.OPEN_TIMERS"
     }
 
     private fun share(text: String) {
