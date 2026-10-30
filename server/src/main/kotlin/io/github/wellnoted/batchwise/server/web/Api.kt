@@ -17,6 +17,12 @@ import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
 import io.github.wellnoted.batchwise.server.inventoryView
+import io.github.wellnoted.batchwise.server.AreaResult
+import io.github.wellnoted.batchwise.server.AreaView
+import io.github.wellnoted.batchwise.server.addArea
+import io.github.wellnoted.batchwise.server.listAreas
+import io.github.wellnoted.batchwise.server.removeArea
+import io.github.wellnoted.batchwise.server.renameArea
 import io.github.wellnoted.batchwise.server.thawPlan
 import io.github.wellnoted.batchwise.server.AdvanceProcessBody
 import io.github.wellnoted.batchwise.server.DiscardProcessBody
@@ -191,9 +197,12 @@ data class AdjustRequest(val by: Double)
 @Serializable
 data class LevelRequest(val level: String)
 
-/** [to]: fridge, freezer, pantry or other. Without [count] the whole item moves. */
+/** [to]: fridge, freezer, pantry or other; or [area] (id or name). Without [count] the whole item moves. */
 @Serializable
-data class MoveRequest(val to: String, val count: Double? = null)
+data class MoveRequest(val to: String? = null, val count: Double? = null, val area: String? = null)
+
+@Serializable
+data class AreaRequest(val name: String, val type: String? = null)
 
 /** Null [expires] goes back to the estimate. */
 @Serializable
@@ -606,6 +615,22 @@ fun Application.batchWiseModule(
                 call.respondJson(HttpStatusCode.OK, service.markEaten(call.principal, call.parameters["id"]!!, req.people, req.eaten))
             }
 
+            // Storage areas: named places with a type (fridge, freezer, pantry, other).
+            get("/areas") {
+                service.requireRead(call.principal, Domain.INVENTORY)
+                call.respondJson(HttpStatusCode.OK, service.listAreas(), ListSerializer(AreaView.serializer()))
+            }
+            post("/areas") {
+                val req = call.receiveJson(AreaRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.addArea(call.principal, req.name, parseLocation(req.type ?: throw IllegalArgumentException("type is fridge, freezer, pantry or other"))), AreaResult.serializer())
+            }
+            put("/areas/{id}") {
+                val req = call.receiveJson(AreaRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, service.renameArea(call.principal, call.parameters["id"]!!, req.name), AreaResult.serializer())
+            }
+            delete("/areas/{id}") {
+                call.respondJson(HttpStatusCode.OK, service.removeArea(call.principal, call.parameters["id"]!!, call.request.queryParameters["moveItemsTo"]), AreaResult.serializer())
+            }
             get("/inventory") {
                 service.requireRead(call.principal, Domain.INVENTORY)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.inventory, ListSerializer(InventoryItem.serializer()))
@@ -614,7 +639,7 @@ fun Application.batchWiseModule(
             get("/inventory/view") {
                 service.requireRead(call.principal, Domain.INVENTORY)
                 val q = call.request.queryParameters
-                val items = service.inventoryView(q["location"]?.let(::parseLocation), q["within"]?.toIntOrNull(), q["includeOut"] != "false")
+                val items = service.inventoryView(q["location"]?.let(::parseLocation), q["within"]?.toIntOrNull(), q["includeOut"] != "false", q["area"])
                 call.respondJson(HttpStatusCode.OK, items, ListSerializer(JsonObject.serializer()))
             }
             put("/inventory/{id}") {
@@ -634,7 +659,7 @@ fun Application.batchWiseModule(
             }
             post("/inventory/{id}/move") {
                 val req = call.receiveJson(MoveRequest.serializer())
-                call.respondJson(HttpStatusCode.OK, service.moveInventory(call.principal, call.parameters["id"]!!, parseLocation(req.to), req.count))
+                call.respondJson(HttpStatusCode.OK, service.moveInventory(call.principal, call.parameters["id"]!!, req.to?.let(::parseLocation), req.count, req.area))
             }
             post("/inventory/{id}/expiry") {
                 val req = call.receiveJson(ExpiryRequest.serializer())

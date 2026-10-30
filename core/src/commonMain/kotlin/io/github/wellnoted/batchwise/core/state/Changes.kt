@@ -12,6 +12,8 @@ import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageArea
+import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.Water
 import io.github.wellnoted.batchwise.core.household.WaterDay
@@ -511,7 +513,12 @@ sealed interface Change {
     data class UpsertInventoryItem(val item: InventoryItem, val position: Int? = null) : Change {
         override val domain get() = Domain.INVENTORY
         override fun describe() = "Inventory: ${item.name} ${item.quantity?.let { "${it.amount} ${it.unit}" } ?: ""}".trim()
-        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(inventory = s.data.inventory.upsert(item, position) { it.id }))
+        override fun apply(s: Snapshot): Snapshot {
+            // A phone that doesn't know about storage areas saves an item without its area: it stays where it was while its type is the same.
+            val was = s.data.inventory.firstOrNull { it.id == item.id }
+            val kept = if (item.areaId == null && was?.areaId != null && was.location == item.location) item.copy(areaId = was.areaId) else item
+            return s.copy(data = s.data.copy(inventory = s.data.inventory.upsert(kept, position) { it.id }))
+        }
         override fun keys(before: Snapshot) = setOf("inventory:${item.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.data.inventory.firstOrNull { it.id == item.id }?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(item.id))
@@ -579,6 +586,8 @@ sealed interface Change {
         val count: Double? = null,
         val newId: String? = null,
         val name: String? = null,
+        /** The storage area it goes into, whose type is [to]. Null: the default area of [to] (an older phone's move). */
+        val area: String? = null,
     ) : Change {
         init {
             requireIsoDate(on)
@@ -590,17 +599,28 @@ sealed interface Change {
         /** Where the moved units go when only some move. */
         val splitId: String get() = newId ?: "$id-${to.name.lowercase()}"
 
+        /** The area the moved units are written with; null is the default area of [to]. */
+        private fun targetArea(s: Snapshot): String? = area?.takeIf { id -> StorageAreas.list(s.data.household).any { it.id == id && it.type == to } }
+
+        private fun sameSpot(s: Snapshot, src: InventoryItem): Boolean {
+            val areas = StorageAreas.list(s.data.household)
+            return src.location == to && StorageAreas.areaOf(areas, src).id == (targetArea(s) ?: StorageAreas.fallback(areas, to).id)
+        }
+
         /** Whether only part of the item moves, in [s]. */
         private fun splits(s: Snapshot): Boolean {
             val q = s.item(id)?.quantity ?: return false
             return count != null && count > 0 && count < q.amount - 1e-9
         }
 
-        override fun describe() = "Move " + (count?.let { "${amount(it)} of " } ?: "") + (name ?: id) + " to the " + to.name.lowercase()
+        override fun describe() = "Move " + (count?.let { "${amount(it)} of " } ?: "") + (name ?: id) + " to " +
+            (area?.let { "area $it" } ?: "the ${to.name.lowercase()}")
 
         override fun apply(s: Snapshot): Snapshot {
             val src = s.item(id) ?: return s
-            if (!splits(s)) return if (src.location == to) s else s.editItem(id) { it.copy(location = to, storedOn = on) }
+            val target = targetArea(s)
+            // Between two areas of one type the keeping clock carries on; only a change of type restarts it.
+            if (!splits(s)) return if (sameSpot(s, src)) s else s.editItem(id) { it.copy(location = to, areaId = target, storedOn = if (it.location == to) it.storedOn else on) }
             val q = src.quantity!!
             val n = count!!
             val dest = s.item(splitId)
@@ -609,11 +629,11 @@ sealed interface Change {
             val left = s.editItem(id) { it.copy(quantity = q.copy(amount = InventoryItem.roundAmount(q.amount - n))) }
             if (dest != null) {
                 return left.editItem(splitId) {
-                    it.copy(location = to, storedOn = on, quantity = q.copy(amount = InventoryItem.roundAmount(it.quantity!!.amount + n)),
+                    it.copy(location = to, areaId = target, storedOn = on, quantity = q.copy(amount = InventoryItem.roundAmount(it.quantity!!.amount + n)),
                         level = if (it.level == StockLevel.OUT) StockLevel.IN_STOCK else it.level)
                 }
             }
-            val moved = src.copy(id = splitId, location = to, storedOn = on, quantity = q.copy(amount = n), level = StockLevel.IN_STOCK, opened = null)
+            val moved = src.copy(id = splitId, location = to, areaId = target, storedOn = if (src.location == to) src.storedOn else on, quantity = q.copy(amount = n), level = StockLevel.IN_STOCK, opened = null)
             return left.copy(data = left.data.copy(inventory = left.data.inventory + moved))
         }
 
@@ -866,6 +886,51 @@ sealed interface Change {
             s.copy(data = s.data.copy(household = s.data.household.copy(dislikes = Household.cleanDislikes(words))))
         override fun keys(before: Snapshot) = setOf("dislikes")
         override fun inverse(before: Snapshot) = listOf(SetDislikes(before.data.household.dislikes))
+    }
+
+    /**
+     * Adds a storage area, or renames one (its id, and so where its items sit, stays the same). The first
+     * change to a household that still uses the built-in four writes them out with it, under their fixed ids.
+     */
+    @Serializable @SerialName("upsert_storage_area")
+    data class UpsertStorageArea(val area: StorageArea, val position: Int? = null) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Save storage area '${area.name}' (${area.type.name.lowercase()})"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            val list = StorageAreas.list(h)
+            // The type of an area never changes: items' locations follow it.
+            val next = list.firstOrNull { it.id == area.id }?.let { area.copy(type = it.type) } ?: area
+            return s.copy(data = s.data.copy(household = h.copy(storageAreas = list.upsert(next, position) { it.id })))
+        }
+        override fun keys(before: Snapshot) = setOf("area:${area.id}")
+        override fun inverse(before: Snapshot) = listOf(SetStorageAreas(before.data.household.storageAreas))
+    }
+
+    /**
+     * Removes a storage area. Items still naming it fall back to the default area of their type, so nothing is
+     * lost; callers move them first ([StorageAreas.removal]).
+     */
+    @Serializable @SerialName("delete_storage_area")
+    data class DeleteStorageArea(val id: String) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Remove storage area $id"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            return s.copy(data = s.data.copy(household = h.copy(storageAreas = StorageAreas.list(h).filterNot { it.id == id })))
+        }
+        override fun keys(before: Snapshot) = setOf("area:$id")
+        override fun inverse(before: Snapshot) = listOf(SetStorageAreas(before.data.household.storageAreas))
+    }
+
+    /** Puts the storage area list back exactly as it was (the inverse of the two above; empty is the built-in four). */
+    @Serializable @SerialName("set_storage_areas")
+    data class SetStorageAreas(val areas: List<StorageArea>) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Set storage areas: " + areas.joinToString { it.name }.ifEmpty { "the defaults" }
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(storageAreas = areas)))
+        override fun keys(before: Snapshot) = setOf("areas") + before.data.household.storageAreas.map { "area:${it.id}" } + areas.map { "area:${it.id}" }
+        override fun inverse(before: Snapshot) = listOf(SetStorageAreas(before.data.household.storageAreas))
     }
 
     /** Whether assistants' changes apply without waiting for a person ([Household.autoApprove]). */

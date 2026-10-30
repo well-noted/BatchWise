@@ -36,6 +36,15 @@ import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
 import io.github.wellnoted.batchwise.server.inventoryView
+import io.github.wellnoted.batchwise.server.AreaResult
+import io.github.wellnoted.batchwise.server.AreaView
+import io.github.wellnoted.batchwise.server.addArea
+import io.github.wellnoted.batchwise.server.areaFor
+import io.github.wellnoted.batchwise.server.listAreas
+import io.github.wellnoted.batchwise.server.removeArea
+import io.github.wellnoted.batchwise.server.renameArea
+import io.github.wellnoted.batchwise.server.resolveArea
+import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.server.linkInventory
 import io.github.wellnoted.batchwise.server.lookupBarcode
 import io.github.wellnoted.batchwise.server.markChecked
@@ -203,7 +212,8 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Inventory is kept the way people talk about it: whole units ("2 cans", "1 box") plus a level for partly used things (opened, low, out). Don't ask anyone to weigh anything, and never ask for expiry dates: use-by dates are estimated from the kind of food and when it was added, opened or frozen (get_inventory shows useBy, daysLeft, freshness and how it was worked out). Use set_use_by only when the user reads a date off a pack or corrects one, or with estimated=true when you know a food keeps differently.
 - A cooked batch can carry a weight, but never ask anyone to weigh anything: record one only when the user gives it (or an estimate, with estimated=true) with weigh_batch. A recipe that's cooked and sitting in the kitchen has a share for each person: get_recipe with people (ofBatch) and get_inventory (plannedShares) say "about 35% of the batch" and, once the batch has a weight, "take about 310 g". Quote that text as given, keep "about", and say when the weight is an estimate. A lasagna, pizza or cake that stays in one container to cut portions from is recorded with record_cooking whole_dish=[recipe ids]; mark_eaten then takes the person's share off what's left, so the next portion adjusts. Don't invent a weight or a share.
 - Never assume anything was eaten, used up or thrown out. Change the inventory only when the user says so: adjust_inventory for counts ("used 2 eggs" is by -2), set_inventory_level for opened, low or out, move_inventory to freeze or thaw something.
-- "I just bought…", a receipt or a scanned barcode: add_purchase, one call for the whole trip. lookup_barcode says what a barcode is.
+- Storage areas: the household names where it keeps food ("Garage freezer", "Kitchen fridge"), each with a type (fridge, freezer, pantry, other) that drives use-by estimates and freezing. list_areas shows them with their item counts (every household has at least Fridge, Freezer, Pantry and Other); get_inventory shows each item's area and filters by area; update_inventory, move_inventory, add_purchase and record_cooking (leftover_area) take an area by id or name (case-insensitive). When a household has several areas of one type (four freezers), ask which one rather than guess: a write that names only a location with several areas is refused with the choices listed. Add, rename and remove areas with add_area, rename_area and remove_area only when the user asks; renaming never changes where items are. remove_area refuses while the area still holds items: ask where they go and pass move_items_to (moving between types freezes or thaws them like move_inventory). Area writes are applied or proposed like any other; an area that is only proposed can't be used until it's approved.
+- "I just bought…", a receipt or a scanned barcode: add_purchase, one call for the whole trip (give an area when it says where it goes). lookup_barcode says what a barcode is.
 - When the user cooks, call record_cooking: it takes what the recipes used out of the inventory, marks the planned meals cooked, and boxes portions for later days as leftovers (frozen when they'd outlast the fridge). When they eat a meal cooked ahead or a leftover, call mark_eaten so its container comes out.
 - A recipe meal the user tells you about after they've had it (made on the spot, or not cooked through the app): record it with set_meal and eaten=true, or mark_eaten if it's already planned. Either way it counts as made that day, so its ingredients stay off the shopping list. Outside meals (external_name) never add to the shopping list, so log them as before.
 - "What can I make tonight?": what_can_i_cook (ready, or one or two things missing). Before planning, look at expiring_soon and favour recipes that use those items; create_plan does too, and fills meals from leftovers nobody has planned. Suggest freezing what won't be used in time.
@@ -389,7 +399,7 @@ object BatchWiseMcp {
     val MOBILE_TOOLS = setOf(
         "get_household", "search_recipes", "get_recipe",
         "get_plan", "set_meal", "set_meals", "set_portion", "move_meal", "create_plan", "swap_plan_chunk", "remove_meal",
-        "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory",
+        "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory", "list_areas", "add_area", "rename_area", "remove_area",
         "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "weigh_batch", "mark_eaten", "thaw_plan",
         "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
     )
@@ -1482,12 +1492,42 @@ object BatchWiseMcp {
                 schema = { prop("entry_id", "string", "Plan entry id from get_plan") }, required = listOf("entry_id"),
             ) { a -> submit("Remove meal", Change.DeletePlanEntry(a.str("entry_id"))) },
             ToolDef(
+                "list_areas",
+                "The household's storage areas: id, name, type (fridge, freezer, pantry, other) and how many inventory items sit in each. Every household has at least Fridge, Freezer, Pantry and Other. " +
+                    "Use the ids or names with get_inventory, update_inventory, move_inventory, add_purchase and record_cooking.",
+                Domain.INVENTORY, Access.READ, readOnly = true,
+                schema = {},
+            ) { _ -> ApiJson.encodeToJsonElement(ListSerializer(AreaView.serializer()), service.listAreas()) },
+            ToolDef(
+                "add_area",
+                "Add a named storage area of a type, e.g. 'Garage freezer' (freezer). Names are unique (ignoring case). Only when the user asks. The type decides use-by estimates and freezing and can't change later.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("name", "string", "e.g. 'Garage freezer'"); prop("type", "string", "fridge, freezer, pantry or other") },
+                required = listOf("name", "type"),
+            ) { a -> ApiJson.encodeToJsonElement(AreaResult.serializer(), service.addArea(p, a.str("name"), location(a.str("type")))) },
+            ToolDef(
+                "rename_area",
+                "Rename a storage area (id or current name). Its id and everything in it stay the same. Only when the user asks.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("area", "string", "Area id or current name"); prop("name", "string", "The new name, unique among areas") },
+                required = listOf("area", "name"),
+            ) { a -> ApiJson.encodeToJsonElement(AreaResult.serializer(), service.renameArea(p, a.str("area"), a.str("name"))) },
+            ToolDef(
+                "remove_area",
+                "Remove a storage area (id or name). Refused while it still holds items: the error gives the count and the other areas, so ask the user where the items go and pass move_items_to. " +
+                    "They move in the same write; moving to an area of another type freezes or thaws them like move_inventory. The last area of a type can only go once nothing of that type is in it. Only when the user asks.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("area", "string", "Area id or name"); prop("move_items_to", "string", "Area id or name that takes its items (required when it holds any)") },
+                required = listOf("area"),
+            ) { a -> ApiJson.encodeToJsonElement(AreaResult.serializer(), service.removeArea(p, a.str("area"), a.strOrNull("move_items_to"))) },
+            ToolDef(
                 "get_inventory",
-                "What's in the fridge, freezer and pantry, leftovers included, soonest to use first. Each item has its count and level (in_stock, opened, low, out) and an estimated useBy with daysLeft, " +
-                    "freshness (past, soon, ok, unknown), basis (given, estimate, opened, or where it's kept), kind (the food type the estimate comes from) and canFreeze.",
+                "What's in the fridge, freezer and pantry, leftovers included, soonest to use first. Each item has its count and level (in_stock, opened, low, out), the storage area it's in (area: id and name; location is that area's type) and an estimated useBy with daysLeft, " +
+                    "freshness (past, soon, ok, unknown), basis (given, estimate, opened, or where it's kept), kind (the food type the estimate comes from) and canFreeze. Filter by area to see one freezer.",
                 Domain.INVENTORY, Access.READ, readOnly = true,
                 schema = {
-                    prop("location", "string", "fridge, freezer, pantry or other")
+                    prop("location", "string", "fridge, freezer, pantry or other (a type: every area of it)")
+                    prop("area", "string", "Only this storage area, by id or name (list_areas)")
                     prop("expiring_within_days", "integer", "Only items to use within this many days (past their use-by included)")
                     prop("include_out", "boolean", "Include items that are out (default true)")
                 },
@@ -1495,13 +1535,14 @@ object BatchWiseMcp {
                 val loc = a.strOrNull("location")?.let(::location)
                 ApiJson.encodeToJsonElement(
                     ListSerializer(JsonObject.serializer()),
-                    service.inventoryView(loc, a.int("expiring_within_days"), a.bool("include_out") != false),
+                    service.inventoryView(loc, a.int("expiring_within_days"), a.bool("include_out") != false, a.strOrNull("area")),
                 )
             },
             ToolDef(
                 "update_inventory",
                 "Add or edit inventory items in full, and remove items. To change a count, a level, a place or a date, prefer adjust_inventory, set_inventory_level, move_inventory or set_use_by: they only touch that. " +
-                    "Fields you leave out of an existing item keep their values. New items are dated today; names get a food when one clearly matches.",
+                    "Fields you leave out of an existing item keep their values. New items are dated today; names get a food when one clearly matches. " +
+                    "Say where it is with area (a storage area, by id or name); with only a location, a household with several areas of that type has to say which.",
                 Domain.INVENTORY, Access.PROPOSE, readOnly = false,
                 schema = {
                     putJsonObject("items") {
@@ -1509,7 +1550,7 @@ object BatchWiseMcp {
                         put(
                             "description",
                             "Items: {id? (reuse to edit), name, food_id?, amount? (a count, e.g. 2), unit? (ITEM, CAN, … or G, ML for people who weigh; default ITEM), " +
-                                "unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ per can), level? (in_stock, opened, low, out), location? (fridge, freezer, pantry, other), " +
+                                "unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ per can), level? (in_stock, opened, low, out), location? (fridge, freezer, pantry, other), area? (storage area id or name, from list_areas; its type sets the location), " +
                                 "expires? (yyyy-MM-dd, only a printed or given date), restock? (a regular: list it when low or out), note?}",
                         )
                         putJsonObject("items") { put("type", "object") }
@@ -1523,6 +1564,20 @@ object BatchWiseMcp {
                     val old = o.strOrNull("id")?.let(existing::get)
                     val unit = o.strOrNull("unit")?.let(::unit)
                     val sizeUnit = o.strOrNull("unit_size_unit")?.let(::unit)
+                    val snap = service.snapshot
+                    val areaRef = o.strOrNull("area")
+                    val namedLocation = o.strOrNull("location")?.let(::location)
+                    val where = namedLocation ?: old?.location ?: StorageLocation.PANTRY
+                    val (itemLocation, itemArea) = when {
+                        areaRef != null -> service.resolveArea(areaRef, snap).let { a ->
+                            if (namedLocation != null && namedLocation != a.type) throw ToolInputException("${a.name} is a ${a.type.name.lowercase()} area, not a ${namedLocation.name.lowercase()} one")
+                            a.type to a.id
+                        }
+                        old != null && where == old.location -> where to old.areaId
+                        else -> try {
+                            service.areaFor(where, null, snap).let { a -> where to a.id.takeIf { id -> StorageAreas.list(snap.data.household).any { it.id == id } } }
+                        } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "pick an area") }
+                    }
                     InventoryItem(
                         id = o.strOrNull("id") ?: service.newInventoryId(),
                         name = o.strOrNull("name") ?: old?.name ?: throw ToolInputException("'name' is required for a new item"),
@@ -1530,7 +1585,7 @@ object BatchWiseMcp {
                         quantity = o.num("amount")?.let { amt -> Quantity(amt, unit ?: old?.quantity?.unit ?: MeasureUnit.ITEM) } ?: old?.quantity,
                         unitSize = o.num("unit_size")?.let { Quantity(it, sizeUnit ?: MeasureUnit.G) } ?: old?.unitSize,
                         level = o.strOrNull("level")?.let(::level) ?: old?.level ?: StockLevel.IN_STOCK,
-                        location = o.strOrNull("location")?.let(::location) ?: old?.location ?: StorageLocation.PANTRY,
+                        location = itemLocation, areaId = itemArea,
                         expires = o.strOrNull("expires") ?: old?.expires,
                         restock = o.bool("restock") ?: old?.restock ?: false,
                         note = o.strOrNull("note") ?: old?.note,
@@ -1590,14 +1645,21 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "move_inventory",
-                "Move an item to the fridge, freezer, pantry or other, e.g. freezing leftovers or thawing something for tomorrow. Its keeping time starts again there. " +
+                "Move an item to another storage area, or to the fridge, freezer, pantry or other, e.g. freezing leftovers, thawing something for tomorrow or taking it to the other freezer. " +
+                    "Name the place with area (id or name, from list_areas), or with to (a type) when the household has only one area of it; with several, ask which and pass area. " +
+                    "Moving to a different type starts its keeping time again there (freezing or thawing); moving between two areas of one type doesn't. " +
                     "With count, only that many units move (into the same thing already there, or a new item).",
                 Domain.INVENTORY, Access.PROPOSE, readOnly = false,
                 schema = {
-                    prop("id", "string", "Item id"); prop("to", "string", "fridge, freezer, pantry or other"); prop("count", "number", "Units to move (default all)")
+                    prop("id", "string", "Item id"); prop("to", "string", "fridge, freezer, pantry or other (optional when area is given)")
+                    prop("area", "string", "Storage area id or name to move it into")
+                    prop("count", "number", "Units to move (default all)")
                 },
-                required = listOf("id", "to"),
-            ) { a -> encodeResult(service.moveInventory(p, a.str("id"), location(a.str("to")), a.num("count"))) },
+                required = listOf("id"),
+            ) { a ->
+                if (a.strOrNull("to") == null && a.strOrNull("area") == null) throw ToolInputException("give area, or to (fridge, freezer, pantry or other)")
+                encodeResult(service.moveInventory(p, a.str("id"), a.strOrNull("to")?.let(::location), a.num("count"), a.strOrNull("area")))
+            },
             ToolDef(
                 "set_use_by",
                 "Set an item's use-by date: one printed on the pack or a correction from the user, or with estimated=true your own estimate when you know a food keeps differently. Leave date out to go back to the automatic estimate. Never ask the user for dates.",
@@ -1743,7 +1805,7 @@ object BatchWiseMcp {
                         put(
                             "description",
                             "[{name (may be left out with a barcode), food_id?, barcode?, count? (default 1), unit? (ITEM, CAN, … default ITEM), unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ), " +
-                                "location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]",
+                                "location? (default: where it usually goes), area? (storage area id or name, from list_areas; with several areas of the location, say which), expires? (only a date printed on the pack), note?}]",
                         )
                         putJsonObject("items") { put("type", "object") }
                     }
@@ -1753,11 +1815,24 @@ object BatchWiseMcp {
                 val purchases = a.array("items").orEmpty().map { el ->
                     val o = Args(el as? JsonObject ?: throw ToolInputException("each item is an object"))
                     val unit = o.strOrNull("unit")?.let(::unit) ?: MeasureUnit.ITEM
+                    val snap = service.snapshot
+                    val namedLocation = o.strOrNull("location")?.let(::location)
+                    val areaRef = o.strOrNull("area")
+                    val area = try {
+                        when {
+                            areaRef != null -> service.resolveArea(areaRef, snap).also { a ->
+                                if (namedLocation != null && namedLocation != a.type) throw IllegalArgumentException("${a.name} is a ${a.type.name.lowercase()} area, not a ${namedLocation.name.lowercase()} one")
+                            }
+                            namedLocation != null -> service.areaFor(namedLocation, null, snap)
+                            else -> null
+                        }
+                    } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "pick an area") }
+                    val listedArea = area?.takeIf { a -> StorageAreas.list(snap.data.household).any { it.id == a.id } }
                     Purchase(
                         name = o.strOrNull("name") ?: "", foodId = o.strOrNull("food_id"), barcode = o.strOrNull("barcode"),
                         quantity = o.num("count")?.takeIf { it > 0 }?.let { Quantity(it, unit) } ?: o.strOrNull("unit")?.let { Quantity(1.0, unit) },
                         unitSize = o.num("unit_size")?.takeIf { it > 0 }?.let { Quantity(it, o.strOrNull("unit_size_unit")?.let(::unit) ?: MeasureUnit.G) },
-                        location = o.strOrNull("location")?.let(::location), expires = o.strOrNull("expires"), note = o.strOrNull("note"),
+                        location = area?.type ?: namedLocation, areaId = listedArea?.id, expires = o.strOrNull("expires"), note = o.strOrNull("note"),
                     )
                 }
                 ApiJson.encodeToJsonElement(PurchaseResult.serializer(), service.addPurchases(p, purchases))
@@ -1801,6 +1876,7 @@ object BatchWiseMcp {
                     prop("servings", "number", "With recipe_id: servings cooked (default the recipe's)")
                     prop("leftovers", "integer", "With recipe_id: portions boxed for later")
                     prop("leftover_location", "string", "With recipe_id: fridge (default) or freezer")
+                    prop("leftover_area", "string", "Storage area (id or name) for the boxed leftovers of its type, e.g. a particular freezer; its type picks fridge or freezer with recipe_id. Others go in their type's default area, and the result says so")
                     prop("date", "string", "yyyy-MM-dd it was cooked (default today)")
                     putJsonObject("cooked_grams") { put("type", "object"); put("description", "Recipe id → weight of the finished batch in grams, to size each container and tell each person's share in grams. Only when the user gives it") }
                     stringArray("whole_dish", "Recipe ids boxed as one container to cut portions from (a lasagna, a pizza, a cake) instead of a container per portion; each portion is then a share of what's left")
