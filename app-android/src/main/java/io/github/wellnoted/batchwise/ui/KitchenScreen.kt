@@ -85,7 +85,9 @@ import io.github.wellnoted.batchwise.core.inventory.BatchShare
 import io.github.wellnoted.batchwise.core.inventory.Containers
 import io.github.wellnoted.batchwise.data.BatchShares
 import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageArea
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.data.AreaEdits
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.state.Change
@@ -177,7 +179,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         val actions = RowActions(
             onOpen = { open = it },
             onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
-            onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
+            onMove = { r, to -> scope.commit(c, "Move ${r.label} to ${to.name}", AreaEdits.move(r.item, to, v.today)) },
         )
         val batchActions = RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)
         // Each section is one row of cards; a notice's item is found by the row it's in.
@@ -281,7 +283,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                 question = null
             } else {
                 ItemSheet(
-                    live, v.today, question?.takeIf { it.itemId == live.item.id },
+                    live, v.today, v.areas, question?.takeIf { it.itemId == live.item.id },
                     onDismiss = { open = null; question = null },
                     onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) },
                 )
@@ -347,7 +349,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
         val actions = RowActions(
             onOpen = { open = it },
             onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
-            onMove = { r, to -> scope.commit(c, "Move ${r.label} to the ${to.place}", Change.MoveInventory(r.item.id, to, v.today, name = r.item.name)) },
+            onMove = { r, to -> scope.commit(c, "Move ${r.label} to ${to.name}", AreaEdits.move(r.item, to, v.today)) },
         )
         val sections = buildList {
             listOf(StorageLocation.FRIDGE, StorageLocation.FREEZER).forEach { loc -> v.prepped.filter { it.item.location == loc }.takeIf { it.isNotEmpty() }?.let { add(loc.name to it) } }
@@ -386,7 +388,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
         }
         open?.let { r ->
             val live = (v.prepped + v.others.flatMap { it.rows }).firstOrNull { it.item.id == r.item.id }
-            if (live == null) open = null else ItemSheet(live, v.today, null, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
+            if (live == null) open = null else ItemSheet(live, v.today, v.areas, null, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
         }
     }
 }
@@ -394,7 +396,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
 private class RowActions(
     val onOpen: (Kitchen.Row) -> Unit,
     val onAdjust: (Kitchen.Row, Double) -> Unit,
-    val onMove: (Kitchen.Row, StorageLocation) -> Unit,
+    val onMove: (Kitchen.Row, StorageArea) -> Unit,
 )
 
 /** Commits [changes] off the main thread, offering undo when there's a [summary] to show. */
@@ -639,7 +641,7 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
                 units?.let { u -> if (item.together != null) Containers.totalGrams(item)?.let { "about " + Measures.weight(it, u) } else item.portionGrams?.let { Measures.weight(it, u) + " each" } },
                 units?.let { u -> batchLeftGrams(item)?.let { "about ${Measures.weight(it, u)} left" } },
                 // In the use-soon and prepped lists the place isn't in a header.
-                if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true) item.location.title else null,
+                if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true || v.severalAreas(item.location)) v.areaName(item) else null,
                 levelText(item.level),
             )
             if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -652,9 +654,15 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
             if (item.isLeftover) {
                 // One-tap freeze or thaw for prepped meals.
                 val to = if (item.location == StorageLocation.FREEZER) StorageLocation.FRIDGE else StorageLocation.FREEZER
-                IconButton(onClick = { a.onMove(r, to) }) {
+                var choosing by remember { mutableStateOf(false) }
+                IconButton(onClick = { AreaEdits.quickTarget(v.areas, to)?.let { a.onMove(r, it) } ?: run { choosing = true } }) {
                     Icon(if (to == StorageLocation.FREEZER) Icons.Outlined.AcUnit else Icons.Outlined.Kitchen, if (to == StorageLocation.FREEZER) "Freeze" else "Thaw in the fridge")
                 }
+                // Several freezers (or fridges): it asks which.
+                if (choosing) AreaPickerSheet(
+                    if (to == StorageLocation.FREEZER) "Freeze ${r.label} in" else "Thaw ${r.label} in", current = null, onlyType = to,
+                    onPick = { area -> choosing = false; area?.let { a.onMove(r, it) } }, onDismiss = { choosing = false },
+                )
             }
             if (counted && !item.inProgress) {
                 IconButton(onClick = { a.onAdjust(r, -1.0) }, enabled = (item.count ?: 0.0) > 0) { Icon(Icons.Outlined.Remove, "One fewer") }
@@ -683,16 +691,17 @@ private fun basisText(r: Kitchen.Row): String = when (r.useBy.basis) {
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnoted.batchwise.core.inventory.CheckQuestion?, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
+private fun ItemSheet(r: Kitchen.Row, today: String, areas: List<StorageArea>, question: io.github.wellnoted.batchwise.core.inventory.CheckQuestion?, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
     val item = r.item
-    var moving by remember { mutableStateOf<StorageLocation?>(null) }
+    var moving by remember { mutableStateOf<StorageArea?>(null) }
+    var choosingArea by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(r.label, style = MaterialTheme.typography.titleLarge)
             Text(
-                listOfNotNull(amountText(item), item.location.title, if (item.isLeftover) (if (r.shared) "Shared" else r.personName) else null).joinToString(" · "),
+                listOfNotNull(amountText(item), AreaEdits.placeName(areas, item), if (item.isLeftover) (if (r.shared) "Shared" else r.personName) else null).joinToString(" · "),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             r.useBy.hint?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -755,17 +764,8 @@ private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnot
                     }) { Text("Use estimate") }
                 }
 
-                Text("Move to", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StorageLocation.entries.filter { it != item.location }.forEach { loc ->
-                        OutlinedButton(onClick = {
-                            if ((item.count ?: 0.0) > 1.0) moving = loc
-                            else onCommit("Move ${r.label} to the ${loc.place}", listOf(Change.MoveInventory(item.id, loc, today, name = item.name)))
-                        }) {
-                            Text(when (loc) { StorageLocation.FREEZER -> "Freeze"; StorageLocation.FRIDGE -> if (item.location == StorageLocation.FREEZER) "Thaw in fridge" else "Fridge"; else -> loc.title })
-                        }
-                    }
-                }
+                Text("Where it is", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(onClick = { choosingArea = true }) { Text(AreaEdits.placeName(areas, item) + " · Move…") }
             }
 
             if (item.isLeftover && !item.inProgress) {
@@ -785,13 +785,23 @@ private fun ItemSheet(r: Kitchen.Row, today: String, question: io.github.wellnot
             TextButton(onClick = { confirmDelete = true }) { Text("Remove from the kitchen", color = MaterialTheme.colorScheme.error) }
         }
     }
+    if (choosingArea) {
+        val here = AreaEdits.areaOf(areas, item)
+        AreaPickerSheet("Move ${r.label} to", current = here.id, onDismiss = { choosingArea = false }, onPick = { area ->
+            choosingArea = false
+            if (area != null && area.id != here.id) {
+                if ((item.count ?: 0.0) > 1.0) moving = area
+                else onCommit("Move ${r.label} to ${area.name}", listOf(AreaEdits.move(item, area, today)))
+            }
+        })
+    }
     moving?.let { to ->
         MoveSomeDialog(r, to, onDismiss = { moving = null }) { n ->
             moving = null
             val all = n >= (item.count ?: 0.0)
             onCommit(
-                "Move ${if (all) "" else InventoryStock.fmt(n) + " of "}${r.label} to the ${to.place}",
-                listOf(Change.MoveInventory(item.id, to, today, count = if (all) null else n, newId = if (all) null else Kitchen.newId(), name = item.name)),
+                "Move ${if (all) "" else InventoryStock.fmt(n) + " of "}${r.label} to ${to.name}",
+                listOf(AreaEdits.move(item, to, today, count = if (all) null else n, newId = if (all) null else Kitchen.newId())),
             )
         }
     }
@@ -1000,12 +1010,12 @@ private fun WeighDialog(item: InventoryItem, units: WeightUnits, onDismiss: () -
 
 /** How many units to freeze, thaw or move, defaulting to all of them. */
 @Composable
-private fun MoveSomeDialog(r: Kitchen.Row, to: StorageLocation, onDismiss: () -> Unit, onMove: (Double) -> Unit) {
+private fun MoveSomeDialog(r: Kitchen.Row, to: StorageArea, onDismiss: () -> Unit, onMove: (Double) -> Unit) {
     val max = r.item.count ?: 1.0
     var n by remember { mutableStateOf(max) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("How many to move to the ${to.place}?") },
+        title = { Text("How many to move to ${to.name}?") },
         text = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
                 IconButton(onClick = { n = (n - 1).coerceAtLeast(1.0) }, enabled = n > 1) { Icon(Icons.Outlined.Remove, "Fewer") }
@@ -1054,10 +1064,13 @@ private fun AddItemSheet(scanned: Scanned?, onScan: () -> Unit, onDismiss: () ->
     var name by rememberSaveable(scanned?.code) { mutableStateOf(scanned?.name.orEmpty()) }
     var count by rememberSaveable { mutableStateOf("1") }
     var unit by rememberSaveable { mutableStateOf(MeasureUnit.ITEM) }
-    var where by rememberSaveable { mutableStateOf<StorageLocation?>(null) }
+    var whereArea by rememberSaveable { mutableStateOf<String?>(null) }
+    var choosingWhere by remember { mutableStateOf(false) }
+    val areas by rememberQuery { store.storageAreas() }
+    val chosen = areas?.firstOrNull { it.id == whereArea }
     val amount = count.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
     val counted = unit.dimension == Dimension.COUNT
-    fun go() { if (name.isNotBlank() && amount != null) onAdd(Purchase(name.trim(), quantity = Quantity(amount, unit), location = where)) }
+    fun go() { if (name.isNotBlank() && amount != null) onAdd(Purchase(name.trim(), quantity = Quantity(amount, unit), location = chosen?.type, areaId = chosen?.id)) }
     fun step(by: Double) {
         val now = count.replace(',', '.').toDoubleOrNull() ?: 0.0
         count = InventoryStock.fmt((now + by).coerceAtLeast(if (counted) 1.0 else 0.0))
@@ -1111,11 +1124,12 @@ private fun AddItemSheet(scanned: Scanned?, onScan: () -> Unit, onDismiss: () ->
             }
 
             AddCard("Where") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(where == null, { where = null }, label = { Text("Usual place") })
-                    StorageLocation.entries.forEach { loc -> FilterChip(where == loc, { where = loc }, label = { Text(loc.title) }) }
-                }
+                OutlinedButton(onClick = { choosingWhere = true }) { Text(chosen?.name ?: "Usual place") }
             }
+            if (choosingWhere) AreaPickerSheet(
+                "Where does it go?", current = whereArea, allowUsual = true, onDismiss = { choosingWhere = false },
+                onPick = { area -> whereArea = area?.id; choosingWhere = false },
+            )
 
             Text(
                 "Dated today. How long it keeps is estimated from what it is and where it goes.",

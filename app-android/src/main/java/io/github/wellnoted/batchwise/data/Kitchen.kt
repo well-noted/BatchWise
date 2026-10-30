@@ -79,11 +79,19 @@ object Kitchen {
         val others: List<OthersGroup>,
         /** Ordinary stock by place, not out. */
         val byLocation: Map<StorageLocation, List<Row>>,
+        /** The household's storage areas, to name where each item is. */
+        val areas: List<io.github.wellnoted.batchwise.core.household.StorageArea> = io.github.wellnoted.batchwise.core.household.StorageAreas.DEFAULTS,
         /** Batches still being made (ferments, cures): not stock yet. */
         val inProgress: List<Row>,
         /** Out of stock: kept so it can be restocked. */
         val out: List<Row>,
     ) {
+        /** The name of the area [item] is in. */
+        fun areaName(item: InventoryItem): String = AreaEdits.placeName(areas, item)
+
+        /** Whether [type] has more than one area, so naming the type alone doesn't say where. */
+        fun severalAreas(type: StorageLocation): Boolean = areas.count { it.type == type } > 1
+
         val isEmpty: Boolean get() = prepped.isEmpty() && others.isEmpty() && byLocation.values.all { it.isEmpty() } && inProgress.isEmpty() && out.isEmpty()
     }
 
@@ -122,6 +130,7 @@ object Kitchen {
             prepped = mine.sortedWith(soonest),
             others = others,
             byLocation = StorageLocation.entries.associateWith { loc -> stock.filter { !it.item.isLeftover && it.item.location == loc }.sortedBy { it.item.name.lowercase() } },
+            areas = io.github.wellnoted.batchwise.core.household.StorageAreas.list(household ?: Household()),
             inProgress = shown.filter { it.item.inProgress }.sortedBy { it.item.name.lowercase() },
             out = shown.filter { !it.item.inProgress && it.item.level == StockLevel.OUT }.sortedBy { it.item.name.lowercase() },
         )
@@ -140,7 +149,7 @@ object Kitchen {
     /** Changes that put bought shopping-list lines away, as [Purchases.fromListItem] reads them. */
     fun putAwayChanges(store: Store, catalog: FoodCatalog, items: List<io.github.wellnoted.batchwise.core.shopping.ListItem>, today: IsoDate): List<Change> {
         val matches = store.confirmedMatches()
-        return Purchases.changes(items.map { byWeight(Purchases.fromListItem(it), catalog, matches) }, store.inventory(), catalog, today, ::newId, matches)
+        return Purchases.changes(items.map { byWeight(Purchases.fromListItem(it), catalog, matches) }, store.inventory(), catalog, today, ::newId, matches, store.storageAreas())
     }
 
     /** Kinds of food used a whole one at a time: these stay counted even when the pack says its weight. */
@@ -199,6 +208,6 @@ object Kitchen {
     /** Changes that put a hand-added item away: into a matching item, or as a new one in the usual place for its kind. */
     fun addChanges(store: Store, catalog: FoodCatalog, purchase: Purchase, today: IsoDate): List<Change> {
         val matches = store.confirmedMatches()
-        return Purchases.changes(listOf(byWeight(purchase, catalog, matches)), store.inventory(), catalog, today, ::newId, matches)
+        return Purchases.changes(listOf(byWeight(purchase, catalog, matches)), store.inventory(), catalog, today, ::newId, matches, store.storageAreas())
     }
 }

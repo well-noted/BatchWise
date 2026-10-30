@@ -576,6 +576,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     /** Kept until the household changes: nearly every screen reads it. */
     fun household(): Household? = householdRow.get()
 
+    /** The household's storage areas (the four built-in ones until it makes its own). */
+    fun storageAreas(): List<io.github.wellnoted.batchwise.core.household.StorageArea> =
+        io.github.wellnoted.batchwise.core.household.StorageAreas.list(household() ?: Household())
+
     // ---- Plan ----
 
     fun planEntries(from: IsoDate, to: IsoDate): List<PlanEntry> =

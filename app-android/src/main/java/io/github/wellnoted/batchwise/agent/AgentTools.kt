@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.agent
 
 import io.github.wellnoted.batchwise.data.AppCatalog
+import io.github.wellnoted.batchwise.data.AreaEdits
 import io.github.wellnoted.batchwise.data.Balance
 import io.github.wellnoted.batchwise.data.WaterLog
 import io.github.wellnoted.batchwise.core.household.Water
@@ -281,12 +282,14 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         // ---- Kitchen: inventory, cooking, eating, thawing ----
         spec(
             "get_inventory",
-            "What's in the fridge, freezer and pantry, leftovers included, soonest to use first. Each item has its count, level (IN_STOCK, OPENED, LOW, OUT), location, " +
+            "What's in the fridge, freezer and pantry, leftovers included, soonest to use first. Each item has its count, level (IN_STOCK, OPENED, LOW, OUT), location, its storage area (area: id and name), " +
                 "useBy with daysLeft, freshness (past, soon, ok, unknown) and basis; leftover containers have recipeId and personName (whose they are; none means shared).",
         ) {
             str("location", "fridge, freezer, pantry or other"); int("expiring_within_days", "Only items to use within this many days (past their use-by included)")
+            str("area", "Only this storage area, by id or name (list_areas)")
             bool("include_out", "Include items that are out (default true)")
         },
+        spec("list_areas", "The household's storage areas: id, name, type (fridge, freezer, pantry, other) and how many items sit in each. Use an area's id or name with get_inventory and move_inventory. Add, rename and remove areas in the app.") {},
         spec("add_purchase", "Put things just bought (or given) into the inventory, as one change. Each joins the same item when it keeps (more cans) or becomes a new item dated today in the usual place for its kind. Counts default to one item.") {
             arr("items", "[{name, food_id?, count? (default 1), unit? (ITEM, CAN, OZ, LB, G, … default ITEM), unit_size? and unit_size_unit? (one pack's size, e.g. 24 OZ: packs with a weight are tracked by weight, except things used whole like cans and eggs), location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]", required = true)
         },
@@ -296,8 +299,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec("set_inventory_level", "Say items are opened, running low, out, or back in stock (in_stock), as one change. Opening something shortens how long it keeps; out empties its count.") {
             arr("items", "[{id, level}]: level is in_stock, opened, low or out", required = true)
         },
-        spec("move_inventory", "Move an item to the fridge, freezer, pantry or other, e.g. freezing leftovers or thawing something for tomorrow. Its keeping time starts again there. With count, only that many units move.") {
-            str("id", "Item id", required = true); str("to", "fridge, freezer, pantry or other", required = true); num("count", "Units to move (default all)")
+        spec("move_inventory", "Move an item to another storage area, or to the fridge, freezer, pantry or other, e.g. freezing leftovers or thawing something for tomorrow. Name the place with area (id or name), or with to (a type) when there is only one area of it; with several, ask which. Moving to another type starts its keeping time again there. With count, only that many units move.") {
+            str("id", "Item id", required = true); str("to", "fridge, freezer, pantry or other (optional when area is given)"); str("area", "Storage area id or name"); num("count", "Units to move (default all)")
         },
         spec("set_use_by", "Set an item's use-by date: one printed on the pack or a correction from the user, or with estimated=true your own estimate. Leave date out to go back to the automatic estimate. Never ask the user for dates.") {
             str("id", "Item id", required = true); str("date", "yyyy-MM-dd, or leave out to clear"); bool("estimated", "It's an estimate, not a printed or given date (default false)")
@@ -437,6 +440,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             }
             "add_food" -> addFood(input)
             "get_inventory" -> getInventory(input)
+            "list_areas" -> listAreas()
             "add_purchase" -> addPurchase(input)
             "adjust_inventory" -> adjustInventory(input)
             "set_inventory_level" -> setLevels(input)
@@ -1085,8 +1089,11 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val within = a.int("expiring_within_days")
         val includeOut = (a["include_out"] as? JsonPrimitive)?.booleanOrNull != false
         val h = store.household()
+        val areas = store.storageAreas()
+        val only = a.strOrNull("area")?.let { resolveArea(areas, it) }
         val rows = store.inventory()
             .filter { loc == null || it.location == loc }
+            .filter { only == null || AreaEdits.areaOf(areas, it).id == only.id }
             .filter { includeOut && within == null || it.level != StockLevel.OUT }
             .map { it to ShelfLife.useBy(it, it.foodId?.let(catalog::food), it.recipeId?.let(store::recipe)) }
             .map { (item, useBy) -> Triple(item, useBy, if (item.inProgress) null else useBy.daysLeft(today)) }
@@ -1098,6 +1105,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     useBy.date?.let { put("useBy", it) }; days?.let { put("daysLeft", it) }; put("basis", useBy.basis)
                     put("freshness", when { days == null -> "unknown"; days < 0 -> "past"; days <= Kitchen.SOON_DAYS -> "soon"; else -> "ok" })
                     item.personId?.let { pid -> put("personName", h?.person(pid)?.name ?: pid) }
+                    val area = AreaEdits.areaOf(areas, item)
+                    put("areaId", area.id); put("area", buildJsonObject { put("id", area.id); put("name", area.name) })
                 }))
             }
         }, "Checked the inventory (${rows.size})")
@@ -1114,7 +1123,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             )
         }
         val matches = store.confirmedMatches()
-        val changes = Purchases.changes(purchases.map { Kitchen.byWeight(it, catalog, matches) }, store.inventory(), catalog, today(), Kitchen::newId, matches)
+        val changes = Purchases.changes(purchases.map { Kitchen.byWeight(it, catalog, matches) }, store.inventory(), catalog, today(), Kitchen::newId, matches, store.storageAreas())
         return commit(if (purchases.size == 1) "Add ${purchases[0].name}" else "Add ${purchases.size} things to the kitchen", changes, buildJsonObject { put("status", "applied"); put("added", purchases.size) })
     }
 
@@ -1134,9 +1143,27 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         return commit(if (changes.size == 1) changes[0].describe() else "Update ${changes.size} inventory levels", changes)
     }
 
+    private fun resolveArea(areas: List<io.github.wellnoted.batchwise.core.household.StorageArea>, ref: String) =
+        try { io.github.wellnoted.batchwise.core.household.StorageAreas.resolve(areas, ref) } catch (e: IllegalArgumentException) { throw ToolInputError(e.message ?: "unknown storage area") }
+
+    private fun listAreas(): ToolOutcome {
+        val listing = AreaEdits.listing(store.household(), store.inventory())
+        return ToolOutcome(buildJsonArray {
+            listing.forEach { l -> add(buildJsonObject { put("id", l.area.id); put("name", l.area.name); put("type", l.area.type.name.lowercase()); put("items", l.count) }) }
+        }, "Listed the storage areas")
+    }
+
     private fun moveInventory(a: JsonObject): ToolOutcome {
         val item = item(a.str("id"))
-        val to = location(a.str("to"))
+        val areas = store.storageAreas()
+        val named = a.strOrNull("area")?.let { resolveArea(areas, it) }
+        val type = a.strOrNull("to")?.let(::location)
+        if (named != null && type != null && named.type != type) throw ToolInputError("${named.name} is a ${named.type.name.lowercase()} area, not a ${type.name.lowercase()} one")
+        val target = named ?: (type ?: throw ToolInputError("give area, or to (fridge, freezer, pantry or other)")).let { t ->
+            io.github.wellnoted.batchwise.core.household.StorageAreas.onlyAreaOf(areas, t)
+                ?: throw ToolInputError("there is more than one ${t.name.lowercase()} area, so say which one (area): " + io.github.wellnoted.batchwise.core.household.StorageAreas.describe(areas.filter { it.type == t }))
+        }
+        val to = target.type
         val count = a.num("count")
         val amount = item.quantity?.amount
         if (count != null) {
@@ -1145,8 +1172,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             if (count > amount + 1e-9) throw ToolInputError("there are only ${InventoryStock.fmt(amount)} of ${item.name}")
         }
         val partial = count != null && amount != null && count < amount - 1e-9
-        if (!partial && item.location == to) throw ToolInputError("${item.name} is already in the ${to.name.lowercase()}")
-        val change = Change.MoveInventory(item.id, to, today(), count = count.takeIf { partial }, newId = if (partial) Kitchen.newId() else null, name = item.name)
+        if (!partial && AreaEdits.areaOf(areas, item).id == target.id) throw ToolInputError("${item.name} is already in ${target.name}")
+        val change = AreaEdits.move(item, target, today(), count = count.takeIf { partial }, newId = if (partial) Kitchen.newId() else null)
         return commit(change.describe(), listOf(change))
     }
 
