@@ -53,6 +53,7 @@ object KitchenTimers {
     private const val TAG = "kitchen_timer"
     private const val SUMMARY_ID = 1
     const val ADD_MS = 5 * 60_000L
+    const val ADD_ONE_MS = 60_000L
 
     private val state = MutableStateFlow<TimerBoard?>(null)
 
@@ -121,10 +122,13 @@ object KitchenTimers {
         }
     }
 
-    private fun pending(context: Context, action: String, id: String?, flags: Int): PendingIntent {
-        val i = Intent(context, TimerReceiver::class.java).setAction(action).also { if (id != null) it.putExtra(TimerReceiver.EXTRA_ID, id) }
-        // One request code per timer so each timer's Stop and +5 are separate intents.
-        return PendingIntent.getBroadcast(context, id?.hashCode() ?: 0, i, flags or PendingIntent.FLAG_IMMUTABLE)
+    private fun pending(context: Context, action: String, id: String?, flags: Int, addMs: Long = 0): PendingIntent {
+        val i = Intent(context, TimerReceiver::class.java).setAction(action).also {
+            if (id != null) it.putExtra(TimerReceiver.EXTRA_ID, id)
+            if (addMs > 0) it.putExtra(TimerReceiver.EXTRA_MS, addMs)
+        }
+        // One request code per timer and amount, so each timer's Cancel, +1 and +5 are separate intents (extras don't tell PendingIntents apart).
+        return PendingIntent.getBroadcast(context, (id?.hashCode() ?: 0) * 31 + addMs.toInt(), i, flags or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun cancelNotification(context: Context, id: String) = context.getSystemService(NotificationManager::class.java).cancel(TAG, id.hashCode())
@@ -166,7 +170,8 @@ object KitchenTimers {
                 .setGroup(GROUP)
                 .setContentIntent(openTimers(context))
                 .addAction(0, "Cancel", pending(context, TimerReceiver.ACTION_STOP, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT))
-                .addAction(0, "Add 5 minutes", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT))
+                .addAction(0, "+1 min", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT, ADD_ONE_MS))
+                .addAction(0, "+5 min", pending(context, TimerReceiver.ACTION_ADD, r.timerId, PendingIntent.FLAG_UPDATE_CURRENT, ADD_MS))
                 .build()
             nm.notify(TAG, r.timerId.hashCode(), n)
         }
@@ -236,7 +241,7 @@ object KitchenTimers {
             // Swiping it away is the same as Dismiss: the finished timer goes from the list too.
             .setDeleteIntent(pending(context, TimerReceiver.ACTION_STOP, id, PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(0, "Dismiss", pending(context, TimerReceiver.ACTION_STOP, id, PendingIntent.FLAG_UPDATE_CURRENT))
-            .addAction(0, "Add 5 minutes", pending(context, TimerReceiver.ACTION_ADD, id, PendingIntent.FLAG_UPDATE_CURRENT))
+            .addAction(0, "+1 min", pending(context, TimerReceiver.ACTION_ADD, id, PendingIntent.FLAG_UPDATE_CURRENT, ADD_ONE_MS))
             .build()
         // Keep ringing and buzzing until it's dealt with, not once. It stays in the shade until dismissed.
         n.flags = n.flags or android.app.Notification.FLAG_INSISTENT
@@ -249,13 +254,13 @@ object KitchenTimers {
             context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 }
 
-/** The alarm going off, the notification's Dismiss and Add 5 minutes, and the phone starting up. */
+/** The alarm going off, the notification's Cancel/Dismiss and +1/+5 minutes, and the phone starting up. */
 class TimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(EXTRA_ID)
         when (intent.action) {
             ACTION_STOP -> id?.let { KitchenTimers.stop(context, it) }
-            ACTION_ADD -> id?.let { KitchenTimers.addTime(context, it) }
+            ACTION_ADD -> id?.let { KitchenTimers.addTime(context, it, intent.getLongExtra(EXTRA_MS, KitchenTimers.ADD_MS)) }
             ACTION_ALARM -> KitchenTimers.fireDue(context)
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> KitchenTimers.restore(context)
         }
@@ -266,5 +271,6 @@ class TimerReceiver : BroadcastReceiver() {
         const val ACTION_STOP = "io.github.wellnoted.batchwise.TIMER_STOP"
         const val ACTION_ADD = "io.github.wellnoted.batchwise.TIMER_ADD"
         const val EXTRA_ID = "timer_id"
+        const val EXTRA_MS = "add_ms"
     }
 }

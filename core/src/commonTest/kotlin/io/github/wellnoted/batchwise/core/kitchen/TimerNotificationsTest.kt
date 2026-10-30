@@ -59,4 +59,29 @@ class TimerNotificationsTest {
         val b = TimerBoard().start("a", "Chili", "Simmer", min, 0).markNotified("a").addTime("a", 5 * min, 2 * min)
         assertEquals(listOf("a"), TimerNotifications.plan(b, 2 * min).running.map { it.timerId })
     }
+
+    @Test
+    fun extendingARunningTimerMovesItsEndAndTheAlarm() {
+        val b = TimerBoard().start("a", "Chili", "Simmer", 10 * min, 0).addTime("a", min, 3 * min)
+        assertEquals(11 * min, b.get("a")!!.endsAtMs)
+        assertEquals(11 * min, b.nextAlarmAtMs)
+        assertEquals(11 * min, TimerNotifications.plan(b, 3 * min).running.single().endsAtMs)
+    }
+
+    @Test
+    fun extendingAFinishedTimerRestartsItFromNowAndArmsTheAlarmAgain() {
+        val done = TimerBoard().start("a", "Chili", "Simmer", min, 0).markNotified("a")
+        assertNull(done.nextAlarmAtMs)
+        val b = done.addTime("a", min, 10 * min)
+        assertEquals(11 * min, b.get("a")!!.endsAtMs)
+        assertEquals(false, b.get("a")!!.notified)
+        assertEquals(11 * min, b.nextAlarmAtMs)
+    }
+
+    @Test
+    fun cancellingOneTimerLeavesTheOthersAndMovesTheAlarm() {
+        val b = TimerBoard().start("a", "Chili", "Simmer", 5 * min, 0).start("b", "Rice", "Cook", 9 * min, 0).stop("a")
+        assertEquals(9 * min, b.nextAlarmAtMs)
+        assertNull(b.stop("b").nextAlarmAtMs)
+    }
 }
