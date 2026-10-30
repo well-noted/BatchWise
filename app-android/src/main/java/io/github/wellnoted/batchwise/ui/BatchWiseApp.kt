@@ -143,6 +143,16 @@ fun BatchWiseApp() {
         if (openInbox && ready) { FocusBus.openInbox.value = false; nav.navigate(Routes.INBOX) { launchSingleTop = true } }
     }
 
+    // A tap on a cooking notification goes back into Cooking Mode; the step it was left at is remembered there.
+    val openCook by FocusBus.openCook.collectAsState()
+    LaunchedEffect(openCook, ready) {
+        val t = openCook ?: return@LaunchedEffect
+        if (!ready) return@LaunchedEffect
+        FocusBus.openCook.value = null
+        // Already in Cooking Mode (the notification was tapped from over the app): nothing to do.
+        if (nav.currentBackStackEntry?.destination?.route != Routes.COOK) nav.navigate(Routes.cook(t.recipeIds, t.from, t.to)) { launchSingleTop = true }
+    }
+
     // A recipe file opened with BatchWise or shared to it.
     val recipeFile by RecipeFileBus.incoming.collectAsState()
     recipeFile?.takeIf { ready }?.let { uri ->

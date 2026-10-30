@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wellnoted.batchwise.core.kitchen.CookingSession
 import io.github.wellnoted.batchwise.core.kitchen.Durations
 import io.github.wellnoted.batchwise.core.kitchen.KitchenTimer
 import io.github.wellnoted.batchwise.core.kitchen.TimerBoard
@@ -64,16 +66,42 @@ import kotlinx.coroutines.delay
  * state beside the timers and its own entry in [KitchenToolsSheet].
  */
 
+/** The cooking session open on screen, if any: timers started meanwhile nest under its notification. */
+object CookingFocus {
+    @Volatile var key: String? = null
+}
+
+/**
+ * Keeps this recipe's cooking notification up while Cooking Mode is open, with the current step.
+ * On leaving, the notification goes unless timers started here are still running or ringing.
+ */
+@Composable
+fun CookingSessionEffect(recipeIds: List<String>, from: String?, to: String?, titles: List<String>, page: Int, count: Int) {
+    val context = LocalContext.current.applicationContext
+    val key = remember(recipeIds, from) { CookingSession.keyOf(recipeIds, from) }
+    DisposableEffect(key) {
+        CookingFocus.key = key
+        KitchenTimers.beginSession(context, CookingSession(key, recipeIds, from, to, titles.joinToString(", "), page, count))
+        onDispose {
+            if (CookingFocus.key == key) CookingFocus.key = null
+            KitchenTimers.leaveSession(context, key)
+        }
+    }
+    LaunchedEffect(key, page, count) { KitchenTimers.sessionStep(context, key, page, count) }
+}
+
 /** Starts a timer for (recipe title, step text, seconds). Asks for notifications the first time, in context, and says so if they're off. */
 @Composable
 fun rememberTimerStarter(): (String, String, Int) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
     fun begin(t: Triple<String, String, Int>, notifyOk: Boolean) {
-        KitchenTimers.start(context, t.first, t.second, t.third)
-        val msg = if (notifyOk) "Timer started: ${Durations.label(t.third)}"
-        else "Timer started, but notifications are off, so it can't ring when the app is closed. Turn them on in Settings."
-        Toast.makeText(context, msg, if (notifyOk) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+        KitchenTimers.start(context, t.first, t.second, t.third, CookingFocus.key)
+        // Told once that notifications are off; after that the timer just starts, and the timers list still says so.
+        val warn = !notifyOk && KitchenTimers.shouldWarnNotificationsOff(context)
+        val msg = if (warn) "Timer started, but notifications are off, so it can't ring when the app is closed. Turn them on in Settings."
+        else "Timer started: ${Durations.label(t.third)}"
+        Toast.makeText(context, msg, if (warn) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pending?.let { begin(it, granted) }
@@ -151,6 +179,9 @@ fun RunningTimersStrip() {
     val context = LocalContext.current
     val board by KitchenTimers.board(context).collectAsState()
     var open by remember { mutableStateOf(false) }
+    // A tap on a timer notification brings the app back where it was and shows the list.
+    val tapped by FocusBus.openTimers.collectAsState()
+    LaunchedEffect(tapped) { if (tapped) { FocusBus.openTimers.value = false; open = true } }
     // Catches timers that ran out while the app was in the background and the alarm hasn't been handled.
     LaunchedEffect(board.timers.size) { KitchenTimers.fireDue(context) }
     if (board.timers.isEmpty()) { open = false; return }

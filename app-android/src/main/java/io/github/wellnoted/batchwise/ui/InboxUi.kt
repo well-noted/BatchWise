@@ -101,11 +101,18 @@ internal fun SectionCard(
 
 // ---- Jumping to an item and flashing it ----
 
+/** A cooking session to return to: its recipes and, for a prep session, its dates. */
+data class CookTarget(val recipeIds: List<String>, val from: String?, val to: String?)
+
 /** Where a tapped notice wants to land. The screen it opens takes it ([take]) and highlights the item. */
 object FocusBus {
     val pending = MutableStateFlow<Inbox.Target?>(null)
     /** Set by a tap on a phone notification: open the panel. */
     val openInbox = MutableStateFlow(false)
+    /** Set by a tap on a kitchen-timer notification: show the running timers. */
+    val openTimers = MutableStateFlow(false)
+    /** Set by a tap on a cooking notification: go back into Cooking Mode for it. */
+    val openCook = MutableStateFlow<CookTarget?>(null)
 
     fun request(t: Inbox.Target) { pending.value = t }
 

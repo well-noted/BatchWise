@@ -104,10 +104,21 @@ class MainActivity : ComponentActivity() {
     /** A tap on one of the app's phone notifications opens the notifications panel. */
     private fun openInboxIf(intent: Intent?) {
         if (intent?.action == OPEN_INBOX) io.github.wellnoted.batchwise.ui.FocusBus.openInbox.value = true
+        if (intent?.action == OPEN_TIMERS) io.github.wellnoted.batchwise.ui.FocusBus.openTimers.value = true
+        if (intent?.action == OPEN_COOK) {
+            val ids = intent.getStringExtra(EXTRA_RECIPES).orEmpty().split(',').filter { it.isNotBlank() }
+            if (ids.isNotEmpty()) io.github.wellnoted.batchwise.ui.FocusBus.openCook.value =
+                io.github.wellnoted.batchwise.ui.CookTarget(ids, intent.getStringExtra(EXTRA_FROM), intent.getStringExtra(EXTRA_TO))
+        }
     }
 
     companion object {
         const val OPEN_INBOX = "io.github.wellnoted.batchwise.OPEN_INBOX"
+        const val OPEN_TIMERS = "io.github.wellnoted.batchwise.OPEN_TIMERS"
+        const val OPEN_COOK = "io.github.wellnoted.batchwise.OPEN_COOK"
+        const val EXTRA_RECIPES = "cook_recipes"
+        const val EXTRA_FROM = "cook_from"
+        const val EXTRA_TO = "cook_to"
     }
 
     private fun share(text: String) {

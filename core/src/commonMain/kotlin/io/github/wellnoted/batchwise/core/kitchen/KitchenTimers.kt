@@ -20,6 +20,8 @@ data class KitchenTimer(
     val endsAtMs: Long,
     /** True once the alarm has gone off, so it isn't announced twice. The timer stays listed until it's stopped. */
     val notified: Boolean = false,
+    /** The [CookingSession] it was started in, if any. Timers saved without it (older ones) are plain kitchen timers. */
+    val session: String? = null,
 ) {
     fun remainingMs(now: Long): Long = (endsAtMs - now).coerceAtLeast(0)
     fun isRinging(now: Long): Boolean = now >= endsAtMs
@@ -34,9 +36,9 @@ data class KitchenTimer(
 @Serializable
 data class TimerBoard(val timers: List<KitchenTimer> = emptyList()) {
 
-    fun start(id: String, label: String, detail: String, durationMs: Long, now: Long): TimerBoard {
+    fun start(id: String, label: String, detail: String, durationMs: Long, now: Long, session: String? = null): TimerBoard {
         require(durationMs > 0) { "a timer needs a positive duration" }
-        return copy(timers = timers + KitchenTimer(id, label, detail, now, now + durationMs))
+        return copy(timers = timers + KitchenTimer(id, label, detail, now, now + durationMs, session = session))
     }
 
     /** Adds time to a running timer, or restarts a ringing one for that long from [now]. */
