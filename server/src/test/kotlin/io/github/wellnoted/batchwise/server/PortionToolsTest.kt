@@ -77,6 +77,37 @@ class PortionToolsTest {
         }
     }
 
+    /** The bug: after an override, get_recipe people= said the unadjusted amounts while set_portion and the calories said the adjusted ones. */
+    @Test
+    fun getRecipeShowsWhatSetPortionRecordedAndMatchesItsCalories() {
+        val h = harness()
+        h.run { call, _, _ ->
+            val asked = """{"id":"eggs-toast","people":["thomas"],"occasion":"breakfast","date":"2026-10-26"}"""
+            val planned = call("get_recipe", asked).obj["portions"]!!.jsonArray[0].jsonObject
+            assertTrue(planned.line(0).num("amount") > 3.0 && planned.line(1).num("amount") > 3.0, "needs more than 3 to lower: $planned")
+            val reply = call("set_portion", """{"entry_id":"b1","person":"thomas","amounts":[{"ingredient":"eggs","quantity":3,"unit":"item"},{"ingredient":"toast","quantity":3,"unit":"slice"}]}""")
+            assertFalse(reply.isError, reply.text)
+            val said = reply.obj["portion"]!!.jsonObject
+            val shown = call("get_recipe", asked).obj["portions"]!!.jsonArray[0].jsonObject
+            assertEquals(3.0, shown.line(0).num("amount"))
+            assertEquals(3.0, shown.line(1).num("amount"))
+            assertEquals(said.num("kcal"), shown.num("kcal"), 1e-6)
+            assertEquals(said["ingredients"], shown["ingredients"])
+        }
+    }
+
+    @Test
+    fun getRecipeShowsAScaledEntryAtItsScale() {
+        val h = harness()
+        h.run { call, _, _ ->
+            val asked = """{"id":"eggs-toast","people":["thomas"],"occasion":"breakfast","date":"2026-10-26"}"""
+            val said = call("set_portion", """{"entry_id":"b1","person":"thomas","scale":0.5}""").obj["portion"]!!.jsonObject
+            val shown = call("get_recipe", asked).obj["portions"]!!.jsonArray[0].jsonObject
+            assertEquals(said.num("kcal"), shown.num("kcal"), 1e-6)
+            assertEquals(said["ingredients"], shown["ingredients"])
+        }
+    }
+
     @Test
     fun scaleSetsServingsAndAmountsCanBeCleared() {
         val h = harness()

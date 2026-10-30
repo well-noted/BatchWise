@@ -254,19 +254,29 @@ object Planning {
         }.getOrNull()
     }
 
-    /** A line of someone's portion: what was planned (times their servings) and what they had, when it differs. */
-    data class PortionLine(val key: String, val name: String, val planned: Quantity?, val had: Quantity?)
+    /**
+     * A line of someone's portion at 1× (the portion sized to their targets, before any scale or change): [planned]
+     * is its amount, [kcal] what that holds, and [had] what they recorded having of it instead, when they did.
+     */
+    data class PortionLine(val key: String, val name: String, val planned: Quantity?, val had: Quantity?, val kcal: Double = 0.0)
+
+    /** The lines of a portion and the calories of the whole portion at 1×, which may be more than the lines hold. */
+    data class PortionLines(val lines: List<PortionLine>, val baseKcal: Double)
 
     /** [personId]'s portion of [entry], line by line, or null when it can't be portioned. */
-    fun portionLines(store: Store, catalog: io.github.wellnoted.batchwise.core.food.FoodCatalog, entry: PlanEntry, personId: String): List<PortionLine>? {
+    fun portionLines(store: Store, catalog: io.github.wellnoted.batchwise.core.food.FoodCatalog, entry: PlanEntry, personId: String): PortionLines? {
         val household = store.household() ?: return null
         val me = entry.attendees.firstOrNull { it.personId == personId } ?: return null
+        // Sized as it is planned, but with no scale and no changes: the ring is a multiple of this.
         val portion = runCatching {
-            Balance.calculator(store, catalog, household, plan = store.planEntries(entry.date, entry.date)).portions(entry.copy(attendees = listOf(me)))
+            Balance.calculator(store, catalog, household, plan = store.planEntries(entry.date, entry.date)).portions(entry.copy(attendees = listOf(me.copy(servings = 1.0, amounts = emptyMap()))))
         }.getOrNull()?.portions?.firstOrNull() ?: return null
-        return portion.solution.rounded(servings = me.servings).lines.mapIndexed { i, l ->
-            PortionLine(PortionAmounts.key(i), l.name, l.quantity, me.amounts[PortionAmounts.key(i)])
+        val rounded = portion.solution.rounded()
+        val lines = rounded.lines.mapIndexed { i, l ->
+            val kcal = l.grams?.let { g -> portion.solution.resolved.lines[i].food?.nutrientsFor(g)?.kcal } ?: 0.0
+            PortionLine(PortionAmounts.key(i), l.name, l.quantity, me.amounts[PortionAmounts.key(i)], kcal)
         }
+        return PortionLines(lines, rounded.nutrients.kcal)
     }
 
     /** A short chip label for a portion multiple: "½", "¾", "1", "1½", "2". */
