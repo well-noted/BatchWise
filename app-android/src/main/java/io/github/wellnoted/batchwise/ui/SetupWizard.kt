@@ -161,8 +161,8 @@ private fun WelcomeStep() {
 private fun ServerStep(onConnected: () -> Unit) {
     val info by rememberQuery { store.meta(SyncClient.META_URL).orEmpty() to syncConfigured() }
     Heading(
-        "Your server",
-        "A BatchWise server is optional. It keeps your phones in one household and lets AI assistants help plan. " +
+        "Your household",
+        "Connect to your household's BatchWise server to share plans, recipes and lists across phones and let AI assistants help plan. It is optional. " +
             "Without one, BatchWise works fully on this phone.",
     )
     val (url, connected) = info ?: return Loading(Modifier.fillMaxWidth().padding(32.dp))

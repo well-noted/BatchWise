@@ -9,7 +9,7 @@ enum class WizardStep(
     val whereLater: String,
 ) {
     WELCOME("Welcome", false, ""),
-    SERVER("Your server", true, "Settings → Sync and history → Server sync"),
+    SERVER("Your household", true, "Settings → Sync and history → Server sync"),
     PEOPLE("Who's eating", true, "Settings → Household"),
     CALORIES("Units and calories", true, "Settings → Display → Measurements, and Settings → Household → a person"),
     DAY("Your day and food", true, "Settings → Household → a person (plan type, allergies and diets)"),
