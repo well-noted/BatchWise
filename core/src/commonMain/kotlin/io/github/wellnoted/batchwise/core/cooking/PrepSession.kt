@@ -68,7 +68,7 @@ data class PrepSession(
             household: Household,
             catalog: FoodCatalog,
         ): PrepSession {
-            val calc = PlanCalculator(household, load, catalog)
+            val calc = PlanCalculator(household, load, catalog, plan = plan)
             val problems = mutableListOf<PlanProblem>()
             val onTheDay = recipeIds.distinct().mapNotNull(load).filter { it.prep.onTheDay }
             val fresh = onTheDay.filter { it.prep == PrepStyle.FRESH }

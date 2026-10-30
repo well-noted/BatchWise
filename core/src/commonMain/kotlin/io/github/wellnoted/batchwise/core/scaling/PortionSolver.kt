@@ -213,6 +213,21 @@ object PortionSolver {
         return PortionSolution(resolved, target, mode, s, multipliers, nutrients, choice)
     }
 
+    /**
+     * A portion that is [factor] times one serving of every line, not sized to
+     * a target: a fixed share of the recipe ([factor] = share × the recipe's
+     * servings). [target] is only what it's compared with. Its calories and
+     * nutrients are the real ones for that much of the recipe.
+     */
+    fun fixed(resolved: ResolvedRecipe, factor: Double, target: MacroTarget): PortionSolution {
+        require(factor > 0 && factor.isFinite()) { "a share of a recipe is more than 0" }
+        val choice = chooseBasis(resolved)
+            ?: throw IllegalArgumentException("recipe '${resolved.recipe.title}' has no resolvable energy")
+        val nutrients = if (choice.basis == NutritionBasis.DECLARED) resolved.recipe.declaredNutritionPerServing!! * factor
+        else Nutrients.sum(resolved.lines.map { it.nutrientsPerServing * factor })
+        return PortionSolution(resolved, target, ScalingMode.WHOLE, factor, List(resolved.lines.size) { factor }, nutrients, choice)
+    }
+
     /** The roles in this recipe that balancing can move. When empty, only whole scaling is possible. */
     fun balanceableRoles(resolved: ResolvedRecipe): Set<Role> =
         resolved.lines.filter { it.ingredient.role.balanceable && it.nutrientsPerServing.kcal > 0 }

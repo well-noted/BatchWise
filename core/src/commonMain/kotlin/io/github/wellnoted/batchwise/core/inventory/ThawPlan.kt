@@ -230,7 +230,7 @@ object ThawPlan {
 
         // Raw ingredients: meals still to be cooked, one batch per run of days with the same recipe, cooked on the first.
         // A recipe made fresh is cooked on each day it's eaten, so each day is a batch of its own.
-        val calc = PlanCalculator(s.data.household, recipes::get, catalog)
+        val calc = PlanCalculator(s.data.household, recipes::get, catalog, plan = s.data.plan)
         val stock = inventory.filter { !it.isLeftover && it.level != StockLevel.OUT }
         val fridgeLeft = mutableMapOf<String, Double>()
         val frozenLeft = mutableMapOf<String, Double>()

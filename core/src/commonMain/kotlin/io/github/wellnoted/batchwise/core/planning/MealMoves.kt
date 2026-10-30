@@ -1,21 +1,27 @@
 package io.github.wellnoted.batchwise.core.planning
 
-import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlannedDrink
+import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.inventory.ShelfLife
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Snapshot
 
 /**
- * Putting a meal in a slot that already has a planned recipe meal. The food
- * for that meal was bought, or cooked, so it isn't dropped: it moves to a
- * later day, and stays in prep, on the shopping list and with its containers.
+ * Putting a meal in the plan. A slot (a day's occasion) can hold several
+ * meals for the same people, so a meal that is added lands beside the ones
+ * already there and nothing is pushed out. Only an explicit swap replaces: a
+ * meal with the id of one already planned (see [PlanEntry.freeId] for ids
+ * that don't), or one named in `replacing`.
  *
- * Where it goes, for the people it no longer feeds:
+ * What a swap replaces is a planned recipe meal whose food was bought or
+ * cooked, so it isn't dropped: it moves to a later day, and stays in prep, on
+ * the shopping list and with its containers. Where it goes, for the people it
+ * no longer feeds:
  * 1. the next day in the plan with the same occasion free for all of them;
  * 2. else the next free comparable occasion (lunch and dinner stand in for
  *    each other, snacks for snacks), later the same day first;
@@ -28,6 +34,9 @@ import io.github.wellnoted.batchwise.core.state.Snapshot
  * what replaces them is something else (a meal out, another recipe, skipping
  * it). Anything else is replaced as before. Taking a meal off for good is a
  * plain [Change.DeletePlanEntry]: its containers stay in the inventory.
+ *
+ * [moveToOccasion] is the other way a meal changes slot: the same meal, kept
+ * whole, at another food occasion.
  */
 object MealMoves {
     /**
@@ -43,13 +52,12 @@ object MealMoves {
     private val MAINS = listOf("lunch", "dinner", "meal")
 
     /**
-     * Places [meals] in the plan of [s]. Each replaces an entry with its own
-     * id (same day, occasion and people); [replacing] names one more entry
-     * they take the place of, as when a meal is swapped on the phone. A
-     * planned recipe meal sharing a slot with one of them is pushed out for
-     * the people they share. What's pushed out moves when it can (see above).
+     * Places [meals] in the plan of [s]. A meal whose id is already planned
+     * replaces that entry; [replacing] names more entries they take the place
+     * of, as when a meal is swapped on the phone. Anything else is added
+     * beside what's in its slot. What's replaced moves when it can (see above).
      */
-    fun place(s: Snapshot, meals: List<PlanEntry>, today: IsoDate, replacing: String? = null): Placing {
+    fun place(s: Snapshot, meals: List<PlanEntry>, today: IsoDate, replacing: Collection<String> = emptyList()): Placing {
         val ids = meals.map { it.id }.toSet()
         val recipes = meals.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.toSet()
         val eaten = s.data.eaten.map { it.entryId }.toSet()
@@ -57,34 +65,68 @@ object MealMoves {
             (e.source as MealSource.FromRecipe).recipeId !in recipes
 
         val dropped = mutableListOf<Change>()
-        val stays = mutableListOf<PlanEntry>()
-        val pushed = mutableListOf<Pair<PlanEntry, List<Attendee>>>()
+        val pushed = mutableListOf<PlanEntry>()
         for (e in s.data.plan) {
-            val people = when {
-                e.id in ids || e.id == replacing -> e.attendees
-                !movable(e) -> continue
-                else -> {
-                    val taken = meals.filter { it.date == e.date && it.occasionId == e.occasionId }.flatMap { m -> m.attendees.map { it.personId } }.toSet()
-                    e.attendees.filter { it.personId in taken }.ifEmpty { continue }
-                }
-            }
+            if (e.id !in ids && e.id !in replacing) continue
             if (e.id !in ids) dropped += Change.DeletePlanEntry(e.id)
-            if (!movable(e)) continue
-            val rest = e.attendees - people.toSet()
-            if (rest.isNotEmpty()) stays += e.copy(id = PlanEntry.idFor(e.date, e.occasionId, rest.map { it.personId }), attendees = rest)
-            pushed += e to people
+            if (movable(e)) pushed += e
         }
 
         val gone = dropped.map { (it as Change.DeletePlanEntry).id }.toSet() + ids
-        val plan = (s.data.plan.filter { it.id !in gone } + stays + meals).toMutableList()
+        val plan = (s.data.plan.filter { it.id !in gone } + meals).toMutableList()
         val last = plan.maxOfOrNull { it.date } ?: today
-        val moved = pushed.map { (e, people) ->
+        val moved = pushed.map { e ->
+            val people = e.attendees
             val (date, occasion) = destination(s, plan, e, people.map { it.personId }, last)
-            val to = e.copy(id = PlanEntry.idFor(date, occasion, people.map { it.personId }), date = date, occasionId = occasion, attendees = people)
+            val to = e.copy(id = PlanEntry.freeId(PlanEntry.idFor(date, occasion, people.map { it.personId }), plan.map { it.id }), date = date, occasionId = occasion)
             plan += to
             Moved(e, to, useBy(s, to))
         }
-        return Placing(dropped + stays.map { Change.UpsertPlanEntry(it) } + meals.map { Change.UpsertPlanEntry(it) } + moved.map { Change.UpsertPlanEntry(it.to) }, moved)
+        return Placing(dropped + meals.map { Change.UpsertPlanEntry(it) } + moved.map { Change.UpsertPlanEntry(it.to) }, moved)
+    }
+
+    /** [place] swapping out the one entry [replacing], as the phone's swap does. */
+    fun place(s: Snapshot, meals: List<PlanEntry>, today: IsoDate, replacing: String?): Placing =
+        place(s, meals, today, listOfNotNull(replacing))
+
+    /**
+     * The changes that put planned meal [entryId] at [occasionId] (on [date]
+     * when given, else its own day), as the same meal: its cooked state,
+     * what's been eaten, its weight, shares and drinks all go with it. Meals
+     * already at that occasion keep their place, so it joins them. Empty when
+     * it's already there. Drinks, the `drinks` occasion, aren't meals: nothing
+     * moves into or out of it.
+     */
+    fun moveToOccasion(s: Snapshot, entryId: String, occasionId: String, date: IsoDate? = null): List<Change> {
+        val entry = s.data.plan.firstOrNull { it.id == entryId }
+            ?: throw IllegalArgumentException(
+                if (s.data.drinks.any { it.id == entryId }) "$entryId is a drink; drinks can't be moved to a meal"
+                else "there's no planned meal $entryId",
+            )
+        require(occasionId.isNotBlank()) { "say which occasion to move it to" }
+        require(occasionId != PlannedDrink.ON_ITS_OWN && entry.occasionId != PlannedDrink.ON_ITS_OWN) {
+            "a meal can't move to or from drinks (the '${PlannedDrink.ON_ITS_OWN}' occasion)"
+        }
+        val day = date?.let(::requireIsoDate) ?: entry.date
+        if (day == entry.date && occasionId == entry.occasionId) return emptyList()
+        val people = entry.attendees.map { it.personId }
+        val id = PlanEntry.freeId(PlanEntry.idFor(day, occasionId, people), s.data.plan.filter { it.id != entry.id }.map { it.id })
+        val to = entry.copy(id = id, date = day, occasionId = occasionId)
+
+        val changes = mutableListOf<Change>(Change.DeletePlanEntry(entry.id), Change.UpsertPlanEntry(to))
+        // Eaten marks are keyed by the entry id, so they follow it.
+        s.data.eaten.filter { it.entryId == entry.id }.forEach {
+            changes += Change.SetEaten(entry.id, it.personId, it.date, false)
+            changes += Change.SetEaten(id, it.personId, it.date, true)
+        }
+        // A drink added from the meal goes with it, counts included.
+        s.data.drinks.filter { it.entryId == entry.id }.forEach { d ->
+            val moved = d.copy(id = PlannedDrink.idFor(day, occasionId, d.drink.name), date = day, occasionId = occasionId, entryId = id)
+            changes += Change.DeletePlannedDrink(d.id)
+            changes += Change.UpsertPlannedDrink(moved)
+            s.data.drinkCounts.filter { it.drinkId == d.id }.forEach { changes += Change.SetDrinkCount(moved.id, it.personId, it.count) }
+        }
+        return changes
     }
 
     /** Where [e] goes for [people], given the plan as it will be. */

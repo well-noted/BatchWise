@@ -104,6 +104,10 @@ sealed interface PlanProblem {
  * passes it for the portions people are shown. Shopping, cooking and prep
  * keep the default (1), so batches are bought and made for the normal
  * targets and balancing only changes how much of it each person has.
+ *
+ * [plan] is the entries around the one being portioned. It's how an occasion
+ * with several meals for the same person shares its target out (see
+ * [PlanEntry.weight]); without it every meal is sized to the whole target.
  */
 class PlanCalculator(
     private val household: Household,
@@ -111,6 +115,7 @@ class PlanCalculator(
     private val catalog: FoodCatalog,
     private val options: SolverOptions = SolverOptions(),
     private val kcalFactor: (personId: String, date: IsoDate) -> Double = { _, _ -> 1.0 },
+    private val plan: List<PlanEntry> = emptyList(),
 ) {
     /**
      * The person's target for an occasion on a date. An occasion that isn't in
@@ -126,6 +131,24 @@ class PlanCalculator(
             ?: daily * (template.kcalMultiplier / (template.occasions.size + 1).coerceAtLeast(1))
     }
 
+    /**
+     * The part of the occasion's target that [entry] gets [personId]: its
+     * weight over the weights of every meal they have at that occasion that is
+     * sized to the target (a recipe or leftover meal that isn't a fixed share).
+     * 1 when it's their only one.
+     */
+    fun mealFraction(entry: PlanEntry, personId: String): Double {
+        fun sized(e: PlanEntry) = (e.source is MealSource.FromRecipe || e.source is MealSource.Leftover) &&
+            e.attendees.any { it.personId == personId && it.share == null }
+        val others = plan.filter { it.id != entry.id && it.date == entry.date && it.occasionId == entry.occasionId && sized(it) }
+        if (others.isEmpty()) return 1.0
+        return entry.weight / (entry.weight + others.sumOf { it.weight })
+    }
+
+    /** [targetFor] for one meal: its part of the occasion's target when there are several. */
+    fun targetFor(entry: PlanEntry, personId: String): MacroTarget? =
+        targetFor(personId, entry.date, entry.occasionId)?.let { t -> mealFraction(entry, personId).let { f -> if (f == 1.0) t else t * f } }
+
     fun portions(entry: PlanEntry, problems: MutableList<PlanProblem> = mutableListOf()): EntryPortions? {
         val source = entry.source as? MealSource.FromRecipe ?: return null
         val recipe = recipes(source.recipeId) ?: run {
@@ -135,11 +158,18 @@ class PlanCalculator(
         val byServings = mutableListOf<Attendee>()
         var fallbackReason: String? = null
         val portions = entry.attendees.mapNotNull { a ->
-            val target = targetFor(a.personId, entry.date, entry.occasionId) ?: run {
+            val target = targetFor(entry, a.personId) ?: run {
                 problems += PlanProblem.MissingPerson(entry.id, a.personId); return@mapNotNull null
             }
-            runCatching { AttendeePortion(a, target, PortionSolver.solve(resolved, target, options)) }
-                .onFailure { byServings += a; fallbackReason = fallbackReason ?: it.message ?: "can't be portioned" }
+            val share = a.share
+            runCatching {
+                AttendeePortion(a, target, if (share != null) PortionSolver.fixed(resolved, share * recipe.servings, target) else PortionSolver.solve(resolved, target, options))
+            }
+                .onFailure {
+                    // A share that can't be worked out in nutrients is still that much of the recipe.
+                    byServings += if (share != null) a.copy(servings = a.servings * share * recipe.servings, share = null) else a
+                    if (share == null) fallbackReason = fallbackReason ?: it.message ?: "can't be portioned"
+                }
                 .getOrNull()
         }
         fallbackReason?.let { problems += PlanProblem.ScaledByServings(entry.id, recipe.title, it) }

@@ -108,7 +108,7 @@ object Cooking {
         val entries = cookable - freshLater.toSet()
         if (entries.isEmpty()) return CookPlan(emptyList(), emptyList(), emptyList(), emptyList(), notes.distinct())
 
-        val calc = PlanCalculator(s.data.household, recipes::get, catalog)
+        val calc = PlanCalculator(s.data.household, recipes::get, catalog, plan = s.data.plan)
         val problems = mutableListOf<PlanProblem>()
         val demands = calc.demands(entries, problems)
         problems.mapTo(notes) { it.describe() }
