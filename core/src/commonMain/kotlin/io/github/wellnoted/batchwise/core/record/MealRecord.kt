@@ -269,7 +269,7 @@ object MealRecords {
         require(from <= to) { "the range ends before it starts" }
         require(IsoDates.daysBetween(from, to) < MAX_DAYS) { "a record covers at most $MAX_DAYS days" }
         val person = household.person(personId) ?: throw IllegalArgumentException("there's no person $personId")
-        val calc = PlanCalculator(household, recipes, catalog)
+        val calc = PlanCalculator(household, recipes, catalog, plan = plan)
 
         val marked = eaten.filter { it.personId == personId }.map { it.entryId }.toSet()
         val mine = plan.filter { it.date in from..to && it.attendees.any { a -> a.personId == personId } }

@@ -137,16 +137,15 @@ class MealMovesTest {
     }
 
     @Test
-    fun anotherRecipeInTheSlotPushesTheMealOnAndOnlyForThePeopleItReplaces() {
+    fun aMealAddedBesideAnotherPushesNothingAndAnExplicitSwapStillMovesTheReplacedMeal() {
         val shared = recipe(mon, "lunch", "bowls", "ande", "thomas")
         val s = state(listOf(shared, recipe(mon, "dinner", "wraps", "ande", "thomas"), recipe(tue, "lunch", "omelette", "thomas")))
 
-        // Thomas goes out; Ande still has the bowls on Monday, and Thomas's bowl moves.
+        // A meal added to a slot that has one joins it: nothing is pushed out.
         val p = MealMoves.place(s, listOf(out(mon, "lunch", "thomas")), today = mon)
         val after = s.run(p.changes)
-        assertEquals(listOf("ande"), after.at(mon, "lunch").single { it.source is MealSource.FromRecipe }.attendees.map { it.personId })
-        // Monday's dinner and Tuesday's lunch are taken: Tuesday's dinner.
-        assertEquals(Triple(tue, "dinner", listOf("thomas")), p.moved.single().to.let { Triple(it.date, it.occasionId, it.attendees.map { a -> a.personId }) })
+        assertTrue(p.moved.isEmpty())
+        assertEquals(2, after.at(mon, "lunch").size)
         assertEquals(s, s.undo(p.changes))
 
         // A swap on the phone names the meal it replaces: another recipe takes it, at any people.

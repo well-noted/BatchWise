@@ -89,9 +89,9 @@ class PlanView(
             val household = store.household() ?: Household()
             // Portions on the plate follow calorie balancing for those who have it on.
             val balances = Balance.forHousehold(store, catalog, household)
-            val calc = if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog)
-            else io.github.wellnoted.batchwise.core.planning.Balancing.calculator(household, store::recipe, catalog, balances)
             val raw = store.planEntries(from, to)
+            val calc = if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog, plan = raw)
+            else io.github.wellnoted.batchwise.core.planning.Balancing.calculator(household, store::recipe, catalog, balances, raw)
             val firstDay = raw.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapValues { (_, es) -> es.minOf { it.date } }
             val views = raw.map { e ->
                 val recipeId = (e.source as? MealSource.FromRecipe)?.recipeId

@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.planning.MealMoves
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.state.EatenMark
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
@@ -39,10 +40,22 @@ object Planning {
      * A different recipe meal in a slot it takes, or the one it's [replacing], moves to a later
      * day in the same batch rather than leaving the plan (see core's [MealMoves]).
      */
-    fun saveAll(store: Store, entries: List<PlanEntry>, title: String, replacing: String? = null, today: IsoDate = LocalDate.now().toString()): Placed {
-        if (entries.isEmpty()) return Placed(null, emptyList())
+    fun saveAll(store: Store, planned: List<PlanEntry>, title: String, replacing: String? = null, today: IsoDate = LocalDate.now().toString()): Placed {
+        if (planned.isEmpty()) return Placed(null, emptyList())
+        val entries = withFreeIds(store, planned, replacing)
         val label = if (entries.size == 1) "${entries[0].date} ${entries[0].occasionId}" else "${entries.size} days"
         return place(store, entries, "Plan $title for $label", replacing, today)
+    }
+
+    /**
+     * [entries] with ids that are free in the plan, so a meal planned where there already is one
+     * sits beside it. The entry [replacing] gives up its id, so a swap in the same slot keeps it.
+     */
+    fun withFreeIds(store: Store, entries: List<PlanEntry>, replacing: String? = null): List<PlanEntry> {
+        if (entries.isEmpty()) return entries
+        val taken = store.planEntries(entries.minOf { it.date }, entries.maxOf { it.date }).mapTo(mutableSetOf()) { it.id }
+        replacing?.let { taken -= it }
+        return entries.map { e -> PlanEntry.freeId(e.id, taken).also { taken += it }.let { id -> if (id == e.id) e else e.copy(id = id) } }
     }
 
     /** [entries] placed as one logged batch, moving what they push out. */
@@ -127,10 +140,10 @@ object Planning {
             ?: recipeWeek.groupingBy { it.occasionId }.eachCount().maxByOrNull { it.value }?.key
             ?: fallbackOccasion
         val servings = mine.firstOrNull()?.attendees?.first { it.personId == personId }?.servings ?: 1.0
-        val displaced = week.filter { it.date == date && it.occasionId == occasion && it.has(personId) }
+        val displaced = emptyList<PlanEntry>() // a recipe added where they already have a meal sits beside it
         val people = (join?.attendees.orEmpty() + Attendee(personId, servings))
         val added = (join ?: PlanEntry("", date, occasion, MealSource.FromRecipe(recipeId), emptyList()))
-            .copy(id = entryId(date, occasion, people.map { it.personId }), attendees = people)
+            .copy(id = PlanEntry.freeId(entryId(date, occasion, people.map { it.personId }), week.map { it.id } - listOfNotNull(join?.id)), attendees = people)
         val changes = displaced.flatMap(::without) + listOfNotNull(join?.let { Change.DeletePlanEntry(it.id) }) + Change.UpsertPlanEntry(added)
         return store.commit("Plan $title for $date $occasion for $personId", changes)
     }
@@ -172,6 +185,72 @@ object Planning {
         return store.commit("$title: ${what.joinToString()} for $personId", changes)
     }
 
+    /** The portion as a fixed part of the whole recipe (0.5 is half of it), or back to one sized to their targets with null. One undoable batch. */
+    fun setShare(store: Store, entry: PlanEntry, personId: String, share: Double?, title: String): Long? {
+        require(share == null || (share > 0 && share <= 20)) { "a share of a recipe is more than 0" }
+        val current = store.planEntry(entry.id) ?: entry
+        val me = current.attendees.firstOrNull { it.personId == personId } ?: return null
+        require((current.source as? MealSource.FromRecipe) != null || share == null) { "only a meal from a recipe can be a share of it" }
+        if (me.share == share) return null
+        val next = current.copy(attendees = current.attendees.map { if (it.personId == personId) it.copy(share = share) else it })
+        return store.commit(if (share == null) "$title: sized to $personId's targets again" else "$title: ${shareText(share)} for $personId", listOf(Change.UpsertPlanEntry(next)))
+    }
+
+    /** Everyone at [entry] gets [share] of the recipe (1 / N for "split in N shares"), or null for portions sized to targets again. */
+    fun setShareForAll(store: Store, entry: PlanEntry, share: Double?, title: String): Long? {
+        require(share == null || (share > 0 && share <= 20)) { "a share of a recipe is more than 0" }
+        val current = store.planEntry(entry.id) ?: entry
+        val next = current.copy(attendees = current.attendees.map { it.copy(share = share) })
+        if (next == current) return null
+        return store.commit(if (share == null) "$title: sized to everyone's targets again" else "$title: ${shareText(share)} each", listOf(Change.UpsertPlanEntry(next)))
+    }
+
+    /** How big a part of the occasion's calories [entry] is against the other meals there (weight 1 is equal). */
+    fun setWeight(store: Store, entry: PlanEntry, weight: Double, title: String): Long? {
+        require(weight > 0 && weight <= 100) { "a weight is above 0" }
+        val current = store.planEntry(entry.id) ?: entry
+        if (current.weight == weight) return null
+        return store.commit("$title: weight ${AmountFormat.number(weight, false)}", listOf(Change.UpsertPlanEntry(current.copy(weight = weight))))
+    }
+
+    /**
+     * Puts [entry] at another food occasion (on [date] when given), as the same meal: cooked state,
+     * eaten marks, containers and drinks go with it. Never to or from drinks. One undoable batch;
+     * null when it's already there.
+     */
+    fun moveToOccasion(store: Store, entry: PlanEntry, occasionId: String, title: String, date: IsoDate? = null): Long? {
+        val day = date ?: entry.date
+        val lastDay = maxOf(day, entry.date)
+        val firstDay = minOf(day, entry.date)
+        val marks = store.eaten(firstDay, lastDay).filter { it.first == entry.id }.map { (id, person) -> EatenMark(id, person, entry.date) }
+        val snapshot = Snapshot(
+            BatchWiseDocument(),
+            HouseholdData(
+                household = store.household() ?: Household(), plan = store.planEntries(firstDay, lastDay), eaten = marks,
+                drinks = store.plannedDrinks(firstDay, lastDay), drinkCounts = store.drinkCounts(firstDay, lastDay),
+            ),
+        )
+        val changes = MealMoves.moveToOccasion(snapshot, entry.id, occasionId, date)
+        if (changes.isEmpty()) return null
+        return store.commit("$title: moved to $occasionId", changes)
+    }
+
+    /** "half of it", "a third of it", "¾ of it": a part of the whole recipe. */
+    fun shareText(share: Double): String {
+        val fractions = mapOf(0.25 to "a quarter", 1.0 / 3 to "a third", 0.5 to "half", 2.0 / 3 to "two thirds", 0.75 to "three quarters", 1.0 to "all")
+        fractions.entries.firstOrNull { Math.abs(it.key - share) < 0.005 }?.let { return if (it.key == 1.0) "all of it" else "${it.value} of it" }
+        return "${Math.round(share * 100)}% of it"
+    }
+
+    /** The calories in the whole recipe as written (all its servings), or null when it can't be worked out. */
+    fun wholeRecipeKcal(store: Store, catalog: io.github.wellnoted.batchwise.core.food.FoodCatalog, entry: PlanEntry): Double? {
+        val recipe = (entry.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe) ?: return null
+        val resolved = io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe.resolve(recipe, catalog)
+        return runCatching {
+            io.github.wellnoted.batchwise.core.scaling.PortionSolver.fixed(resolved, recipe.servings, io.github.wellnoted.batchwise.core.macros.MacroTarget(0.0, 0.0, 0.0, 0.0)).nutrients.kcal
+        }.getOrNull()
+    }
+
     /** A line of someone's portion: what was planned (times their servings) and what they had, when it differs. */
     data class PortionLine(val key: String, val name: String, val planned: Quantity?, val had: Quantity?)
 
@@ -180,11 +259,18 @@ object Planning {
         val household = store.household() ?: return null
         val me = entry.attendees.firstOrNull { it.personId == personId } ?: return null
         val portion = runCatching {
-            Balance.calculator(store, catalog, household).portions(entry.copy(attendees = listOf(me)))
+            Balance.calculator(store, catalog, household, plan = store.planEntries(entry.date, entry.date)).portions(entry.copy(attendees = listOf(me)))
         }.getOrNull()?.portions?.firstOrNull() ?: return null
         return portion.solution.rounded(servings = me.servings).lines.mapIndexed { i, l ->
             PortionLine(PortionAmounts.key(i), l.name, l.quantity, me.amounts[PortionAmounts.key(i)])
         }
+    }
+
+    /** A short chip label for a portion multiple: "½", "¾", "1", "1½", "2". */
+    fun portionChip(x: Double): String {
+        val whole = x.toInt()
+        val frac = when (Math.round((x - whole) * 4).toInt()) { 1 -> "¼"; 2 -> "½"; 3 -> "¾"; else -> "" }
+        return if (whole == 0) frac.ifEmpty { "0" } else "$whole$frac"
     }
 
     /** "1¼ portions", "half a portion", "1 portion". */

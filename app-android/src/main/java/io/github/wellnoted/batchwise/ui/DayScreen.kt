@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,7 +31,9 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.SwapHoriz
 import io.github.wellnoted.batchwise.ui.theme.Card
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
@@ -181,16 +185,36 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         }
                     },
                     onSwap = { onPick(PickTarget(e.entry.date, e.entry.occasionId, e.entry.id)) },
-                    onPortion = { scale, amounts ->
+                    imperial = imperial == true,
+                    occasions = v.household.occasionsOn(dateText),
+                    onPortion = { edit ->
                         who?.let { p ->
                             scope.launch {
                                 val id = withContext(Dispatchers.IO) {
-                                    runCatching { Planning.setPortion(c.store, c.catalog, e.entry, p.id, scale, amounts, e.title) }.getOrElse { err -> null.also { withContext(Dispatchers.Main) { context.toast(err.message ?: "Couldn't save that") } } }
+                                    runCatching {
+                                        // A share (null leaves it, 0 sized again) and the rest are one undoable step each; the last one is what undo offers.
+                                        val shared = edit.share?.let { Planning.setShare(c.store, e.entry, p.id, it.takeIf { s -> s > 0 }, e.title) }
+                                        val portion = Planning.setPortion(c.store, c.catalog, e.entry, p.id, edit.scale, edit.amounts, e.title)
+                                        portion ?: shared
+                                    }.getOrElse { err -> null.also { withContext(Dispatchers.Main) { context.toast(err.message ?: "Couldn't save that") } } }
                                 }
-                                UndoBus.offer("${e.title}: what you had is saved", id)
+                                UndoBus.offer("${e.title}: portion saved", id)
                             }
                         }
                     },
+                    onMove = { occasion ->
+                        scope.launch {
+                            val id = withContext(Dispatchers.IO) {
+                                runCatching { Planning.moveToOccasion(c.store, e.entry, occasion, e.title) }.getOrElse { err -> null.also { withContext(Dispatchers.Main) { context.toast(err.message ?: "Couldn't move that") } } }
+                            }
+                            if (id != null) UndoBus.offer("${e.title} moved to ${v.household.occasionsOn(dateText).firstOrNull { it.first == occasion }?.second?.lowercase() ?: occasion}", id)
+                        }
+                    },
+                    onWeight = { w ->
+                        scope.launch { UndoBus.offer("${e.title}: weight saved", withContext(Dispatchers.IO) { runCatching { Planning.setWeight(c.store, e.entry, w, e.title) }.getOrNull() }) }
+                    },
+                    onAddBeside = { onPick(PickTarget(e.entry.date, e.entry.occasionId)) },
+                    sharing = meals.count { it.entry.occasionId == e.entry.occasionId && who != null && it.entry.attendees.any { a -> a.personId == who.id } } > 1,
                     onRemove = {
                         scope.launch {
                             val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
@@ -271,12 +295,16 @@ private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, 
 @Composable
 private fun MealCard(
     e: EntryView, v: PlanView, personId: String?, onOpen: () -> Unit, onEaten: (Boolean) -> Unit, onSwap: () -> Unit, onRemove: () -> Unit,
-    onPortion: (Double, Map<String, io.github.wellnoted.batchwise.core.units.Quantity>?) -> Unit = { _, _ -> },
+    imperial: Boolean = false, occasions: List<Pair<String, String>> = emptyList(), sharing: Boolean = false,
+    onPortion: (PortionEdit) -> Unit = {}, onMove: (String) -> Unit = {}, onWeight: (Double) -> Unit = {}, onAddBeside: () -> Unit = {},
 ) {
     var menu by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     var portioning by remember { mutableStateOf(false) }
-    // This person's portion, as a multiple of the one sized to their targets.
+    var weighing by remember { mutableStateOf(false) }
+    // This person's portion, as a multiple of the one sized to their targets (or of their share of the recipe).
     val scale = personId?.let { p -> e.entry.attendees.firstOrNull { it.personId == p }?.servings }
+    val share = personId?.let { p -> e.entry.attendees.firstOrNull { it.personId == p }?.share }
     val label = v.household.occasionsOn(e.entry.date).firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
     val eaten = personId != null && v.isEaten(e, personId)
     val attending = personId != null && e.entry.attendees.any { it.personId == personId }
@@ -297,7 +325,8 @@ private fun MealCard(
                 Text(
                     listOfNotNull(
                         e.prepMinutes?.let { "$it min" }, kcal?.let { "$it calories" } ?: if (attending) "match ingredients to portion" else null,
-                        scale?.takeIf { Math.abs(it - 1.0) > 0.01 }?.let { Planning.portionText(it) },
+                        share?.let { Planning.shareText(it * (scale ?: 1.0)) + " (not sized to your calories)" },
+                        scale?.takeIf { Math.abs(it - 1.0) > 0.01 && share == null }?.let { Planning.portionText(it) },
                     ).joinToString(" · "),
                     // The text gives way, not the avatars.
                     Modifier.weight(1f, fill = false),
@@ -306,6 +335,18 @@ private fun MealCard(
                 )
                 AvatarStack(e.entry.attendees.map { v.avatar(it.personId) })
             }
+            // Portion is one tap away: quick sizes for planning ahead or for what was had, and the full dialog.
+            if (attending && e.recipeId != null && !e.logged && !e.readyToEat) androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                val current = scale ?: 1.0
+                listOf(0.5, 0.75, 1.0, 1.5, 2.0).forEach { x ->
+                    androidx.compose.material3.FilterChip(Math.abs(current - x) < 0.01, { onPortion(PortionEdit(x, null, null)) }, label = { Text(Planning.portionChip(x)) })
+                }
+                androidx.compose.material3.AssistChip({ portioning = true }, label = { Text("Portion…") })
+            }
+            if (sharing && attending) Text(
+                "Shares this meal with another: weight ${AmountFormat.number(e.entry.weight, false)}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (attending) {
                     if (eaten) FilledTonalButton(onClick = { onEaten(false) }) { Icon(Icons.Outlined.Check, null); Text(" Eaten") }
@@ -316,7 +357,10 @@ private fun MealCard(
                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Open recipe") }, onClick = { menu = false; onOpen() })
-                        if (attending) DropdownMenuItem(text = { Text("Had more or less…") }, onClick = { menu = false; portioning = true })
+                        if (attending) DropdownMenuItem(text = { Text("Portion or share of the recipe…") }, onClick = { menu = false; portioning = true })
+                        DropdownMenuItem(text = { Text("Add another meal here") }, onClick = { menu = false; onAddBeside() })
+                        DropdownMenuItem(text = { Text("Move to another meal…") }, onClick = { menu = false; moving = true })
+                        if (sharing) DropdownMenuItem(text = { Text("Make it a bigger or smaller part…") }, onClick = { menu = false; weighing = true })
                         DropdownMenuItem(text = { Text("Remove from plan") }, onClick = { menu = false; onRemove() })
                     }
                 }
@@ -329,7 +373,44 @@ private fun MealCard(
         val lines by androidx.compose.runtime.produceState<List<Planning.PortionLine>?>(null, e.entry, personId) {
             value = withContext(Dispatchers.IO) { Planning.portionLines(c.store, c.catalog, e.entry, personId) }
         }
-        PortionDialog(e.title, scale ?: 1.0, personId.let(e::kcalFor), lines, onDismiss = { portioning = false }) { s, amounts -> portioning = false; onPortion(s, amounts) }
+        val whole by androidx.compose.runtime.produceState<Double?>(null, e.entry) { value = withContext(Dispatchers.IO) { Planning.wholeRecipeKcal(c.store, c.catalog, e.entry) } }
+        PortionDialog(
+            e.title, scale ?: 1.0, personId.let(e::kcalFor), lines, if (imperial) WeightUnits.OUNCES else WeightUnits.GRAMS, share, whole,
+            onDismiss = { portioning = false },
+        ) { edit -> portioning = false; onPortion(edit) }
+    }
+    if (moving) AlertDialog(
+        onDismissRequest = { moving = false },
+        title = { Text("Move ${e.title} to…") },
+        text = {
+            Column {
+                occasions.filter { it.first != e.entry.occasionId }.forEach { (id, label) ->
+                    TextButton(onClick = { moving = false; onMove(id) }, Modifier.fillMaxWidth()) { Text(label, Modifier.fillMaxWidth()) }
+                }
+                Text("Cooked and eaten state, containers and drinks go with it. Drinks themselves can't be moved here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = { moving = false }) { Text("Cancel") } },
+    )
+    if (weighing) {
+        var w by remember { mutableStateOf(e.entry.weight) }
+        AlertDialog(
+            onDismissRequest = { weighing = false },
+            title = { Text("How big a part of ${label.lowercase()}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Meals at one occasion share its calories by weight. Equal weights split it evenly; a meal with 3 next to one with 1 gets three quarters.", style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { w = (w - 0.5).coerceAtLeast(0.5) }, enabled = w > 0.5) { Text("−") }
+                        Text(AmountFormat.number(w, false), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        OutlinedButton(onClick = { w += 0.5 }) { Text("+") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { weighing = false; onWeight(w) }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { weighing = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -389,54 +470,92 @@ private fun DrinkCard(d: PlannedDrink, v: PlanView, personId: String?, day: Plan
     }
 }
 
+/** What the portion dialog saves: the portion as a multiple, single-ingredient amounts (null leaves them), and a share of the whole recipe (null leaves it, 0 goes back to a sized portion). */
+data class PortionEdit(val scale: Double, val amounts: Map<String, io.github.wellnoted.batchwise.core.units.Quantity>?, val share: Double?)
+
 /**
- * How much of a meal someone actually had, as a multiple of their portion.
- * Calories follow it; nothing else about the plan changes.
+ * How much of a meal someone has or had, for planning ahead or recording after: a multiple of the
+ * portion sized to their calories, a part of the whole recipe (a pizza split between two), or single
+ * ingredients. Amounts are shown and typed in the chosen unit system and saved in each line's own unit.
+ * A part of the recipe is not sized to any calories: the day simply counts what it holds.
  */
 @Composable
 private fun PortionDialog(
-    title: String, scale: Double, kcal: Int?, lines: List<Planning.PortionLine>?,
-    onDismiss: () -> Unit, onSave: (Double, Map<String, io.github.wellnoted.batchwise.core.units.Quantity>?) -> Unit,
+    title: String, scale: Double, kcal: Int?, lines: List<Planning.PortionLine>?, units: WeightUnits, share: Double?, wholeKcal: Double?,
+    onDismiss: () -> Unit, onSave: (PortionEdit) -> Unit,
 ) {
     var s by remember { mutableStateOf(scale) }
-    // What they had of single lines, as typed; blank keeps the portion's amount.
-    val typed = remember(lines) { androidx.compose.runtime.mutableStateMapOf<String, String>().apply { lines?.forEach { l -> l.had?.let { put(l.key, io.github.wellnoted.batchwise.core.inventory.InventoryStock.fmt(it.amount)) } } } }
+    var ofWhole by remember { mutableStateOf(share != null) }
+    var part by remember { mutableStateOf(share ?: 0.5) }
+    // What they had of single lines, as typed in the chosen units; blank keeps the portion's amount.
+    val typed = remember(lines, units) {
+        androidx.compose.runtime.mutableStateMapOf<String, String>().apply {
+            lines?.forEach { l -> l.had?.let { put(l.key, io.github.wellnoted.batchwise.core.inventory.InventoryStock.fmt(Measures.toEntry(it, units).amount)) } }
+        }
+    }
     // Calories for one portion, from what's shown now.
-    val perPortion = kcal?.let { it / scale }
+    val perPortion = if (share == null) kcal?.let { it / scale } else null
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("How much did you have?") },
+        title = { Text("Portion") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("$title, compared with the portion sized to your calories. Calories for the day follow it.", style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { s = (s - 0.25).coerceAtLeast(0.25) }, enabled = s > 0.25) { Text("−") }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(Planning.portionText(s), style = MaterialTheme.typography.titleMedium)
-                        perPortion?.let { Text("about ${Math.round(it * s)} calories", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                    OutlinedButton(onClick = { s += 0.25 }) { Text("+") }
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    if (ofWhole) "$title: a fixed part of the whole recipe, whatever your calories are. The day counts what it holds and may end over; nothing is squeezed."
+                    else "$title, compared with the portion sized to your calories. Calories for the day follow it.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.material3.FilterChip(!ofWhole, { ofWhole = false }, label = { Text("Of my portion") })
+                    androidx.compose.material3.FilterChip(ofWhole, { ofWhole = true }, label = { Text("Part of the recipe") })
                 }
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0.5, 1.0, 1.5, 2.0).forEach { x ->
-                        androidx.compose.material3.FilterChip(Math.abs(s - x) < 0.01, { s = x }, label = { Text(Planning.portionText(x)) })
+                if (ofWhole) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1.0 to "All", 0.5 to "Half", 1.0 / 3 to "A third", 0.25 to "A quarter", 1.0 / 6 to "A sixth").forEach { (x, label) ->
+                            androidx.compose.material3.FilterChip(Math.abs(part - x) < 0.005, { part = x }, label = { Text(label) })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { part = (part - 0.125).coerceAtLeast(0.125) }, enabled = part > 0.125) { Text("−") }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(Planning.shareText(part), style = MaterialTheme.typography.titleMedium)
+                            wholeKcal?.let { Text("about ${Math.round(it * part * s)} calories", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                        OutlinedButton(onClick = { part = (part + 0.125).coerceAtMost(20.0) }) { Text("+") }
+                    }
+                    Text("Split between ${(1 / part).let { n -> if (Math.abs(n - Math.round(n)) < 0.01) Math.round(n).toString() else "%.1f".format(n) }} people? Everyone who shares it takes the same part.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { s = (s - 0.25).coerceAtLeast(0.25) }, enabled = s > 0.25) { Text("−") }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(Planning.portionText(s), style = MaterialTheme.typography.titleMedium)
+                            perPortion?.let { Text("about ${Math.round(it * s)} calories", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                        OutlinedButton(onClick = { s += 0.25 }) { Text("+") }
+                    }
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0.5, 1.0, 1.5, 2.0).forEach { x ->
+                            androidx.compose.material3.FilterChip(Math.abs(s - x) < 0.01, { s = x }, label = { Text(Planning.portionText(x)) })
+                        }
                     }
                 }
                 val measured = lines.orEmpty().filter { it.planned != null }
-                if (measured.isNotEmpty()) {
+                if (measured.isNotEmpty() && !ofWhole) {
                     androidx.compose.material3.HorizontalDivider()
                     Text("Or change one thing", style = MaterialTheme.typography.titleSmall)
                     Text("What you had in total, where it differs (4 eggs where it says 3). Calories update when you save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     measured.forEach { l ->
+                        val planned = l.planned!!
+                        val shown = Measures.toEntry(planned, units)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text(l.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("planned " + io.github.wellnoted.batchwise.core.scaling.AmountFormat.format(l.planned!!), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("planned " + Measures.amount(planned, units), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             androidx.compose.material3.OutlinedTextField(
-                                typed[l.key].orEmpty(), { typed[l.key] = it }, Modifier.width(96.dp), singleLine = true,
-                                placeholder = { Text(io.github.wellnoted.batchwise.core.inventory.InventoryStock.fmt(l.planned!!.amount)) },
-                                suffix = { Text(l.planned!!.unit.symbol) },
+                                typed[l.key].orEmpty(), { typed[l.key] = it }, Modifier.width(104.dp), singleLine = true,
+                                placeholder = { Text(io.github.wellnoted.batchwise.core.inventory.InventoryStock.fmt(shown.amount)) },
+                                suffix = { Text(shown.unit.symbol) },
                                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
                             )
                         }
@@ -446,11 +565,11 @@ private fun PortionDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                // Only lines typed in count; the unit is the portion's own for that line.
-                val amounts = if (lines == null) null else lines.filter { it.planned != null }.mapNotNull { l ->
-                    typed[l.key]?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it >= 0 }?.let { l.key to l.planned!!.copy(amount = it) }
+                // Only lines typed in count. They're typed in the chosen units and saved in the line's own.
+                val amounts = if (lines == null || ofWhole) null else lines.filter { it.planned != null }.mapNotNull { l ->
+                    typed[l.key]?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it >= 0 }?.let { l.key to Measures.fromEntry(it, l.planned!!.unit, units) }
                 }.toMap()
-                onSave(s, amounts)
+                onSave(PortionEdit(s, amounts, if (ofWhole) part else if (share != null) 0.0 else null))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

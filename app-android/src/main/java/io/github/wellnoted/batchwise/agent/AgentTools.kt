@@ -166,16 +166,28 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         },
         spec(
             "set_meal",
-            "Plan or log what people eat at one occasion on a date. Give exactly one of recipe_id (portions are then sized to each person's target) or external_name with estimated kcal and macros per person per serving (for logging what was actually eaten, e.g. from a photo, or eating out). Replaces any entry for the same date, occasion and people, " +
-                "except a planned recipe meal it takes the place of (from today on, not eaten, a different recipe): its food was bought or cooked, so it moves to the next free slot of the same occasion, " +
-                "else the next free lunch or dinner, else just after the plan's last day, with its cook date and containers. moved says where; tell the user, and that it's past its use-by then when useBy is given. " +
-                "To take a meal off for good, use remove_meal.",
+            "Plan or log what people eat at one occasion on a date. Give exactly one of recipe_id (portions are then sized to each person's target) or external_name with estimated kcal and macros per person per serving (for logging what was actually eaten, e.g. from a photo, or eating out). " +
+                "It is added beside whatever is already at that occasion (an occasion can hold several meals, sharing its calories by weight); nothing is replaced. To swap a meal pass replaces=its entry id: a planned recipe meal it takes the place of (from today on, not eaten, a different recipe) isn't dropped, " +
+                "its food was bought or cooked, so it moves to the next free slot of the same occasion, else the next free lunch or dinner, else just after the plan's last day, with its cook date and containers. moved says where; tell the user, and that it's past its use-by then when useBy is given. " +
+                "For a whole pizza or cake that people split, pass split (equal shares) or share: each person has that part of the recipe as written, not sized to the occasion, and the day simply ends over. " +
+                "To take a meal off for good, use remove_meal; to put one at another occasion, move_meal.",
         ) {
             str("date", "yyyy-MM-dd", required = true); str("occasion", "Occasion id, e.g. lunch", required = true); strArray("people", "Person ids", required = true)
             str("recipe_id", "Cook this recipe"); str("external_name", "Or: what was eaten")
             num("kcal", "kcal per person per serving, for external_name"); num("protein_g", "Protein g"); num("carbs_g", "Carbs g"); num("fat_g", "Fat g")
             num("servings", "Portions per person (default 1)"); str("note", "Optional note, e.g. the recipe id a logged meal came from")
+            int("split", "Recipe meals: split the whole recipe into this many equal shares, one for each person in people (a pizza for two: 2). Not sized to calories")
+            num("share", "Recipe meals: each person has this part of the whole recipe (0.5 is half). Not sized to calories")
+            num("weight", "With several meals at one occasion: this meal's part of its calories against the others' weights (default 1, equal)")
+            str("replaces", "Entry id of the meal this one replaces; without it the meal is added beside what's there")
             bool("eaten", "They've already had it (default false): marks it eaten, and a recipe meal counts as made that day")
+        },
+        spec(
+            "move_meal",
+            "Move a planned meal to another food occasion (dinner to a snack, lunch to breakfast), on its own day or, with date, another. It stays the same meal: cooked state, who has eaten it, containers and its drinks go with it, and it joins the meals already there. " +
+                "Nothing moves into or out of drinks.",
+        ) {
+            str("entry_id", "Entry id from get_plan", required = true); str("occasion", "Occasion id to move it to", required = true); str("date", "yyyy-MM-dd: another day (default: its own)")
         },
         spec("get_plan", "Planned and logged meals between two dates (inclusive), past days allowed.") {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
@@ -183,10 +195,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         spec(
             "set_portion",
             "Say how much of a planned meal one person actually had, as a multiple of their portion (1 is the portion sized to their targets, 1.5 half as much again). " +
-                "Calories eaten follow it; the others at the meal keep theirs. Use it when someone ate more or less than planned. get_recipe with people shows what one portion holds.",
+                "Calories eaten follow it; the others at the meal keep theirs. Use it when someone ate more or less than planned. get_recipe with people shows what one portion holds. " +
+                "share (or split) makes it a fixed part of the whole recipe instead (0.5 is half the pizza; 0 goes back to a sized portion): its real calories count and the day just ends over.",
         ) {
             str("entry_id", "Entry id from get_plan", required = true); str("person", "Person id", required = true)
             num("scale", "Multiple of their whole portion (default: as it is). 1.5 is half as much again of everything")
+            num("share", "The part of the whole recipe they had, e.g. 0.5; 0 goes back to a portion sized to their targets"); int("split", "They had one of this many equal shares of the whole recipe")
             arr("amounts", "What they had of single ingredients, when only some changed: [{ingredient (its name, or position from 0), quantity, unit}]. Each is the total eaten, e.g. 4 ITEM for 4 eggs. An empty list clears them")
         },
         spec(
@@ -356,6 +370,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "save_recipe" -> saveRecipe(input)
             "set_recipe_prep" -> setRecipePrep(input)
             "set_meal" -> setMeal(input)
+            "move_meal" -> moveMeal(input)
             "get_plan" -> getPlan(input)
             "remove_meal" -> removeMeal(input)
             "set_portion" -> {
@@ -373,10 +388,16 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     val unit = MeasureUnit.parse(o.str("unit")) ?: throw ToolInputError("unknown unit '${o.str("unit")}'")
                     key to Quantity(o.num("quantity") ?: throw ToolInputError("quantity is required"), unit)
                 }?.toMap()
-                if (input["scale"] == null && amounts == null) throw ToolInputError("give scale, amounts, or both")
+                val split = input.int("split")?.also { if (it < 1) throw ToolInputError("split is a number of shares, 1 or more") }
+                if (input.num("share") != null && split != null) throw ToolInputError("give share or split, not both")
+                val share = input.num("share") ?: split?.let { 1.0 / it }
+                if (input["scale"] == null && amounts == null && share == null) throw ToolInputError("give scale, amounts, share or a combination")
+                if (share != null && (share < 0 || share > 20)) throw ToolInputError("share is the part of the whole recipe they had, above 0 (0 goes back to a sized portion)")
                 val title = recipe?.title ?: entry.occasionId
-                val undo = runCatching { io.github.wellnoted.batchwise.data.Planning.setPortion(store, catalog, entry, person, scale, amounts, title) }
-                    .getOrElse { throw ToolInputError(it.message ?: "couldn't record that") }
+                val undo = runCatching {
+                    val shared = share?.let { io.github.wellnoted.batchwise.data.Planning.setShare(store, entry, person, it.takeIf { s -> s > 0 }, title) }
+                    io.github.wellnoted.batchwise.data.Planning.setPortion(store, catalog, store.planEntry(entry.id) ?: entry, person, scale, amounts, title) ?: shared
+                }.getOrElse { throw ToolInputError(it.message ?: "couldn't record that") }
                 val now = store.planEntry(entry.id)!!
                 val nutrients = runCatching {
                     Balance.calculator(store, catalog, store.household() ?: error("no household"))
@@ -727,7 +748,19 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         )
         val date = requireIsoDate(a.str("date"))
         val occasion = a.str("occasion")
-        val entry = PlanEntry("$date:$occasion:${people.joinToString("+")}", date, occasion, source, people.map { Attendee(it, a.num("servings") ?: 1.0) }, a.strOrNull("note"))
+        val split = a.int("split")?.also { if (it < 1) throw ToolInputError("split is a number of shares, 1 or more") }
+        if (a.num("share") != null && split != null) throw ToolInputError("give split or share, not both")
+        val each = a.num("share") ?: split?.let { 1.0 / it }
+        if (each != null && (each <= 0 || each > 20)) throw ToolInputError("share is the part of the whole recipe each person has, above 0")
+        if (each != null && recipeId == null) throw ToolInputError("split and share are for meals from a recipe_id; for a meal out give external_name with your estimate")
+        val weight = a.num("weight") ?: 1.0
+        if (weight <= 0) throw ToolInputError("weight is above 0")
+        val replaces = a.strOrNull("replaces")?.also { id -> store.planEntry(id) ?: throw ToolInputError("there's no planned meal $id to replace; get_plan lists the ids") }
+        val base = PlanEntry.idFor(date, occasion, people)
+        val taken = store.planEntries(date, date).mapTo(mutableSetOf()) { it.id }.also { t -> replaces?.let { t -= it } }
+        val entry = PlanEntry(
+            PlanEntry.freeId(base, taken), date, occasion, source, people.map { Attendee(it, a.num("servings") ?: 1.0, share = each) }, a.strOrNull("note"), weight = weight,
+        )
         val label = external ?: store.recipe(recipeId!!)?.title ?: recipeId
         // Logged after the fact: the eaten marks (and, for a recipe, cooked that day) go in the same undoable step.
         val eaten = if ((a["eaten"] as? JsonPrimitive)?.booleanOrNull == true) {
@@ -740,7 +773,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             people.flatMap { pid -> Leftovers.eatenChanges(entry.copy(cookedOn = state.data.plan.first().cookedOn), pid, true, state, catalog).also { cs -> state = cs.fold(state) { acc, c -> c.apply(acc) } } }
         } else emptyList()
         // A recipe meal it takes the place of moves to a later day, in the same undoable step.
-        val placed = Planning.place(store, listOf(entry), (if (eaten.isEmpty()) "Assistant set" else "Assistant logged") + " $occasion on $date: $label", today = today(), then = eaten)
+        val placed = Planning.place(store, listOf(entry), (if (replaces != null) "Assistant set" else if (eaten.isEmpty()) "Assistant added" else "Assistant logged") + " $occasion on $date: $label", replacing = replaces, today = today(), then = eaten)
         val moved = Planning.movedText(store, placed.moved)
         return ToolOutcome(
             buildJsonObject {
@@ -760,6 +793,22 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         )
     }
 
+    private fun moveMeal(a: JsonObject): ToolOutcome {
+        val id = a.str("entry_id")
+        val entry = store.planEntry(id) ?: throw ToolInputError("there's no planned meal $id; get_plan lists the ids")
+        val date = a.strOrNull("date")?.let(::requireIsoDate)
+        val occasion = a.str("occasion")
+        val title = (entry.source as? MealSource.FromRecipe)?.recipeId?.let(store::recipe)?.title ?: (entry.source as? MealSource.External)?.name ?: entry.occasionId
+        val undo = try {
+            Planning.moveToOccasion(store, entry, occasion, title, date)
+        } catch (e: IllegalArgumentException) {
+            throw ToolInputError(e.message ?: "can't move that")
+        }
+        if (undo == null) return ToolOutcome(buildJsonObject { put("entryId", id); put("status", "unchanged") }, "$title is already there")
+        val moved = store.planEntries(date ?: entry.date, date ?: entry.date).firstOrNull { it.occasionId == occasion && it.source == entry.source && it.attendees == entry.attendees && it.id != id }
+        return ToolOutcome(buildJsonObject { put("entryId", moved?.id ?: id); put("status", "applied") }, "Moved $title to $occasion" + (date?.let { " on $it" } ?: ""), undo)
+    }
+
     private fun getPlan(a: JsonObject): ToolOutcome {
         val from = requireIsoDate(a.str("from"))
         val to = a.strOrNull("to")?.let(::requireIsoDate) ?: from
@@ -774,7 +823,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                         is MealSource.Leftover -> put("leftover", s.inventoryItemId)
                         MealSource.Skip -> put("skip", true)
                     }
-                    putJsonArray("people") { e.attendees.forEach { at -> add("${at.personId}×${at.servings}") } }
+                    putJsonArray("people") { e.attendees.forEach { at -> add("${at.personId}×${at.servings}" + (at.share?.let { s -> " (share $s of the recipe)" } ?: "")) } }
+                    if (e.weight != 1.0) put("weight", e.weight)
                 })
             }
         }, "Read the plan $from to $to")

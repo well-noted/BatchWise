@@ -47,7 +47,21 @@ data class Attendee(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val amounts: Map<String, Quantity> = emptyMap(),
-)
+    /**
+     * A fixed share of the recipe's whole yield (0.5 is half the pizza),
+     * instead of a portion sized to the occasion's calories. It bypasses the
+     * portion solver: they get that much of the recipe as written, its real
+     * calories and nutrients count in the day, and nothing is taken from the
+     * occasion's other meals, so the day may end over target. [servings] still
+     * multiplies it. Left out of the JSON when null.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val share: Double? = null,
+) {
+    init {
+        require(share == null || (share > 0 && share.isFinite())) { "a share of a recipe is more than 0" }
+    }
+}
 
 /** Where an eating occasion's food comes from. */
 @Serializable
@@ -72,6 +86,7 @@ sealed interface MealSource {
     data object Skip : MealSource
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PlanEntry(
     val id: String,
@@ -86,8 +101,18 @@ data class PlanEntry(
      * it out; on a later day it's eaten from its leftover containers.
      */
     val cookedOn: IsoDate? = null,
+    /**
+     * How big a part of the occasion's calorie target this meal is when the
+     * occasion has several meals for the same person: its weight over the
+     * weights of those meals. Equal weights (the default) split it evenly.
+     * Meals eaten as a fixed share ([Attendee.share]) take no part of it.
+     * Left out of the JSON when 1.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val weight: Double = 1.0,
 ) {
     init {
+        require(weight > 0 && weight.isFinite()) { "a meal's weight is more than 0" }
         requireIsoDate(date)
         cookedOn?.let(::requireIsoDate)
     }
@@ -96,8 +121,20 @@ data class PlanEntry(
     val fromContainer: Boolean get() = cookedOn != null && cookedOn < date
 
     companion object {
-        /** The id the phone and agents both use, so planning the same people in the same slot replaces the entry. */
+        /**
+         * The id of the first meal for these people at an occasion. Further
+         * meals in the same slot get a suffix from [freeId], so ids saved
+         * before an occasion could hold several meals stay as they are.
+         */
         fun idFor(date: IsoDate, occasionId: String, personIds: List<String>) = "$date:$occasionId:${personIds.sorted().joinToString("+")}"
+
+        /** [base] when nothing in [taken] has it, else [base] with `~2`, `~3`, ... for the first that's free. */
+        fun freeId(base: String, taken: Collection<String>): String {
+            if (base !in taken) return base
+            var n = 2
+            while ("$base~$n" in taken) n++
+            return "$base~$n"
+        }
 
         fun ofRecipe(date: IsoDate, occasionId: String, recipeId: String, attendees: List<Attendee>) =
             PlanEntry(idFor(date, occasionId, attendees.map { it.personId }), date, occasionId, MealSource.FromRecipe(recipeId), attendees)

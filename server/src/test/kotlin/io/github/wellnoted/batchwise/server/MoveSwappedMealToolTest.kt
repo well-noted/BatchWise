@@ -21,7 +21,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** set_meal moves a planned recipe meal it replaces; set_meals and remove_meal don't. Recipes are invented for the test. */
+/** set_meal with replaces moves the planned recipe meal it replaces; set_meals and remove_meal don't. Without replaces a meal is added beside. Recipes are invented for the test. */
 class MoveSwappedMealToolTest {
     private val bowls = PlanEntry.ofRecipe("2026-11-02", "lunch", "bowls", listOf(Attendee("thomas"))).copy(cookedOn = "2026-11-01")
     private val box = InventoryItem(
@@ -52,7 +52,7 @@ class MoveSwappedMealToolTest {
         val h = harness()
         h.run { call, _, _ ->
             val audit = h.service.store.auditIndex.size
-            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Lunch with Sam","kcal":800}""")
+            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Lunch with Sam","kcal":800,"replaces":"${bowls.id}"}""")
             assertTrue(!r.isError, r.text)
             assertEquals(audit + 1, h.service.store.auditIndex.size, "the meal out and the move are one change")
 
@@ -70,7 +70,7 @@ class MoveSwappedMealToolTest {
             assertEquals(listOf(box), h.service.snapshot.data.inventory)
 
             // Out again on Wednesday: Thursday's lunch is taken, Wednesday's dinner is free.
-            val again = call("set_meal", """{"date":"2026-11-04","occasion":"lunch","people":["thomas"],"skip":true}""")
+            val again = call("set_meal", """{"date":"2026-11-04","occasion":"lunch","people":["thomas"],"skip":true,"replaces":"${wed.id}"}""")
             val second = again.obj["moved"]!!.jsonArray.single().jsonObject
             assertEquals("2026-11-04 dinner", second["date"]!!.jsonPrimitive.content + " " + second["occasion"]!!.jsonPrimitive.content, again.text)
         }
@@ -82,7 +82,7 @@ class MoveSwappedMealToolTest {
         h.run { call, _, _ ->
             // Wednesday to Friday lunch is full, and dinners aren't in the plan's days: Friday dinner is the first free one.
             call("set_meals", """{"people":["thomas"],"meals":[{"date":"2026-11-04","occasion":"lunch","recipe_id":"pasta"},{"date":"2026-11-02","occasion":"dinner","recipe_id":"pasta"},{"date":"2026-11-03","occasion":"dinner","recipe_id":"pasta"},{"date":"2026-11-04","occasion":"dinner","recipe_id":"pasta"},{"date":"2026-11-05","occasion":"dinner","recipe_id":"pasta"}]}""")
-            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Lunch with Sam"}""")
+            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Lunch with Sam","replaces":"${bowls.id}"}""")
             val moved = r.obj["moved"]!!.jsonArray.single().jsonObject
             assertEquals("2026-11-06", moved["date"]!!.jsonPrimitive.content, r.text)
             assertEquals("2026-11-05", moved["useBy"]!!.jsonPrimitive.content)
@@ -94,7 +94,7 @@ class MoveSwappedMealToolTest {
     fun setMealsReplacesAndRemoveMealDropsForGood() {
         val h = harness()
         h.run { call, _, _ ->
-            val r = call("set_meals", """{"people":["thomas"],"meals":[{"date":"2026-11-02","occasion":"lunch","recipe_id":"pasta"}]}""")
+            val r = call("set_meals", """{"people":["thomas"],"meals":[{"date":"2026-11-02","occasion":"lunch","recipe_id":"pasta","replaces":"${bowls.id}"}]}""")
             assertTrue(!r.isError, r.text)
             assertEquals(listOf("2026-11-02", "2026-11-03", "2026-11-05"), h.service.snapshot.data.plan.map { it.date }.sorted())
 
@@ -115,9 +115,23 @@ class MoveSwappedMealToolTest {
             val past = call("set_meal", """{"date":"2026-10-30","occasion":"lunch","people":["thomas"],"external_name":"Soup"}""")
             assertNull(past.obj["moved"])
             call("mark_eaten", """{"entry_id":"${bowls.id}","people":["thomas"]}""")
-            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Soup"}""")
+            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Soup","replaces":"${bowls.id}"}""")
             assertNull(r.obj["moved"], r.text)
             assertTrue(h.service.snapshot.data.plan.none { (it.source as? MealSource.FromRecipe)?.recipeId == "bowls" })
+        }
+    }
+
+    @Test
+    fun aMealAddedWithoutReplacesSitsBesideThePlannedOneAndNothingMoves() {
+        val h = harness()
+        h.run { call, _, _ ->
+            val r = call("set_meal", """{"date":"2026-11-02","occasion":"lunch","people":["thomas"],"external_name":"Lunch with Sam","kcal":800}""")
+            assertTrue(!r.isError, r.text)
+            assertNull(r.obj["moved"])
+            assertEquals("${bowls.id}~2", r.obj["entryId"]!!.jsonPrimitive.content)
+            val lunch = h.service.snapshot.data.plan.filter { it.date == "2026-11-02" && it.occasionId == "lunch" }
+            assertEquals(listOf(bowls.id, "${bowls.id}~2"), lunch.map { it.id })
+            assertEquals(MealSource.FromRecipe("bowls"), lunch.first().source)
         }
     }
 }
