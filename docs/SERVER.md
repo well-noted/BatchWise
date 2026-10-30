@@ -452,7 +452,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Lists | `GET /lists/extras` · `POST /lists/extras` (array of items) · `DELETE /lists/extras/{id}` |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
-| Sync | `GET /sync/snapshot` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
+| Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
 
 To import another app's recipe export from the machine that has it:
 

@@ -17,7 +17,20 @@ import java.security.MessageDigest
  * for that recipe changes, never removed.
  */
 object PhotoSync {
-    class Result(val downloaded: Int, val removed: Int, val failed: Int)
+    /** [reason] is why the first failure failed, in words a person can read. */
+    class Result(val downloaded: Int, val removed: Int, val failed: Int, val reason: String? = null) {
+        /** One plain line, e.g. "3 photos downloaded, 1 failed: HTTP 404 from /images/ab12". */
+        fun describe(): String {
+            val parts = buildList {
+                if (downloaded > 0) add("${count(downloaded)} downloaded")
+                if (removed > 0) add("${count(removed)} removed")
+                if (failed > 0) add("$failed failed" + (reason?.let { ": $it" } ?: ""))
+            }
+            return if (parts.isEmpty()) "Photos are up to date" else parts.joinToString(", ")
+        }
+
+        private fun count(n: Int) = if (n == 1) "1 photo" else "$n photos"
+    }
 
     fun isServerFile(path: String) = File(path).name.startsWith("server-")
 
@@ -28,6 +41,11 @@ object PhotoSync {
         var removed = 0
         var downloaded = 0
         var failed = 0
+        var reason: String? = null
+        fun fail(why: String) {
+            failed++
+            if (reason == null) reason = why
+        }
 
         // The server dropped the photo: drop our copy of it, but not a photo chosen on this phone since.
         for ((id, _) in applied.filterKeys { it !in wanted }) {
@@ -47,16 +65,16 @@ object PhotoSync {
             val bytes = try {
                 fetch(sha)
             } catch (e: SyncHttpException) {
-                failed++
+                fail(e.message ?: "HTTP ${e.code}")
                 continue
             } catch (e: IOException) {
                 // Offline or the server is down: don't wait out a timeout per photo.
-                failed++
+                fail(e.message ?: "couldn't reach the server")
                 break
             }
             val ext = extensionOf(bytes)
             if (ext == null || sha256(bytes) != sha) {
-                failed++
+                fail("the server sent something that isn't the photo ${sha.take(8)}")
                 continue
             }
             val file = File(imagesDir, "server-$sha.$ext")
@@ -68,7 +86,7 @@ object PhotoSync {
                     if (!tmp.renameTo(file)) throw IOException("couldn't save ${file.name}")
                 } catch (e: IOException) {
                     tmp.delete()
-                    failed++
+                    fail(e.message ?: "couldn't save the photo")
                     continue
                 }
             }
@@ -77,7 +95,18 @@ object PhotoSync {
             if (current != null && current != file.path && isServerFile(current)) deleteIfUnused(store, current)
             downloaded++
         }
-        return Result(downloaded, removed, failed)
+        return Result(downloaded, removed, failed, reason)
+    }
+
+    /**
+     * Makes this phone's photo pointers match [serverImages] (recipe id to SHA-256, what the
+     * server has now), then downloads whatever differs. For when the sync feed can't be trusted
+     * to have delivered them, e.g. a phone that moved past those events in a build that ignored
+     * them. Nothing but photo pointers and server-named photo files changes.
+     */
+    fun reconcile(store: Store, imagesDir: File, serverImages: Map<String, String>, fetch: (String) -> ByteArray): Result {
+        store.setPhotoPointers(serverImages)
+        return run(store, imagesDir, fetch)
     }
 
     private fun deleteIfUnused(store: Store, path: String) {

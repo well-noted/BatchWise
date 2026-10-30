@@ -69,6 +69,11 @@ and `set_recipe_image` changes in the feed move it. Only the hash syncs. The
 photo bytes are fetched and uploaded over `/api/images` (see
 [SERVER.md](SERVER.md#recipe-photos)).
 
+A phone whose `lastSeq` is already past a `set_recipe_image` event (for example
+one that ran a build that ignored it) never sees that event again. It checks
+with `GET /api/sync/photos`, which returns `{ seq, recipeImages }`, the same map
+as the snapshot's without the household, and downloads what differs.
+
 ## Conflicts
 
 A batch conflicts when an event **after `baseSeq`, from another device or

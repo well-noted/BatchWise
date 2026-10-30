@@ -502,6 +502,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
      */
     fun photoPointers(): Map<String, String> = q.metaLike("$PHOTO_SERVER%").executeAsList().associate { it.name.removePrefix(PHOTO_SERVER) to it.content }
 
+    /** Makes the pointers exactly [pointers] (what the server has now). Nothing else is touched. */
+    fun setPhotoPointers(pointers: Map<String, String>) = write {
+        val have = photoPointers()
+        (have.keys - pointers.keys).forEach { q.deleteMeta(PHOTO_SERVER + it) }
+        pointers.forEach { (id, sha) -> if (have[id] != sha) q.setMeta(PHOTO_SERVER + id, sha) }
+    }
+
     /** Recipe id to the server photo this phone last downloaded for it. */
     fun photoApplied(): Map<String, String> = q.metaLike("$PHOTO_APPLIED%").executeAsList().associate { it.name.removePrefix(PHOTO_APPLIED) to it.content }
 

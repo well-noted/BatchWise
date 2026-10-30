@@ -63,6 +63,7 @@ import io.github.wellnoted.batchwise.core.state.SyncConflict
 import io.github.wellnoted.batchwise.core.state.SyncEvent
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
+import io.github.wellnoted.batchwise.core.state.SyncPhotos
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
@@ -536,6 +537,13 @@ class BatchWiseService(
         requireDevice(principal)
         val (seq, s) = store.versioned()
         return SyncSnapshot(seq, s.library, s.data)
+    }
+
+    /** Which photo the server has for each recipe: the small read behind a phone's "check photos". */
+    suspend fun syncPhotos(principal: Principal): SyncPhotos {
+        requireDevice(principal)
+        val (seq, s) = store.versioned()
+        return SyncPhotos(seq, s.data.recipeImages)
     }
 
     fun syncChanges(principal: Principal, after: Long, limit: Int): SyncChanges {
