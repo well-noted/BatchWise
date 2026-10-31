@@ -68,8 +68,7 @@ class UpcomingPrepToolsTest {
             val templates = call("process_templates", "{}").json.jsonArray.map { it.jsonObject }
             assertEquals(listOf("kombucha", "sauerkraut", "sourdough-starter", "cook-dried-beans"), templates.map { it.str("template") })
             val beans = templates.last()
-            assertEquals(listOf("Soak", "Pressure cook", "Cool and box"), beans["stages"]!!.jsonArray.map { it.jsonObject.str("name") })
-            assertEquals("true", beans["stages"]!!.jsonArray.first().jsonObject.str("optional"))
+            assertEquals(listOf("Pressure cook", "Pressure release", "Cool and box"), beans["stages"]!!.jsonArray.map { it.jsonObject.str("name") })
             // The older templates carry no hours and no optional flag.
             assertTrue(templates.first()["stages"]!!.jsonArray.all { it.jsonObject["hours"] == null && it.jsonObject["optional"] == null })
         }
@@ -106,8 +105,9 @@ class UpcomingPrepToolsTest {
             assertEquals("Test bean chili", item.str("for_recipe_name"))
             assertEquals("2026-10-29", item.str("meal_date"))
             assertEquals("dinner", item.str("occasion"))
-            assertEquals("2026-10-29T18:00", item.str("needed_by"))
-            assertEquals("2026-10-29T08:17", item.str("start_by")) // 8 h soak + 43 min cook + 1 h cooling before dinner
+            assertEquals("2026-10-29T18:00", item.str("meal_at"))
+            assertEquals("2026-10-29T17:00", item.str("needed_by")) // the recipe starts an hour before dinner
+            assertEquals("2026-10-29T15:57", item.str("start_by")) // 10 min to pressure + 28 cook + 20 release + 5 buffer before that
             assertEquals("upcoming", item.str("status"))
             assertEquals("black", item.str("bean_type"))
             val cookedG = item.str("needed_cooked_grams")!!.toDouble()
@@ -122,6 +122,8 @@ class UpcomingPrepToolsTest {
             assertEquals("cook-dried-beans", args.str("template"))
             assertEquals("black", args.str("bean_type"))
             assertEquals("G", args.str("unit"))
+            assertEquals("false", args.str("soak"))
+            assertEquals("20", args.str("release_minutes"))
             assertEquals(dryG, args.str("amount")!!.toDouble(), 1e-6)
 
             // Weights in the units asked for; the default is imperial.
@@ -132,10 +134,17 @@ class UpcomingPrepToolsTest {
 
             // Looking only a day ahead doesn't reach Thursday; the user's clock decides what is overdue.
             assertTrue(call("upcoming_prep", """{"days_ahead":1}""").obj["items"]!!.jsonArray.isEmpty())
-            val late = call("upcoming_prep", """{"now":"2026-10-29T12:00"}""").obj["items"]!!.jsonArray.single().jsonObject
+            val late = call("upcoming_prep", """{"now":"2026-10-29T16:30"}""").obj["items"]!!.jsonArray.single().jsonObject
             assertEquals("overdue", late.str("status"))
             assertTrue(call("upcoming_prep", """{"now":"2026-10-29T19:00"}""").obj["items"]!!.jsonArray.isEmpty())
             assertTrue(call("upcoming_prep", """{"days_ahead":99}""").text.contains("days_ahead"))
+            // A longer release, or a soak, moves the start earlier.
+            val slow = call("upcoming_prep", """{"release_minutes":35}""").obj["items"]!!.jsonArray.single().jsonObject
+            assertEquals("2026-10-29T15:42", slow.str("start_by"))
+            assertEquals("35", slow["start_process"]!!.jsonObject["arguments"]!!.jsonObject.str("release_minutes"))
+            val soaked = call("upcoming_prep", """{"soak":true}""").obj["items"]!!.jsonArray.single().jsonObject
+            assertEquals("2026-10-29T08:17", soaked.str("start_by"))
+            assertEquals("true", soaked["start_process"]!!.jsonObject["arguments"]!!.jsonObject.str("soak"))
         }
     }
 
@@ -163,16 +172,17 @@ class UpcomingPrepToolsTest {
             assertEquals(null, batch["quantity"])
             assertTrue(batch["process"]!!.jsonObject.str("notes")!!.contains("g dry"))
             assertEquals("cook-dried-beans", batch["process"]!!.jsonObject.str("templateId"))
-            assertEquals("Soak", batch["process"]!!.jsonObject["stages"]!!.jsonArray.first().jsonObject.str("name"))
+            assertEquals("Pressure cook", batch["process"]!!.jsonObject["stages"]!!.jsonArray.first().jsonObject.str("name"))
 
             // Being cooked, it covers the meal, so the warning goes away.
             assertTrue(call("upcoming_prep", "{}").obj["items"]!!.jsonArray.isEmpty())
 
-            // Skipping the soak starts at the pressure cook.
-            val quick = call("start_process", """{"template":"cook-dried-beans","bean_type":"chickpea","soak":false,"amount":8,"unit":"OZ"}""")
+            // Soaking is an option: the soak comes first.
+            val quick = call("start_process", """{"template":"cook-dried-beans","bean_type":"chickpea","soak":true,"release_minutes":30,"amount":8,"unit":"OZ"}""")
             assertTrue(!quick.isError, quick.text)
-            assertEquals("Pressure cook", quick.obj["item"]!!.jsonObject["process"]!!.jsonObject["stages"]!!.jsonArray.first().jsonObject.str("name"))
+            assertEquals("Soak", quick.obj["item"]!!.jsonObject["process"]!!.jsonObject["stages"]!!.jsonArray.first().jsonObject.str("name"))
             assertTrue(quick.obj["item"]!!.jsonObject["process"]!!.jsonObject.str("notes")!!.contains("227 g dry"))
+            assertTrue(quick.obj["item"]!!.jsonObject["process"]!!.jsonObject["stages"]!!.jsonArray.map { it.jsonObject.str("name") } == listOf("Soak", "Pressure cook", "Pressure release", "Cool and box"))
             assertTrue(call("start_process", """{"template":"cook-dried-beans","bean_type":"banana"}""").text.contains("bean_type is"))
             assertTrue(call("start_process", """{"template":"cook-dried-beans","amount":2,"unit":"CUP"}""").text.contains("dry weight"))
 

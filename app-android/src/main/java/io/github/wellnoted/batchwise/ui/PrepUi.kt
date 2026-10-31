@@ -84,6 +84,7 @@ internal fun PrepSheet(item: UpcomingPrepItem, onDismiss: () -> Unit, onStarted:
     var changing by remember { mutableStateOf(false) }
     var type by remember { mutableStateOf(BeanTypes.ALL.first { it.id == item.beanType }) }
     var soak by remember { mutableStateOf(item.soak) }
+    var release by remember { mutableStateOf(item.releaseMinutes.toString()) }
     var amount by remember {
         mutableStateOf(if (units == WeightUnits.OUNCES) "${(item.dryGrams / 28.349523125 * 10).roundToInt() / 10.0}" else "${item.dryGrams.roundToInt()}")
     }
@@ -104,14 +105,14 @@ internal fun PrepSheet(item: UpcomingPrepItem, onDismiss: () -> Unit, onStarted:
                 onClick = {
                     val grams = dryGrams ?: return@Button
                     scope.launch {
-                        val change = PrepWarnings.startChange(type, grams, soak, Dates.today().toString())
+                        val change = PrepWarnings.startChange(type, grams, soak, Dates.today().toString(), release.toIntOrNull()?.coerceIn(0, 60) ?: BeanPrep.DEFAULT_RELEASE_MINUTES)
                         val id = withContext(Dispatchers.IO) { c.store.commit("Start ${change.item.name}", listOf(change)) }
                         UndoBus.offer("Started ${change.item.name}", id)
                         onStarted(change.item.id)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (soak) "Start soaking" else "Start cooking") }
+            ) { Text(if (soak) "Start soaking" else "Start cooking beans") }
             TextButton(onClick = { changing = !changing }) {
                 Text("Change")
                 Icon(if (changing) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
@@ -119,13 +120,18 @@ internal fun PrepSheet(item: UpcomingPrepItem, onDismiss: () -> Unit, onStarted:
             if (changing) {
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     (BeanTypes.ALL.filter { it != BeanTypes.GENERIC || item.beanType == BeanTypes.GENERIC.id }).forEach { t: BeanType ->
-                        FilterChip(type == t, { type = t; soak = t.soakHours > 0 && soak }, label = { Text(t.label.replaceFirstChar { it.uppercase() }) })
+                        FilterChip(type == t, { type = t }, label = { Text(t.label.replaceFirstChar { it.uppercase() }) })
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Soak overnight first", Modifier.weight(1f))
+                    Text("I soak them overnight first", Modifier.weight(1f))
                     Switch(soak, { soak = it })
                 }
+                OutlinedTextField(
+                    release, { release = it.filter(Char::isDigit).take(2) }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Pressure release (minutes)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
                 OutlinedTextField(
                     amount, { amount = it }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("Dry beans (${if (units == WeightUnits.OUNCES) "oz" else "g"})") },
@@ -146,11 +152,11 @@ internal fun PrepStartButton(item: UpcomingPrepItem, modifier: Modifier = Modifi
         onClick = {
             val type = BeanTypes.ALL.first { it.id == item.beanType }
             scope.launch {
-                val change = PrepWarnings.startChange(type, item.dryGrams, item.soak, Dates.today().toString())
+                val change = PrepWarnings.startChange(type, item.dryGrams, item.soak, Dates.today().toString(), item.releaseMinutes)
                 val id = withContext(Dispatchers.IO) { c.store.commit("Start ${change.item.name}", listOf(change)) }
                 UndoBus.offer("Started ${change.item.name}", id)
             }
         },
         modifier,
-    ) { Text(if (item.soak) "Start soaking" else "Start cooking") }
+    ) { Text(if (item.soak) "Start soaking" else "Start cooking beans") }
 }

@@ -34,8 +34,10 @@ data class StartProcessBody(
     val template: String? = null,
     /** cook-dried-beans: chickpea, black, kidney, pinto, white or lima. */
     @SerialName("bean_type") val beanType: String? = null,
-    /** cook-dried-beans: soak first (default); false cooks straight from dry, for longer. */
+    /** cook-dried-beans: soak overnight first. Off by default: beans go straight from dry into the pot. */
     val soak: Boolean? = null,
+    /** cook-dried-beans: minutes of natural pressure release after the cook (default 20). */
+    @SerialName("release_minutes") val releaseMinutes: Int? = null,
     /** A recipe that starts a process (its `process`), or any recipe with [template] or [kind] and [stages]. */
     @SerialName("recipe_id") val recipeId: String? = null,
     val kind: String? = null,
@@ -154,7 +156,8 @@ suspend fun BatchWiseService.startProcess(p: Principal, body: StartProcessBody):
     val given = body.template != null || body.kind != null || body.stages.isNotEmpty()
     val beans = body.template == BeanPrep.TEMPLATE || body.beanType != null
     val beanType = if (!beans) null else body.beanType?.let { BeanTypes.of(it) ?: throw IllegalArgumentException("bean_type is chickpea, black, kidney, pinto, white or lima") } ?: BeanTypes.GENERIC
-    val soak = body.soak ?: ((beanType?.soakHours ?: 0) > 0)
+    val soak = body.soak == true
+    val release = body.releaseMinutes ?: BeanPrep.DEFAULT_RELEASE_MINUTES
     val dryGrams = if (beans) body.amount?.let { amount ->
         val unit = body.unit?.let { MeasureUnit.parse(it) ?: throw IllegalArgumentException("unknown unit '$it'") } ?: MeasureUnit.G
         require(unit.dimension == Dimension.MASS) { "for beans, amount is the dry weight: unit G, KG, OZ or LB" }
@@ -162,7 +165,7 @@ suspend fun BatchWiseService.startProcess(p: Principal, body: StartProcessBody):
         amount * unit.toBase
     } else null
     val spec = when {
-        beans -> BeanPrep.spec(beanType!!, soak)
+        beans -> BeanPrep.spec(beanType!!, soak, release)
         given -> ProcessSpec(body.kind, body.stages, body.template)
         recipe?.process != null -> recipe.process!!
         recipe != null -> throw IllegalArgumentException("${recipe.title} doesn't start a process: give template, or kind and stages")

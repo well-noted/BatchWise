@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.server.mcp
 
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.cart.ProductQuote
+import io.github.wellnoted.batchwise.core.inventory.BeanPrep
 import io.github.wellnoted.batchwise.core.units.UnitSystem
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.household.Attendee
@@ -225,7 +226,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Thawing: thaw_plan lists what to move from the freezer to the fridge and by when (the evening before, earlier for a whole bird or a roast). Pass the user's local time as now. In the evening, or when asked "what do I need to take out?", tell them what's due; once they've moved it, apply each step with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice instead.
 - Things being made (kombucha, sauerkraut, kimchi, hot sauce, yogurt, sprouts, cures, a sourdough starter) are inventory items with a process. Start one with start_process: a template (process_templates), a recipe that makes one, or a kind with its stages (day ranges, where it sits, how often to check or feed it). Don't invent stages the user didn't describe when a template fits.
 - Once a day, or when asked "what needs doing?", run process_attention and mention what's due in one message: tasting, feeding, bottling, or anything past its longest time. Log what the user did with log_process (check, feed or note, with their taste words and pH if they give one; next_in_days for "try again in two days"), move it on with advance_process, and finish_process when it's done (it becomes ordinary stock in the fridge with a use-by). discard_process only when the user says it's gone wrong or is retired.
-- Homemade beans: if the household prefers cooking dried beans to buying canned (get_household: homemadeBeans, off unless a person turns it on; set_homemade_beans changes it only when the user asks), upcoming_prep lists the beans a planned meal will need and when to start them (start-by, an overnight soak included). Look at it when planning and once a day with process_attention, and tell the user what to start and when. Start one with the item's start_process call (template cook-dried-beans, a bean_type, the dry weight), advance_process through the soak, the pressure cook and the box, and finish_process only when the user says how much they got (amount, unit; food_id of the cooked beans; location fridge or freezer). Nothing is added to the inventory, or counted as eaten or used, until then. With it on, the shopping list leaves out canned beans a home batch covers and shows them under homeCooked; with it off nothing changes. Weights in upcoming_prep follow units (us default, or metric): use the user's.
+- Homemade beans: if the household prefers cooking dried beans to buying canned (get_household: homemadeBeans, off unless a person turns it on; set_homemade_beans changes it only when the user asks), upcoming_prep lists the beans a planned meal will need and when to start them (start-by, an overnight soak included). Look at it when planning and once a day with process_attention, and tell the user what to start and when. Start one with the item's start_process call (template cook-dried-beans, a bean_type, the dry weight; no soak unless the user soaks, and pressure-cook times are typical Instant Pot times from dry), advance_process through the pressure cook, the release and the box, and finish_process only when the user says how much they got (amount, unit; food_id of the cooked beans; location fridge or freezer). Nothing is added to the inventory, or counted as eaten or used, until then. With it on, the shopping list leaves out canned beans a home batch covers and shows them under homeCooked; with it off nothing changes. Weights in upcoming_prep follow units (us default, or metric): use the user's.
 - A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
 - Inventory items need a food to meet recipes and lists: link_inventory links the clear ones, and list_pending_matches shows what's left (recipe and inventory names together) for confirm_ingredient_matches.
@@ -1827,8 +1828,9 @@ object BatchWiseMcp {
             ) { a -> ApiJson.encodeToJsonElement(ListSerializer(ProcessStatus.serializer()), service.processAttention(p, a.int("within_days") ?: 0)) },
             ToolDef(
                 "upcoming_prep",
-                "Prep to do ahead of planned meals, soonest start first. Today that is cooking dried beans: when a planned recipe needs beans (canned or dried lines, matched by food) and there are no cooked or canned beans at home to cover them, " +
-                    "each item says what it's for (for_recipe_id, for_recipe_name, meal_date, occasion), needed_by (the meal's time) and start_by (needed_by minus the process's lead time: the soak, the pressure cook, the cool; a start in the small hours moves to 9 pm the evening before), " +
+                "Prep to do ahead of planned meals, soonest start first. Today that is cooking dried beans in the Instant Pot: when a planned recipe needs beans (canned or dried lines, matched by food) and there are no cooked or canned beans at home to cover them, " +
+                    "each item says what it's for (for_recipe_id, for_recipe_name, meal_date, occasion, meal_at), needed_by (when the recipe starts cooking: the meal's time less the recipe's prep time, 60 minutes if it has none, so the beans are ready before anyone waits on them) " +
+                    "and start_by (needed_by minus the pressure cook from dry, typical for the bean type, plus the natural release (release_minutes, default 20) and a 5 minute buffer; with soak=true, the overnight soak too; a start in the small hours moves to 9 pm the evening before), " +
                     "status (overdue: start_by has passed; due_soon: within 24 hours; upcoming), how many beans (needed_cooked_grams, dry_grams, needed_text and dry_text in the units asked for, at_home_grams already counted), also_for (later meals the same batch covers), " +
                     "a sentence in reason, and start_process: the tool and arguments that begin it. Nothing is stored; items go away when the plan changes or the beans are cooked. " +
                     "Empty, with enabled=false, unless the household prefers homemade beans (get_household homemadeBeans). Meals already past, already cooked, or beyond days_ahead aren't included.",
@@ -1837,10 +1839,12 @@ object BatchWiseMcp {
                     prop("days_ahead", "integer", "Meals up to this many days from today (default 7, at most 31)")
                     prop("now", "string", "The user's local time, yyyy-MM-ddTHH:mm, so overdue and due soon are right (default the server's clock)")
                     prop("units", "string", "us (default) or metric: the units in needed_text, dry_text and reason")
+                    prop("soak", "boolean", "Plan for an overnight soak first (default false: beans go in dry)")
+                    prop("release_minutes", "integer", "Natural pressure release in minutes (default 20, 0 to 60)")
                 },
             ) { a ->
                 val system = if (a.strOrNull("units")?.lowercase() == "metric") UnitSystem.METRIC else UnitSystem.US
-                service.upcomingPrep(p, a.int("days_ahead") ?: 7, a.strOrNull("now"), system)
+                service.upcomingPrep(p, a.int("days_ahead") ?: 7, a.strOrNull("now"), system, a.bool("soak") == true, a.int("release_minutes") ?: BeanPrep.DEFAULT_RELEASE_MINUTES)
             },
             ToolDef(
                 "set_homemade_beans",
@@ -1858,7 +1862,8 @@ object BatchWiseMcp {
                 schema = {
                     prop("template", "string", "kombucha, sauerkraut, sourdough-starter or cook-dried-beans (process_templates)")
                     prop("bean_type", "string", "cook-dried-beans: chickpea, black, kidney, pinto, white or lima (sets the soak and cook times)")
-                    prop("soak", "boolean", "cook-dried-beans: soak first (default, overnight); false skips the soak and cooks longer")
+                    prop("soak", "boolean", "cook-dried-beans: soak overnight first (default false: dried beans and water straight into the pot)")
+                    prop("release_minutes", "integer", "cook-dried-beans: minutes of natural pressure release after the cook (default 20, 0 to 60)")
                     prop("recipe_id", "string", "A recipe that starts a process, or any recipe with template or kind and stages")
                     prop("kind", "string", "What's being made, for anything without a template: kimchi, hot sauce, yogurt")
                     putJsonObject("stages") {

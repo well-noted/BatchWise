@@ -22,7 +22,9 @@ import kotlin.math.roundToLong
 enum class BeanForm { CANNED, COOKED, DRIED }
 
 /**
- * A kind of dried bean and how it behaves in an Instant Pot. Times are typical figures for a 6 qt pot, not promises.
+ * A kind of dried bean and how it behaves in an Instant Pot. Times are typical figures for a 6 qt pot, not promises:
+ * [cookUnsoakedMinutes] is the pressure-cook time straight from dry (no soak), which is how the household cooks;
+ * [soakHours] and [cookSoakedMinutes] are for those who soak first.
  * [yield] is cooked weight per dry weight.
  */
 data class BeanType(
@@ -36,14 +38,14 @@ data class BeanType(
 
 object BeanTypes {
     val CHICKPEA = BeanType("chickpea", "chickpeas", soakHours = 12, cookSoakedMinutes = 15, cookUnsoakedMinutes = 40, yield = 2.2)
-    val BLACK = BeanType("black", "black beans", soakHours = 8, cookSoakedMinutes = 8, cookUnsoakedMinutes = 25, yield = 2.3)
-    val KIDNEY = BeanType("kidney", "kidney beans", soakHours = 12, cookSoakedMinutes = 10, cookUnsoakedMinutes = 30, yield = 2.3)
-    val PINTO = BeanType("pinto", "pinto beans", soakHours = 8, cookSoakedMinutes = 8, cookUnsoakedMinutes = 30, yield = 2.3)
-    val WHITE = BeanType("white", "white beans", soakHours = 8, cookSoakedMinutes = 10, cookUnsoakedMinutes = 30, yield = 2.3)
-    val LIMA = BeanType("lima", "lima beans", soakHours = 8, cookSoakedMinutes = 6, cookUnsoakedMinutes = 20, yield = 2.2)
+    val BLACK = BeanType("black", "black beans", soakHours = 8, cookSoakedMinutes = 8, cookUnsoakedMinutes = 28, yield = 2.3)
+    val KIDNEY = BeanType("kidney", "kidney beans", soakHours = 12, cookSoakedMinutes = 10, cookUnsoakedMinutes = 32, yield = 2.3)
+    val PINTO = BeanType("pinto", "pinto beans", soakHours = 8, cookSoakedMinutes = 8, cookUnsoakedMinutes = 35, yield = 2.3)
+    val WHITE = BeanType("white", "white beans", soakHours = 8, cookSoakedMinutes = 10, cookUnsoakedMinutes = 35, yield = 2.3)
+    val LIMA = BeanType("lima", "lima beans", soakHours = 8, cookSoakedMinutes = 6, cookUnsoakedMinutes = 30, yield = 2.2)
 
     /** A bean no type was named for. */
-    val GENERIC = BeanType("beans", "beans", soakHours = 8, cookSoakedMinutes = 10, cookUnsoakedMinutes = 30, yield = 2.3)
+    val GENERIC = BeanType("beans", "beans", soakHours = 8, cookSoakedMinutes = 10, cookUnsoakedMinutes = 38, yield = 2.3)
 
     /** Those a recipe can name, in the order they're looked for. */
     val ALL = listOf(CHICKPEA, BLACK, PINTO, LIMA, WHITE, KIDNEY, GENERIC)
@@ -136,25 +138,36 @@ object Beans {
     }
 }
 
-/** The Instant Pot process for dried beans, with times for a bean type. */
+/**
+ * The Instant Pot process for dried beans, with times for a bean type. Straight from dry by default: a pressure cook,
+ * a pressure release and a cool-and-box. An overnight soak is an option, off unless asked for.
+ */
 object BeanPrep {
     const val TEMPLATE = "cook-dried-beans"
     const val SOAK = "Soak"
     const val COOK = "Pressure cook"
+    const val RELEASE = "Pressure release"
     const val BOX = "Cool and box"
 
     /** Cooked beans keep this long in the fridge. */
     const val FRIDGE_DAYS = 5
 
-    /** Hours to come to pressure and let the pressure come down by itself. */
-    private const val PRESSURE_UP_HOURS = 0.25
-    private const val NATURAL_RELEASE_HOURS = 20.0 / 60
+    /** Minutes for the pot to come up to pressure once it is filled and sealed. */
+    const val PRESSURE_UP_MINUTES = 10
 
-    /** Hours to cool the beans enough to box them. */
-    private const val COOL_HOURS = 1.0
+    /** Natural release, in minutes, unless someone sets another. */
+    const val DEFAULT_RELEASE_MINUTES = 20
 
-    /** The template for [type]. Without [soak] the soak stage is left out and the cook is longer. */
-    fun spec(type: BeanType, soak: Boolean): ProcessSpec {
+    /** A small allowance on top of the cook and release, in minutes. */
+    const val BUFFER_MINUTES = 5
+
+    /**
+     * The template for [type]: pressure-cook from dry for the type's typical Instant Pot time, then [releaseMinutes] of
+     * natural release, then cool and box. With [soak], a soak stage comes first and the cook is shorter. The cool and
+     * box has no hours: beans are usable as soon as the pressure is down, so it isn't part of the lead time.
+     */
+    fun spec(type: BeanType, soak: Boolean = false, releaseMinutes: Int = DEFAULT_RELEASE_MINUTES): ProcessSpec {
+        require(releaseMinutes in 0..60) { "release_minutes is 0 to 60" }
         val minutes = if (soak) type.cookSoakedMinutes else type.cookUnsoakedMinutes
         val stages = buildList {
             if (soak) {
@@ -162,21 +175,28 @@ object BeanPrep {
                     ProcessStage(
                         SOAK, minDays = 1, maxDays = 2, location = StorageLocation.OTHER, hours = type.soakHours.toDouble(), optional = true,
                         action = "Drain and rinse them, then pressure-cook",
-                        instructions = "Cover with plenty of cold water (they swell to about double) and leave ${type.soakHours} hours or overnight. Skip it to cook straight away: the cook is longer.",
+                        instructions = "Cover with plenty of cold water (they swell to about double) and leave ${type.soakHours} hours or overnight.",
                     ),
                 )
             }
             add(
                 ProcessStage(
-                    COOK, minDays = 0, maxDays = 1, location = StorageLocation.OTHER, hours = PRESSURE_UP_HOURS + minutes / 60.0 + NATURAL_RELEASE_HOURS,
-                    action = "Let the pressure come down by itself, then cool and box them",
-                    instructions = "Instant Pot: beans, water to cover by 2.5 cm (1 in), a pinch of salt, no more than half full. " +
-                        "High pressure $minutes minutes (${type.label}${if (soak) ", soaked" else ", unsoaked"}), then 20 minutes natural release.",
+                    COOK, minDays = 0, maxDays = 1, location = StorageLocation.OTHER, hours = (PRESSURE_UP_MINUTES + minutes) / 60.0,
+                    action = "Let the pressure come down by itself",
+                    instructions = "Instant Pot: dried beans and water to cover by 2.5 cm (1 in), a pinch of salt, no more than half full. " +
+                        "High pressure about $minutes minutes (typical for ${type.label}${if (soak) ", soaked" else " from dry"}; yours may differ). Best done before you start the recipe.",
                 ),
             )
             add(
                 ProcessStage(
-                    BOX, minDays = 0, maxDays = 1, location = StorageLocation.FRIDGE, hours = COOL_HOURS,
+                    RELEASE, minDays = 0, maxDays = 1, location = StorageLocation.OTHER, hours = releaseMinutes / 60.0,
+                    action = "Cool and box them",
+                    instructions = "Natural release, about $releaseMinutes minutes, then open the lid.",
+                ),
+            )
+            add(
+                ProcessStage(
+                    BOX, minDays = 0, maxDays = 1, location = StorageLocation.FRIDGE,
                     action = "Weigh them and say how much, then finish",
                     instructions = "Cool in their liquid, drain, and box in meal-sized portions. Fridge for $FRIDGE_DAYS days, or freeze the rest. Nothing is counted until you say how much you got.",
                 ),
@@ -184,13 +204,14 @@ object BeanPrep {
         }
         return ProcessSpec(
             kind = "cooked beans", template = TEMPLATE, keepDays = FRIDGE_DAYS, finishLocation = StorageLocation.FRIDGE, stages = stages,
-            description = "Dried beans cooked in the Instant Pot: an optional overnight soak, a pressure cook and a cool-and-box. " +
-                "Pick the bean type for the times; about ${BeanTypes.GENERIC.yield}× the dry weight comes out.",
+            description = "Dried beans cooked in the Instant Pot straight from dry (typical times by bean type), a natural pressure release, then cool and box. " +
+                "An overnight soak is optional. About ${BeanTypes.GENERIC.yield}× the dry weight comes out.",
         )
     }
 
-    /** The "cook-dried-beans" template for [type]; soaked unless [soak] is false. */
-    fun forType(type: BeanType, soak: Boolean? = null): ProcessSpec = spec(type, soak ?: (type.soakHours > 0))
+    /** Minutes from starting to beans you can use: the cook, the release and a small buffer (plus any soak). */
+    fun leadMinutes(type: BeanType, soak: Boolean, releaseMinutes: Int): Long =
+        Math.round(spec(type, soak, releaseMinutes).leadHours() * 60) + BUFFER_MINUTES
 
     /** The note kept on a started batch: what went in and about what to expect, so a lead time and a cover can be worked out later. */
     fun note(type: BeanType, dryGrams: Double?, soak: Boolean): String = buildString {
@@ -243,6 +264,7 @@ data class StartCall(
     val amount: Double,
     val unit: String = "G",
     val soak: Boolean,
+    @SerialName("release_minutes") val releaseMinutes: Int = BeanPrep.DEFAULT_RELEASE_MINUTES,
     val name: String,
 )
 
@@ -260,9 +282,11 @@ data class UpcomingPrepItem(
     @SerialName("for_recipe_name") val forRecipeTitle: String,
     @SerialName("meal_date") val mealDate: IsoDate,
     @SerialName("occasion") val occasionId: String,
-    /** yyyy-MM-ddTHH:mm: when the meal is, and the beans must be ready. */
+    /** yyyy-MM-ddTHH:mm: when the meal is. */
+    @SerialName("meal_at") val mealAt: String,
+    /** yyyy-MM-ddTHH:mm: when the beans must be ready: when the recipe starts cooking (the meal's time less the recipe's own time). */
     @SerialName("needed_by") val neededBy: String,
-    /** yyyy-MM-ddTHH:mm: when to start so they are. */
+    /** yyyy-MM-ddTHH:mm: when to start so they are: needed_by less the pressure cook, the release and a small buffer (and any soak). */
     @SerialName("start_by") val startBy: String,
     val status: PrepStatus,
     /** Cooked beans needed in all (this meal and [alsoFor]), grams. */
@@ -270,8 +294,9 @@ data class UpcomingPrepItem(
     /** Dry beans to start with, grams. */
     @SerialName("dry_grams") val dryGrams: Double,
     val soak: Boolean,
-    /** Hours from starting to ready: the soak, the cook, the cool. */
+    /** Hours from starting to ready: any soak, the pressure cook, the release and a small buffer. */
     @SerialName("lead_hours") val leadHours: Double,
+    @SerialName("release_minutes") val releaseMinutes: Int = BeanPrep.DEFAULT_RELEASE_MINUTES,
     /** Later meals in the next few days the same batch covers. */
     @SerialName("also_for") val alsoFor: List<PrepMeal> = emptyList(),
     /** Cooked beans already at home that count toward the meal, grams. */
@@ -281,8 +306,8 @@ data class UpcomingPrepItem(
     /** One sentence for people and agents, in [system]'s units. */
     fun reason(system: UnitSystem): String {
         val more = if (alsoFor.isEmpty()) "" else " (and ${alsoFor.joinToString { "${it.recipeTitle} ${it.date}" }})"
-        return "$forRecipeTitle on $mealDate $occasionId needs about ${Beans.weightText(neededCookedGrams, system)} cooked $beanLabel$more: " +
-            "start ${if (soak) "the soak" else "cooking"} with ${Beans.weightText(dryGrams, system)} dry by ${startBy.replace('T', ' ')}"
+        return "$forRecipeTitle on $mealDate $occasionId needs about ${Beans.weightText(neededCookedGrams, system)} cooked $beanLabel$more, ready when you start the recipe at ${neededBy.takeLast(5)}: " +
+            "start ${if (soak) "the soak" else "the pressure cook"} with ${Beans.weightText(dryGrams, system)} dry by ${startBy.replace('T', ' ')}"
     }
 }
 
@@ -303,8 +328,15 @@ object UpcomingPrep {
 
     private const val DUE_SOON_MINUTES = 24 * 60L
 
+    /** Minutes a recipe takes when it doesn't say, as the thaw plan assumes. */
+    const val DEFAULT_RECIPE_MINUTES = 60
+
     /** A bean line in a plan: this meal needs [cookedGrams] of [type]. */
-    data class Need(val entry: PlanEntry, val recipeId: String, val recipeTitle: String, val type: BeanType, val cookedGrams: Double, val canned: Boolean)
+    data class Need(
+        val entry: PlanEntry, val recipeId: String, val recipeTitle: String, val type: BeanType, val cookedGrams: Double, val canned: Boolean,
+        /** Minutes between starting the recipe and eating it (its own prep and cook time), so the beans are ready when it starts. */
+        val recipeMinutes: Int = DEFAULT_RECIPE_MINUTES,
+    )
 
     /** Bean stock at home, ready to eat. [useBy] is when it goes off; null if unknown. */
     data class BeanStock(val type: BeanType, val grams: Double, val useBy: IsoDate? = null, val inProgress: Boolean = false)
@@ -324,6 +356,8 @@ object UpcomingPrep {
         recipeIdOf: (PlanEntry) -> String?,
         recipeTitle: (String) -> String?,
         catalog: FoodCatalog,
+        /** A recipe's own prep and cook time in minutes, when it has one. */
+        recipeMinutes: (String) -> Int? = { null },
     ): List<Need> {
         val byEntry = entries.associateBy { it.id }
         return demands.mapNotNull { d ->
@@ -336,7 +370,10 @@ object UpcomingPrep {
         }.groupBy { (e, k) -> e.id to k.type.id }.values.mapNotNull { rows ->
             val (entry, kind, _) = rows.first()
             val recipeId = recipeIdOf(entry) ?: return@mapNotNull null
-            Need(entry, recipeId, recipeTitle(recipeId) ?: recipeId, kind.type, rows.sumOf { it.third }, canned = rows.any { it.second.form != BeanForm.DRIED })
+            Need(
+                entry, recipeId, recipeTitle(recipeId) ?: recipeId, kind.type, rows.sumOf { it.third }, canned = rows.any { it.second.form != BeanForm.DRIED },
+                recipeMinutes = (recipeMinutes(recipeId) ?: DEFAULT_RECIPE_MINUTES).coerceIn(0, 6 * 60),
+            )
         }.sortedWith(compareBy({ it.entry.date }, { ThawPlan.mealMinute(it.entry.occasionId) }, { it.type.id }))
     }
 
@@ -395,8 +432,10 @@ object UpcomingPrep {
         now: IsoDateTime,
         homemade: Boolean,
         daysAhead: Int = 7,
-        soakDefault: Boolean = true,
-        spec: (BeanType, Boolean) -> ProcessSpec = BeanPrep::spec,
+        /** Soak first (overnight). Off unless the household soaks. */
+        soak: Boolean = false,
+        /** Minutes of natural release after the pressure cook. */
+        releaseMinutes: Int = BeanPrep.DEFAULT_RELEASE_MINUTES,
     ): List<UpcomingPrepItem> {
         if (!homemade) return emptyList()
         val today = now.take(10)
@@ -413,17 +452,19 @@ object UpcomingPrep {
                 val batch = batches.lastOrNull()?.takeIf { IsoDates.daysBetween(it.first().need.entry.date, c.need.entry.date) <= BATCH_DAYS }
                 if (batch != null) batch += c else batches += mutableListOf(c)
             }
-            batches.map { batch -> item(batch, now, nowMinute, soakDefault, spec) }
+            batches.map { batch -> item(batch, nowMinute, soak, releaseMinutes) }
         }.sortedWith(compareBy({ it.startBy }, { it.neededBy }))
     }
 
-    private fun item(batch: List<Covered>, now: IsoDateTime, nowMinute: Long, soakDefault: Boolean, spec: (BeanType, Boolean) -> ProcessSpec): UpcomingPrepItem {
+    private fun item(batch: List<Covered>, nowMinute: Long, soak: Boolean, releaseMinutes: Int): UpcomingPrepItem {
         val first = batch.first().need
         val type = first.type
-        val soak = soakDefault && type.soakHours > 0
-        val lead = spec(type, soak).leadHours()
-        val neededMinute = at(first.entry)
-        val startMinute = quiet(neededMinute - (lead * 60).roundToLong())
+        val soaked = soak && type.soakHours > 0
+        val leadMinutes = BeanPrep.leadMinutes(type, soaked, releaseMinutes)
+        val mealMinute = at(first.entry)
+        // The beans are wanted when the recipe starts, not when it is eaten.
+        val neededMinute = mealMinute - first.recipeMinutes
+        val startMinute = quiet(neededMinute - leadMinutes)
         val toCook = batch.sumOf { it.toCook }
         val dry = BeanPrep.dryFor(type, toCook)
         val status = when {
@@ -434,11 +475,11 @@ object UpcomingPrep {
         return UpcomingPrepItem(
             beanType = type.id, beanLabel = type.label, forRecipeId = first.recipeId, forRecipeTitle = first.recipeTitle,
             mealDate = first.entry.date, occasionId = first.entry.occasionId,
-            neededBy = ThawPlan.stamp(neededMinute), startBy = ThawPlan.stamp(startMinute), status = status,
-            neededCookedGrams = toCook, dryGrams = dry, soak = soak, leadHours = lead,
+            mealAt = ThawPlan.stamp(mealMinute), neededBy = ThawPlan.stamp(neededMinute), startBy = ThawPlan.stamp(startMinute), status = status,
+            neededCookedGrams = toCook, dryGrams = dry, soak = soaked, leadHours = leadMinutes / 60.0, releaseMinutes = releaseMinutes,
             alsoFor = batch.drop(1).map { PrepMeal(it.need.entry.id, it.need.recipeId, it.need.recipeTitle, it.need.entry.date, it.need.entry.occasionId, it.toCook) },
             atHomeGrams = batch.sumOf { it.fromStock },
-            start = StartCall(template = BeanPrep.TEMPLATE, beanType = type.id, amount = dry, soak = soak, name = "Cooked ${type.label}"),
+            start = StartCall(template = BeanPrep.TEMPLATE, beanType = type.id, amount = dry, soak = soaked, releaseMinutes = releaseMinutes, name = "Cooked ${type.label}"),
         )
     }
 

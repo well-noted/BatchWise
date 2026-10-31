@@ -3,6 +3,7 @@ package io.github.wellnoted.batchwise.server
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.inventory.BeanPrep
 import io.github.wellnoted.batchwise.core.inventory.Beans
 import io.github.wellnoted.batchwise.core.inventory.ThawPlan
 import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
@@ -27,9 +28,13 @@ const val MAX_PREP_DAYS = 31
  * Upcoming prep for the next [daysAhead] days (default 7), soonest start first, as JSON: each item's fields plus its amounts
  * written in [system], a sentence for people, and the start_process call that begins it. [now] is the user's local time.
  */
-fun BatchWiseService.upcomingPrep(p: Principal, daysAhead: Int = 7, now: String? = null, system: UnitSystem = UnitSystem.US): JsonElement {
+fun BatchWiseService.upcomingPrep(
+    p: Principal, daysAhead: Int = 7, now: String? = null, system: UnitSystem = UnitSystem.US,
+    soak: Boolean = false, releaseMinutes: Int = BeanPrep.DEFAULT_RELEASE_MINUTES,
+): JsonElement {
     listOf(Domain.PLAN, Domain.RECIPES, Domain.INVENTORY, Domain.HOUSEHOLD).forEach { requireRead(p, it) }
     require(daysAhead in 0..MAX_PREP_DAYS) { "days_ahead is 0 to $MAX_PREP_DAYS" }
+    require(releaseMinutes in 0..60) { "release_minutes is 0 to 60" }
     val at = now?.trim()?.takeIf { it.isNotEmpty() } ?: nowMinute()
     ThawPlan.parse(at)
     val s = snapshot
@@ -43,8 +48,9 @@ fun BatchWiseService.upcomingPrep(p: Principal, daysAhead: Int = 7, now: String?
             recipeIdOf = { (it.source as MealSource.FromRecipe).recipeId },
             recipeTitle = { id -> s.library.recipes.firstOrNull { it.id == id }?.title },
             catalog = catalog,
+            recipeMinutes = { id -> s.library.recipes.firstOrNull { it.id == id }?.prepMinutes },
         )
-        UpcomingPrep.compute(needs, UpcomingPrep.stock(s.data.inventory, s.data.ingredientMatches, catalog), at, homemade = true, daysAhead = daysAhead)
+        UpcomingPrep.compute(needs, UpcomingPrep.stock(s.data.inventory, s.data.ingredientMatches, catalog), at, homemade = true, daysAhead = daysAhead, soak = soak, releaseMinutes = releaseMinutes)
     }
     return buildJsonObject {
         put("enabled", homemade)
@@ -71,6 +77,7 @@ private fun view(item: UpcomingPrepItem, system: UnitSystem): JsonObject {
                 put("amount", item.start.amount)
                 put("unit", item.start.unit)
                 put("soak", item.start.soak)
+                put("release_minutes", item.start.releaseMinutes)
                 put("name", item.start.name)
             })
         })
