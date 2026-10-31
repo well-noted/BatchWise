@@ -122,7 +122,7 @@ data class DetailArgs(
 )
 
 /** One person's share of this recipe across the week. */
-private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList())
+private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList(), val shownDate: String? = null)
 
 private class DetailModel(
     val recipe: Recipe,
@@ -170,9 +170,12 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
-    // Portions on the plate follow calorie balancing for those who have it on; the week's batch and its split don't.
-    val calc = io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household)
-    val batchCalc = io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog)
+    val monday = Dates.monday(Dates.parse(date))
+    // The week around the meal, so a meal's share of its occasion is worked out here as it is elsewhere.
+    val around = store.planEntries(monday.toString(), monday.plusDays(6).toString())
+    // Portions on the plate follow calorie balancing for those who have it on; a batch is sized at the normal targets.
+    val calc = io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around)
+    val batchCalc = io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog, plan = around)
     val problems = mutableListOf<PlanProblem>()
     val group = store.recipeIndex().groupOf(recipe.id)
     val category = group?.category ?: MealCategory.of(recipe.tags, recipe.title)
@@ -183,27 +186,20 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
     } else null
 
-    val monday = Dates.monday(Dates.parse(date))
-    val planned = store.planEntries(monday.toString(), monday.plusDays(6).toString())
+    val planned = around
         .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id }
+    val fresh = recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
+    val viewed = entry ?: planned.firstOrNull { it.date == date && it.occasionId == occasionId }
     val week = if (drink) emptyList() else if (planned.isNotEmpty()) {
-        household.members().mapNotNull { p ->
-            val mine = planned.filter { e -> e.attendees.any { it.personId == p.id } }.sortedBy { it.date }
-            if (mine.isEmpty()) return@mapNotNull null
+        io.github.wellnoted.batchwise.core.household.RecipeWeek.of(
+            planned, household.members().map { it.id }, viewed, fresh, calc, batchCalc, portionable,
+        ).map { w ->
             // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
-            val fresh = recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
-            val servings = if (fresh) mine.first().attendees.first { it.personId == p.id }.servings
-            else mine.sumOf { e -> e.attendees.first { it.personId == p.id }.servings }
-            // Each planned meal is portioned as it stands, with the scale and amounts they set, so the list says what the calories say.
-            val eaten = if (portionable) (if (fresh) mine.take(1) else mine).mapNotNull { e ->
-                val a = e.attendees.first { it.personId == p.id }
-                runCatching { batchCalc.portions(e.copy(attendees = listOf(a)))?.portions?.firstOrNull() }.getOrNull()
-            } else emptyList()
-            val parts = eaten.map { ap ->
-                val n = ap.attendee.servings.roundToInt().coerceAtLeast(1)
-                PersonPortions(p.id, ap.solution, n, ap.attendee.servings, ap.attendee.amounts)
+            val servings = w.entries.sumOf { e -> e.attendees.first { it.personId == w.personId }.servings }
+            val parts = w.portions.map { ap ->
+                PersonPortions(w.personId, ap.solution, ap.attendee.servings.roundToInt().coerceAtLeast(1), ap.attendee.servings, ap.attendee.amounts)
             }
-            PersonWeek(p.id, mine.map { it.date }.distinct(), servings.roundToInt().coerceAtLeast(1), eaten.firstOrNull(), parts)
+            PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, parts, if (fresh) w.entries.firstOrNull()?.date else null)
         }
     } else {
         portions?.portions.orEmpty().map { PersonWeek(it.attendee.personId, emptyList(), 1, it) }
@@ -327,8 +323,9 @@ fun RecipeDetailScreen(
                     // This phone's person's portion, or the first one's.
                     // A drink: one serving of the recipe.
                     val kcal = if (m.isDrink) m.resolved.perServing.kcal.takeIf { it > 0 }?.roundToInt()
-                    else ThisPhone.first(m.portions?.portions.orEmpty(), m.me) { it.attendee.personId }.firstOrNull()
-                        ?.let { it.solution.rounded(servings = it.attendee.servings, amounts = it.attendee.amounts).nutrients.kcal.roundToInt() }
+                    // The same portion the days line and the ingredient list below use, when the recipe is planned this week.
+                    else ThisPhone.first(m.week.mapNotNull { it.portion }.ifEmpty { m.portions?.portions.orEmpty() }, m.me) { it.attendee.personId }.firstOrNull()
+                        ?.let { it.rounded().nutrients.kcal.roundToInt() }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(kcal?.toString() ?: "—", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         Text("Calories", style = MaterialTheme.typography.labelMedium)
@@ -474,7 +471,7 @@ fun RecipeDetailScreen(
                         when {
                             !m.planned -> "Not planned this week. Tap a day to add it."
                             w == null -> "${p.name} isn't eating this one"
-                            else -> "${p.name} eats ${kcal?.let { "$it cal a portion" } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
+                            else -> "${p.name} eats ${kcal?.let { "$it cal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
                         },
                         Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -508,7 +505,7 @@ fun RecipeDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
                         AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
-                        Text("  ${withPortions.size} ${if (withPortions.size == 1) "person" else "people"} · $days day${if (days == 1) "" else "s"}", style = MaterialTheme.typography.bodyMedium)
+                        Text("  ${withPortions.size} ${if (withPortions.size == 1) "person" else "people"} · $days day${if (days == 1) "" else "s"}" + (withPortions.firstNotNullOfOrNull { it.shownDate }?.takeIf { fresh }?.let { " (${Dates.day(Dates.parse(it))})" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     }
                     if (fresh && m.week.any { it.days.size > 1 }) Text(
                         "Made fresh, so these are one day's amounts. Make it again each day it's planned.",
