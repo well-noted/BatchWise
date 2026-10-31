@@ -121,7 +121,7 @@ class SyncClient(
      * ([checkPhotos]), because the sync feed may already have been read past those changes.
      */
     fun downloadPhotos() {
-        if (store.meta(META_PHOTOS_CHECKED) == null || store.photoPointers().isEmpty()) {
+        if (store.meta(META_PHOTOS_CHECKED) == null || (store.photoPointers().isEmpty() && store.inventoryPhotoPointers().isEmpty())) {
             checkPhotos()
             return
         }
@@ -142,10 +142,10 @@ class SyncClient(
         val dir = imagesDir ?: return setPhotoStatus("Couldn't check photos: this phone has nowhere to keep them")
         val line = try {
             val server = serverPhotos()
-            val result = PhotoSync.reconcile(store, dir, server, ::fetchPhoto)
+            val result = PhotoSync.reconcile(store, dir, server.recipeImages, ::fetchPhoto, server.inventoryImages)
             // Done once the server's answer is in. A download that failed is retried by every sync.
             store.setMeta(META_PHOTOS_CHECKED, "1")
-            if (result.downloaded + result.removed + result.failed == 0) "Photos are up to date (${server.size} on the server)" else result.describe()
+            if (result.downloaded + result.removed + result.failed == 0) "Photos are up to date (${server.recipeImages.size + server.inventoryImages.size} on the server)" else result.describe()
         } catch (e: Exception) {
             "Couldn't check photos: ${e.message ?: e}"
         }
@@ -153,11 +153,11 @@ class SyncClient(
     }
 
     /** The server's recipe photo map: the small endpoint, or the snapshot for a server that doesn't have it yet. */
-    private fun serverPhotos(): Map<String, String> = try {
-        decode(transport.get("/sync/photos"), SyncPhotos.serializer()).recipeImages
+    private fun serverPhotos(): SyncPhotos = try {
+        decode(transport.get("/sync/photos"), SyncPhotos.serializer())
     } catch (e: SyncHttpException) {
         if (e.code != 404) throw e
-        decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer()).data.recipeImages
+        decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer()).let { SyncPhotos(it.seq, it.data.recipeImages, it.data.inventoryImages) }
     }
 
     /** A photo's bytes by SHA-256, from GET /api/images/{sha256}. */

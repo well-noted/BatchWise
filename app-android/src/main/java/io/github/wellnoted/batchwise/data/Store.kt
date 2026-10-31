@@ -217,6 +217,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val waterKeys = linkedSetOf<Pair<String, String>>()
         val recipes = linkedMapOf<String, Recipe>()
         val imageIds = linkedSetOf<String>()
+        val inventoryImageKeys = linkedSetOf<String>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
             is Change.SetRecipePairings -> recipeIds += c.recipeId
@@ -266,6 +267,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetAutoApprove,
             is Change.UpsertStorageArea, is Change.DeleteStorageArea, is Change.SetStorageAreas -> Unit
             is Change.SetRecipeImage -> imageIds += c.recipeId
+            is Change.SetInventoryImage -> inventoryImageKeys += c.key
         }
         recipeIds.forEach { id -> if (id !in recipes) q.recipeJson(id).executeAsOneOrNull()?.let { recipes[id] = decodeRecipe(it) } }
         return Snapshot(
@@ -279,6 +281,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 inventory = inventoryIds.mapNotNull { id -> q.inventoryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(InventoryItem.serializer(), it) } },
                 ingredientMatches = confirmedMatches(),
                 recipeImages = imageIds.mapNotNull { id -> q.meta(PHOTO_SERVER + id).executeAsOneOrNull()?.let { id to it } }.toMap(),
+                inventoryImages = inventoryImageKeys.mapNotNull { key -> q.meta(INVENTORY_PHOTO_SERVER + key).executeAsOneOrNull()?.let { key to it } }.toMap(),
                 extras = extraIds.mapNotNull { id -> q.extraJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(ExtraItem.serializer(), it) } },
                 eaten = eatenKeys.mapNotNull { (entry, person) -> q.eatenMark(entry, person).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) } },
                 drinks = drinkIds.mapNotNull { id -> q.plannedDrinkJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlannedDrink.serializer(), it) } },
@@ -323,6 +326,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val p1 = after.data.recipeImages
         (p0.keys - p1.keys).forEach { q.deleteMeta(PHOTO_SERVER + it) }
         p1.forEach { (id, sha) -> if (p0[id] != sha) q.setMeta(PHOTO_SERVER + id, sha) }
+        val n0 = before.data.inventoryImages
+        val n1 = after.data.inventoryImages
+        (n0.keys - n1.keys).forEach { q.deleteMeta(INVENTORY_PHOTO_SERVER + it) }
+        n1.forEach { (key, sha) -> if (n0[key] != sha) q.setMeta(INVENTORY_PHOTO_SERVER + key, sha) }
         val m0 = before.data.ingredientMatches
         val m1 = after.data.ingredientMatches
         (m0.keys - m1.keys).forEach { q.forgetMatch(it); drop(matches) }
@@ -416,6 +423,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun replaceWith(snapshot: Snapshot) = write {
         q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater()
         q.deleteMetaLike("$PHOTO_SERVER%")
+        q.deleteMetaLike("$INVENTORY_PHOTO_SERVER%")
         synchronized(recipeCache) { recipeCache.clear() }
         listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
@@ -508,6 +516,17 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val have = photoPointers()
         (have.keys - pointers.keys).forEach { q.deleteMeta(PHOTO_SERVER + it) }
         pointers.forEach { (id, sha) -> if (have[id] != sha) q.setMeta(PHOTO_SERVER + id, sha) }
+    }
+
+    /** Inventory picture key ([io.github.wellnoted.batchwise.core.state.InventoryImages]) to the SHA-256 of the server's photo for it. */
+    fun inventoryPhotoPointers(): Map<String, String> =
+        q.metaLike("$INVENTORY_PHOTO_SERVER%").executeAsList().associate { it.name.removePrefix(INVENTORY_PHOTO_SERVER) to it.content }
+
+    /** Makes the inventory pointers exactly [pointers] (what the server has now). */
+    fun setInventoryPhotoPointers(pointers: Map<String, String>) = write {
+        val have = inventoryPhotoPointers()
+        (have.keys - pointers.keys).forEach { q.deleteMeta(INVENTORY_PHOTO_SERVER + it) }
+        pointers.forEach { (key, sha) -> if (have[key] != sha) q.setMeta(INVENTORY_PHOTO_SERVER + key, sha) }
     }
 
     /** Recipe id to the server photo this phone last downloaded for it. */
@@ -707,6 +726,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
         /** Meta key prefixes for server photos: the pointer from the server, and what this phone downloaded. */
         private const val PHOTO_SERVER = "photo-server:"
+        private const val INVENTORY_PHOTO_SERVER = "inv-photo-server:"
         private const val PHOTO_APPLIED = "photo-applied:"
 
         /** The recipe's title plus its ingredient names, each normalised like [IngredientMatcher.normalizeName]. */

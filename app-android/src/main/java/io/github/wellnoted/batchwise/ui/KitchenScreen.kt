@@ -116,7 +116,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var photos by remember { mutableStateOf(0) }
-    val view by rememberQuery(photos) { Kitchen.load(store, catalog, Dates.today().toString()) { ProductPhotos.path(imagesDir, it) } }
+    val view by rememberQuery(photos) { Kitchen.load(store, catalog, Dates.today().toString(), imagesDir) { ProductPhotos.path(imagesDir, it) } }
     var scanned by remember { mutableStateOf<Scanned?>(null) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     // A check question from a notice, shown at the top of the item's sheet.
@@ -333,7 +333,7 @@ private fun OthersGroup(g: Kitchen.OthersGroup, expanded: Boolean, onToggle: () 
 fun PreppedMealsScreen(onBack: () -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
-    val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString()) { ProductPhotos.path(imagesDir, it) } to WeightUnits.of(store) }
+    val data by rememberQuery { Kitchen.load(store, catalog, Dates.today().toString(), imagesDir) { ProductPhotos.path(imagesDir, it) } to WeightUnits.of(store) }
     var open by remember { mutableStateOf<Kitchen.Row?>(null) }
     var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()

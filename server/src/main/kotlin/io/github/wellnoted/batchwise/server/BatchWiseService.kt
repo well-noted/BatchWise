@@ -543,7 +543,7 @@ class BatchWiseService(
     suspend fun syncPhotos(principal: Principal): SyncPhotos {
         requireDevice(principal)
         val (seq, s) = store.versioned()
-        return SyncPhotos(seq, s.data.recipeImages)
+        return SyncPhotos(seq, s.data.recipeImages, s.data.inventoryImages)
     }
 
     fun syncChanges(principal: Principal, after: Long, limit: Int): SyncChanges {

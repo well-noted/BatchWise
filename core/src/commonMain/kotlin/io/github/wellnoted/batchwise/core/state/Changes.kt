@@ -118,6 +118,29 @@ sealed interface Change {
     }
 
     /**
+     * Points an inventory item, or every container of a food, at a photo by SHA-256 (see
+     * [ImageHash]), or clears it when [sha256] is null. Name exactly one of [itemId] and [foodId];
+     * an item's own photo wins over its food's. An older app doesn't know this kind of change and
+     * skips it, so it just shows no picture.
+     */
+    @Serializable @SerialName("set_inventory_image")
+    data class SetInventoryImage(val itemId: String? = null, val foodId: String? = null, val sha256: String?) : Change {
+        init {
+            require((itemId == null) != (foodId == null)) { "name an item or a food, not both and not neither" }
+            require(sha256 == null || ImageHash.isValid(sha256)) { "sha256 must be 64 lowercase hex characters" }
+        }
+        val key: String get() = if (itemId != null) InventoryImages.ofItem(itemId) else InventoryImages.ofFood(foodId!!)
+        override val domain get() = Domain.INVENTORY
+        override fun describe() = (if (itemId != null) "inventory item $itemId" else "food $foodId").let { if (sha256 == null) "Remove the photo of $it" else "Set the photo of $it" }
+        override fun apply(s: Snapshot): Snapshot {
+            val images = if (sha256 == null) s.data.inventoryImages - key else s.data.inventoryImages + (key to sha256)
+            return s.copy(data = s.data.copy(inventoryImages = images))
+        }
+        override fun keys(before: Snapshot) = setOf("inventory-image:$key")
+        override fun inverse(before: Snapshot) = listOf(SetInventoryImage(itemId, foodId, before.data.inventoryImages[key]))
+    }
+
+    /**
      * Saves the drinks that go with a recipe: replaces its [Recipe.pairings]
      * with [pairings], or with [add], puts them after the ones it has,
      * skipping names already there (ignoring case). A missing recipe is left

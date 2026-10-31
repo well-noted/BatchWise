@@ -38,6 +38,7 @@ import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
 import io.github.wellnoted.batchwise.server.inventoryView
+import io.github.wellnoted.batchwise.server.inventoryItem
 import io.github.wellnoted.batchwise.server.AreaResult
 import io.github.wellnoted.batchwise.server.AreaView
 import io.github.wellnoted.batchwise.server.addArea
@@ -248,6 +249,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - A recipe's photo is set with set_recipe_photo from the URL of an image file (not a web page). Only when the user asks, or when you imported the recipe and its page names a photo.
+- An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 """
@@ -902,6 +904,49 @@ object BatchWiseMcp {
                     put("recipeId", recipe.id)
                     put("sha256", stored.sha256)
                     put("result", submit("Set the photo of ${recipe.title}", Change.SetRecipeImage(recipe.id, stored.sha256)))
+                }
+            },
+            ToolDef(
+                "set_inventory_photo",
+                "Attach, replace or remove a picture on an inventory item. Give the image as url (a public http(s) link to the image file, not a page) or image_base64 (JPEG, PNG or WebP bytes, up to the server's photo limit, 500 px wide is plenty); " +
+                    "or clear=true to remove it. Name item_id to picture one container, or food_id to give every container of that food the same picture (an item's own picture wins). " +
+                    "get_inventory then says hasPhoto, photoScope (item or food), photoSha256 and photoUrl, and phones show it on the item after their next sync. Only when the user asks.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("item_id", "string", "The inventory item to picture (get_inventory)")
+                    prop("food_id", "string", "Instead of item_id: a food, so all its containers share the picture")
+                    prop("url", "string", "http(s) URL of the image itself")
+                    prop("image_base64", "string", "The image bytes, base64 (a data: URL prefix is fine)")
+                    prop("clear", "boolean", "Remove the picture instead of setting one")
+                },
+            ) { a ->
+                val itemId = a.strOrNull("item_id")
+                val foodId = a.strOrNull("food_id")
+                if ((itemId == null) == (foodId == null)) throw ToolInputException("give item_id or food_id, not both")
+                val target = if (itemId != null) service.inventoryItem(itemId).name else (service.catalog().food(foodId!!)?.name ?: foodId)
+                if (a.bool("clear") == true) {
+                    buildJsonObject {
+                        put("result", submit("Remove the photo of $target", Change.SetInventoryImage(itemId, foodId, null)))
+                    }
+                } else {
+                    val store = images ?: throw ToolInputException("this server has no photo storage")
+                    val url = a.strOrNull("url")
+                    val encoded = a.strOrNull("image_base64")
+                    if ((url == null) == (encoded == null)) throw ToolInputException("give url or image_base64 (or clear=true)")
+                    val bytes = if (url != null) fetcher.fetchImage(url, store.maxBytes) else {
+                        val raw = encoded!!.substringAfter("base64,").filterNot { it.isWhitespace() }
+                        if (raw.length / 4 * 3 > store.maxBytes + 3) throw ToolInputException("photos can be at most ${store.maxBytes / 1024} KB")
+                        try { java.util.Base64.getDecoder().decode(raw) } catch (e: IllegalArgumentException) { throw ToolInputException("image_base64 isn't valid base64") }
+                    }
+                    if (bytes.size > store.maxBytes) throw ToolInputException("photos can be at most ${store.maxBytes / 1024} KB")
+                    if (ImageStore.sniff(bytes) == null) throw ToolInputException("that isn't a JPEG, PNG or WebP image")
+                    val stored = store.put(ImageStore.sha256(bytes), null, bytes)
+                    buildJsonObject {
+                        itemId?.let { put("itemId", it) }
+                        foodId?.let { put("foodId", it) }
+                        put("sha256", stored.sha256)
+                        put("result", submit("Set the photo of $target", Change.SetInventoryImage(itemId, foodId, stored.sha256)))
+                    }
                 }
             },
             ToolDef(

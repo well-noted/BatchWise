@@ -11,7 +11,7 @@ data class SyncSnapshot(val seq: Long, val library: BatchWiseDocument, val data:
 
 /** Just the recipe photo pointers of the snapshot (recipe id to SHA-256), for a phone to check its photos without fetching the household. */
 @Serializable
-data class SyncPhotos(val seq: Long, val recipeImages: Map<String, String>)
+data class SyncPhotos(val seq: Long, val recipeImages: Map<String, String>, val inventoryImages: Map<String, String> = emptyMap())
 
 @Serializable
 data class SyncEvent(val seq: Long, val id: String, val at: String, val actorName: String, val deviceId: String?, val summary: String, val changes: List<Change>)
