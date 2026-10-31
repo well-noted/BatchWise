@@ -115,6 +115,7 @@ import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
+import io.github.wellnoted.batchwise.server.prices.KrogerStatus
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -228,7 +229,27 @@ fun parseLevel(s: String): StockLevel = runCatching { StockLevel.valueOf(s.trim(
 fun parseLocation(s: String): StorageLocation = runCatching { StorageLocation.valueOf(s.trim().uppercase()) }
     .getOrElse { throw IllegalArgumentException("location is fridge, freezer, pantry or other") }
 
-private val PUBLIC_PATHS = setOf("/api/health", "/api/pair", "/health")
+// The Kroger callback is where Kroger's sign-in page sends the shopper's browser back; its one-use `state` is the credential.
+private val PUBLIC_PATHS = setOf("/api/health", "/api/pair", "/health", "/api/kroger/callback")
+
+/** What the phone sends to `POST /api/kroger/cart`: lines it already worked out (UPC, packages), like the Walmart link it would otherwise open. */
+@Serializable
+data class KrogerCartRequest(val lines: List<KrogerCartLine>)
+
+@Serializable
+data class KrogerCartLine(val sku: String, val quantity: Int, val name: String = "")
+
+@Serializable
+data class KrogerLocationRequest(val locationId: String, val name: String? = null)
+
+@Serializable
+data class KrogerAuthorizeReply(val url: String)
+
+private fun krogerPage(title: String, message: String): String =
+    "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>BatchWise</title></head>" +
+        "<body style=\"font-family:sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem\"><h1>" + title.htmlEscaped() + "</h1><p>" + message.htmlEscaped() + "</p></body></html>"
+
+private fun String.htmlEscaped() = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
 /** Builds the assistant from config, or null when no agent CLI is configured. */
 fun defaultAssistant(config: Config, log: (String) -> Unit = {}): AssistantService? {
@@ -583,7 +604,7 @@ fun Application.batchWiseModule(
             get("/products/search") {
                 service.requireRead(call.principal, Domain.LISTS)
                 val q = call.request.queryParameters
-                val quotes = service.priceProvider(q["store"] ?: "walmart").search(q["q"] ?: throw IllegalArgumentException("q is required"), q["limit"]?.toIntOrNull() ?: 10)
+                val quotes = service.priceProvider(q["store"] ?: io.github.wellnoted.batchwise.core.cart.CartRouting.primarySearchStore(service.snapshot.data.household)).search(q["q"] ?: throw IllegalArgumentException("q is required"), q["limit"]?.toIntOrNull() ?: 10)
                 call.respondJson(HttpStatusCode.OK, quotes.map(ProductQuoteView::of), ListSerializer(ProductQuoteView.serializer()))
             }
             get("/foods/unmapped") {
@@ -771,6 +792,77 @@ fun Application.batchWiseModule(
                 val id = call.parameters["id"]!!
                 if (service.snapshot.data.extras.none { it.id == id }) throw NotFoundException("list item")
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove an item from the list", listOf(Change.DeleteExtraItem(id))))
+            }
+            // ---- Kroger: status, store pick, account connection and cart ----
+            get("/kroger/status") {
+                service.requireRead(call.principal, Domain.LISTS)
+                call.respondJson(
+                    HttpStatusCode.OK,
+                    service.kroger?.status() ?: KrogerStatus(
+                        configured = false,
+                        message = "Kroger isn't set up on the server. Set KROGER_CLIENT_ID and KROGER_CLIENT_SECRET (an app from developer.kroger.com), then restart it.",
+                    ),
+                )
+            }
+            get("/kroger/locations") {
+                service.requireRead(call.principal, Domain.LISTS)
+                val kroger = service.kroger ?: throw NotFoundException("Kroger isn't set up on the server")
+                val zip = call.request.queryParameters["zip"] ?: throw IllegalArgumentException("zip is required")
+                call.respondJson(HttpStatusCode.OK, kroger.locations(zip), ListSerializer(io.github.wellnoted.batchwise.core.cart.KrogerLocation.serializer()))
+            }
+            post("/kroger/location") {
+                requireAdmin(call.principal)
+                val kroger = service.kroger ?: throw NotFoundException("Kroger isn't set up on the server")
+                val req = call.receiveJson(KrogerLocationRequest.serializer())
+                call.respondJson(HttpStatusCode.OK, kroger.setLocation(req.locationId, req.name))
+            }
+            // The phone opens the returned URL in a browser; Kroger then redirects to /api/kroger/callback.
+            post("/kroger/authorize") {
+                requireAdmin(call.principal)
+                val kroger = service.kroger ?: throw NotFoundException("Kroger isn't set up on the server")
+                call.respondJson(HttpStatusCode.OK, KrogerAuthorizeReply(kroger.authorizeUrl()))
+            }
+            get("/kroger/callback") {
+                val kroger = service.kroger
+                val q = call.request.queryParameters
+                val page = when {
+                    kroger == null -> HttpStatusCode.NotFound to krogerPage("Kroger isn't set up", "This server has no Kroger app configured.")
+                    q["error"] != null -> HttpStatusCode.BadRequest to krogerPage("Kroger wasn't connected", "Kroger reported: ${q["error_description"] ?: q["error"]}. Go back to the app and try again.")
+                    q["code"] == null || q["state"] == null -> HttpStatusCode.BadRequest to krogerPage("Kroger wasn't connected", "This page needs the sign-in reply from Kroger. Start again from the app.")
+                    else -> try {
+                        kroger.completeAuthorization(q["code"]!!, q["state"]!!)
+                        HttpStatusCode.OK to krogerPage("Kroger connected", "You can close this page and go back to BatchWise.")
+                    } catch (e: IllegalArgumentException) {
+                        HttpStatusCode.BadRequest to krogerPage("Kroger wasn't connected", e.message ?: "Start again from the app.")
+                    } catch (e: io.github.wellnoted.batchwise.server.prices.PriceProviderException) {
+                        HttpStatusCode.BadGateway to krogerPage("Kroger wasn't connected", e.message ?: "Kroger refused the sign-in.")
+                    }
+                }
+                call.respondText(page.second, ContentType.Text.Html, page.first)
+            }
+            post("/kroger/disconnect") {
+                requireAdmin(call.principal)
+                val kroger = service.kroger ?: throw NotFoundException("Kroger isn't set up on the server")
+                call.respondJson(HttpStatusCode.OK, kroger.disconnect())
+            }
+            // Adds lines (UPC + packages) to the connected shopper's cart. 409 with `not_connected` when nobody has signed in.
+            post("/kroger/cart") {
+                service.requireRead(call.principal, Domain.LISTS)
+                if (!call.principal.can(Domain.LISTS, io.github.wellnoted.batchwise.server.auth.Access.PROPOSE)) throw ForbiddenException("${call.principal.name} may not change lists")
+                val kroger = service.kroger ?: throw NotFoundException("Kroger isn't set up on the server")
+                val req = call.receiveJson(KrogerCartRequest.serializer())
+                val lines = req.lines.map { l ->
+                    require(l.sku.isNotBlank() && l.quantity > 0) { "each line needs a sku and a positive quantity" }
+                    io.github.wellnoted.batchwise.core.cart.CartLine(l.sku, l.quantity, l.name.ifBlank { l.sku })
+                }
+                try {
+                    kroger.addToCart(lines)
+                    call.respondJson(HttpStatusCode.OK, buildJsonObject { put("status", "added"); put("count", lines.size) })
+                } catch (e: io.github.wellnoted.batchwise.server.prices.KrogerNotConnectedException) {
+                    call.respondJson(HttpStatusCode.Conflict, buildJsonObject { put("status", "not_connected"); put("error", e.message ?: "Kroger isn't connected") })
+                } catch (e: io.github.wellnoted.batchwise.server.prices.PriceProviderException) {
+                    call.respondJson(HttpStatusCode.BadGateway, ErrorBody(e.message ?: "Kroger refused the request"))
+                }
             }
             get("/carts/walmart") {
                 service.requireRead(call.principal, Domain.LISTS)

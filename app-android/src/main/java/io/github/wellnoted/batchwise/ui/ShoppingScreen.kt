@@ -64,6 +64,11 @@ import io.github.wellnoted.batchwise.core.cart.CartLine
 import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.cart.CartPushes
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
+import io.github.wellnoted.batchwise.core.cart.CartRoute
+import io.github.wellnoted.batchwise.core.cart.CartRouting
+import io.github.wellnoted.batchwise.core.cart.KrogerApi
+import io.github.wellnoted.batchwise.data.KrogerClient
+import io.github.wellnoted.batchwise.data.KrogerSendStatus
 import io.github.wellnoted.batchwise.core.shopping.ListItem
 import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.state.Change
@@ -93,6 +98,9 @@ private data class CartResult(
     val unmapped: List<String>,
     val alreadyOver: List<CartLine>,
     val notes: List<String>,
+    val title: String = "Walmart cart",
+    /** Kroger isn't connected: the dialog offers to connect. */
+    val connect: Boolean = false,
 )
 
 /** Which recipes the list is narrowed to, per date range, while the app runs. Empty means every recipe. */
@@ -132,6 +140,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
     var cart by remember { mutableStateOf<CartResult?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var cartMenu by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<String?>(null) }
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
@@ -178,6 +187,34 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: ActivityNotFoundException) {
             context.toast("No app can open Walmart links")
+        }
+    }
+
+    /** Adds the Kroger part of the list through the server, which holds the Kroger sign-in. */
+    fun sendToKroger() {
+        val l = built?.shown ?: return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val client = KrogerClient.configured(c.store)
+                    ?: return@withContext CartResult(emptyList(), 0, emptyList(), emptyList(), emptyList(), listOf("Connect a BatchWise server first (Settings > Server sync). Kroger carts are filled through it."), "Kroger cart")
+                val items = l.list.items.filter { CartRouting.routeFor(it.storeId, l.household) == CartRoute.KROGER_API }
+                val r = client.send(items, l.key, c.store.cartPush("kroger", l.key), c.store::setCartPush)
+                when (r.status) {
+                    KrogerSendStatus.ADDED -> CartResult(emptyList(), 0, r.lines, r.unmapped, r.alreadyOver, listOf("Added to your Kroger cart.") + r.notes, "Kroger cart")
+                    KrogerSendStatus.NOTHING_NEW -> CartResult(emptyList(), 0, emptyList(), r.unmapped, r.alreadyOver, r.notes, "Kroger cart")
+                    KrogerSendStatus.NOT_CONNECTED -> CartResult(emptyList(), 0, r.lines, r.unmapped, r.alreadyOver, r.notes, "Kroger cart", connect = true)
+                    KrogerSendStatus.ERROR -> CartResult(emptyList(), 0, emptyList(), r.unmapped, r.alreadyOver, listOf("Kroger didn't take the list: " + r.notes.joinToString()), "Kroger cart")
+                }
+            }
+            cart = result
+        }
+    }
+
+    fun connectKroger() {
+        scope.launch {
+            val url = withContext(Dispatchers.IO) { runCatching { KrogerClient.configured(c.store)?.authorizeUrl() } }
+            url.onSuccess { u -> if (u != null) { cart = null; open(u) } else context.toast("Connect a BatchWise server first") }
+                .onFailure { context.toast(it.message ?: "Couldn't start the Kroger sign-in") }
         }
     }
 
@@ -299,12 +336,30 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         ScreenScaffold(
             title, onBack = { listOpen = false },
             actions = {
-                IconButton(onClick = ::sendToWalmart) { Icon(Icons.Outlined.ShoppingCart, "Add to Walmart cart") }
+                // One cart button per store on this list that has a cart: a single store goes straight to its cart,
+                // several open a menu. Stores without a cart provider (or turned off) show none.
+                val carts = l?.let { CartRouting.cartStores(it.list.items, it.household) }.orEmpty()
+                if (carts.isNotEmpty()) {
+                    IconButton(onClick = {
+                        if (carts.size == 1) { if (carts.single().second == CartRoute.KROGER_API) sendToKroger() else sendToWalmart() } else cartMenu = true
+                    }) {
+                        Icon(Icons.Outlined.ShoppingCart, if (carts.size == 1) "Add to ${carts.single().first.name} cart" else "Add to a cart")
+                    }
+                    DropdownMenu(cartMenu, { cartMenu = false }) {
+                        carts.forEach { (st, route) ->
+                            DropdownMenuItem(
+                                text = { Text("Add to ${st.name} cart") },
+                                leadingIcon = { Icon(Icons.Outlined.ShoppingCart, null) },
+                                onClick = { cartMenu = false; if (route == CartRoute.KROGER_API) sendToKroger() else sendToWalmart() },
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem(text = { Text("Share as text") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; share(false) })
                     DropdownMenuItem(text = { Text("Share as Markdown") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { menu = false; share(true) })
-                    DropdownMenuItem(text = { Text("Reset what was sent to Walmart…") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; confirmReset = true })
+                    DropdownMenuItem(text = { Text("Reset what was sent to ${if (l?.let { CartRouting.isOn(it.household, "kroger") } == true) "carts" else "Walmart"}…") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; confirmReset = true })
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text("Dates: ${Dates.range(from, to)}") }, leadingIcon = { Icon(Icons.Outlined.DateRange, null) }, onClick = { menu = false; picking = true })
                 }
@@ -417,7 +472,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 TextButton(onClick = {
                     confirmReset = false
                     val key = rangeKey
-                    scope.launch(Dispatchers.IO) { c.store.resetCartPush("walmart", key) }
+                    scope.launch(Dispatchers.IO) { listOf("walmart", "kroger").forEach { c.store.resetCartPush(it, key) } }
                     context.toast("Sent items reset. The next send adds everything again.")
                 }) { Text("Reset") }
             },
@@ -512,17 +567,17 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     cart?.let { r ->
         AlertDialog(
             onDismissRequest = { cart = null },
-            title = { Text("Walmart cart") },
+            title = { Text(r.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (r.lines.isNotEmpty()) {
-                        Text("Sending:", fontWeight = FontWeight.SemiBold)
+                        Text(if (r.title == "Walmart cart") "Sending:" else if (r.connect) "Waiting to be added:" else "Added:", fontWeight = FontWeight.SemiBold)
                         r.lines.forEach { Text("• ${it.quantity} × ${it.name}" + if (it.uncertain != null) " (check the amount: ${it.uncertain})" else "") }
                     }
                     if (r.urls.size > 1) Text("Walmart takes ${r.urls.size} links for this list. Opened ${r.opened} of ${r.urls.size}.")
-                    if (r.unmapped.isNotEmpty()) Text("Not mapped to a Walmart product: " + r.unmapped.joinToString(), style = MaterialTheme.typography.bodySmall)
+                    if (r.unmapped.isNotEmpty()) Text("Not mapped to a ${r.title.removeSuffix(" cart")} product: " + r.unmapped.joinToString(), style = MaterialTheme.typography.bodySmall)
                     if (r.alreadyOver.isNotEmpty()) {
-                        Text("Already sent more than this list needs now (links can't remove items, so check your cart): " +
+                        Text("Already sent more than this list needs now (a cart can't be reduced from here, so check it): " +
                             r.alreadyOver.joinToString { "${it.quantity} × ${it.name}" }, style = MaterialTheme.typography.bodySmall)
                     }
                     r.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -531,8 +586,11 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
             confirmButton = {
                 if (r.opened < r.urls.size) {
                     TextButton(onClick = { open(r.urls[r.opened]); cart = r.copy(opened = r.opened + 1) }) { Text("Open link ${r.opened + 1} of ${r.urls.size}") }
+                } else if (r.connect) {
+                    TextButton(onClick = ::connectKroger) { Text("Connect Kroger") }
                 } else TextButton(onClick = { cart = null }) { Text("Done") }
             },
+            dismissButton = if (r.connect) ({ TextButton(onClick = { cart = null }) { Text("Not now") } }) else null,
         )
     }
 }
@@ -656,13 +714,14 @@ private fun ItemRow(
 @Composable
 internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -> Unit, onSave: (Product) -> Unit) {
     val walmart = item.storeId == "walmart"
+    val kroger = item.storeId == "kroger"
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
     var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
     var price by remember { mutableStateOf(item.product?.priceCents?.let { Money.format(it).removePrefix("$") } ?: "") }
     var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
-    val sku = if (walmart) WalmartLinkCart.itemIdFrom(link) else link.trim().ifEmpty { null }
+    val sku = if (walmart) WalmartLinkCart.itemIdFrom(link) else if (kroger) KrogerApi.upcFrom(link) else link.trim().ifEmpty { null }
     val qty = amount.toDoubleOrNull()?.takeIf { it > 0 }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -673,6 +732,10 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
                 if (walmart) {
                     OutlinedTextField(link, { link = it }, label = { Text("Walmart product link or item id") }, singleLine = true,
                         supportingText = { Text(if (link.isBlank()) "Share the product from the Walmart app and paste the link." else if (sku == null) "No item id found in that link" else "Item $sku") },
+                        isError = link.isNotBlank() && sku == null, modifier = Modifier.fillMaxWidth())
+                } else if (kroger) {
+                    OutlinedTextField(link, { link = it }, label = { Text("Kroger UPC or product link") }, singleLine = true,
+                        supportingText = { Text(if (link.isBlank()) "The 13-digit UPC, or a kroger.com product link." else if (sku == null) "No UPC found in that" else "UPC $sku") },
                         isError = link.isNotBlank() && sku == null, modifier = Modifier.fillMaxWidth())
                 } else {
                     OutlinedTextField(link, { link = it }, label = { Text("SKU, aisle or note (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -695,7 +758,7 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
             }
         },
         confirmButton = {
-            TextButton(enabled = (sku != null || !walmart) && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
+            TextButton(enabled = (sku != null || !(walmart || kroger)) && qty != null && item.foodId != null && name.isNotBlank(), onClick = {
                 val cents = Money.parse(price)
                 // A price typed here is dated today; an unchanged one keeps where it came from.
                 val same = cents == item.product?.priceCents

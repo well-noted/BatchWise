@@ -43,10 +43,12 @@ object UnitPrice {
 /** Store-brand labels, by store. */
 object StoreBrands {
     val WALMART = setOf("great value", "marketside", "freshness guaranteed", "bettergoods", "sam's choice", "equate")
+    val KROGER = setOf("kroger", "simple truth", "simple truth organic", "private selection", "heritage farm", "comforts", "check this out", "home sense", "big k")
 
     fun isStoreBrand(storeId: String, brand: String?, name: String): Boolean {
         val labels = when (storeId) {
             "walmart" -> WALMART
+            "kroger" -> KROGER
             else -> return false
         }
         val b = brand?.trim()?.lowercase()

@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.cart.PriceProvider
 import io.github.wellnoted.batchwise.core.cart.CartPush
 import io.github.wellnoted.batchwise.core.cart.CartPushes
+import io.github.wellnoted.batchwise.core.cart.merged
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkConfig
 import io.github.wellnoted.batchwise.core.cooking.PrepSession
@@ -356,6 +357,8 @@ class BatchWiseService(
     private val foodsDbPath: java.nio.file.Path? = null,
     /** Barcode lookups (Open Food Facts), or null when they're off. */
     val products: ProductLookup? = null,
+    /** Kroger sign-in, store lookup and cart, or null when no Kroger app is configured. Also in [priceProviders] for search. */
+    val kroger: io.github.wellnoted.batchwise.server.prices.KrogerService? = null,
 ) {
 
     val snapshot: Snapshot get() = store.snapshot
@@ -1374,8 +1377,64 @@ class BatchWiseService(
         return handoff
     }
 
+    /**
+     * Adds the Kroger part of the shopping list for a date range to the connected shopper's
+     * Kroger cart. Kroger carts add up like Walmart's, so with [onlyNew] quantities already
+     * sent for the same range are subtracted. With [dryRun] nothing is sent: the result
+     * shows what would be. A shopper who hasn't connected gets status `not_connected`
+     * with a sign-in link instead of an error.
+     */
+    suspend fun krogerCart(
+        principal: Principal, from: IsoDate, to: IsoDate,
+        onlyNew: Boolean = true, record: Boolean = true, dryRun: Boolean = false,
+        overrides: Map<String, Int> = emptyMap(),
+    ): KrogerCartResult {
+        val kroger = kroger ?: throw NotFoundException(
+            "Kroger isn't set up on this server. Set KROGER_CLIENT_ID and KROGER_CLIENT_SECRET (an app from developer.kroger.com) and restart it",
+        )
+        val cart = io.github.wellnoted.batchwise.core.cart.KrogerCart()
+        val listKey = "$from..$to"
+        val krogerStores = snapshot.data.household.stores.filter { it.cartProviderId == cart.id }.map { it.id }.toSet()
+        if (krogerStores.isEmpty()) {
+            return KrogerCartResult("kroger_off", emptyList(), emptyList(), listOf("Kroger is turned off for this household. Turn it on under Settings > Stores in the app."))
+        }
+        val items = shoppingList(from, to).list.items.filter { it.storeId in krogerStores }
+        val (wanted, unmapped) = cart.linesFor(items, overrides)
+        val previous = snapshot.data.cartPushes.firstOrNull { it.providerId == cart.id && it.listKey == listKey }
+        val (lines, alreadyOver) = if (onlyNew) CartPushes.delta(wanted, previous) else wanted to emptyList()
+        val merged = lines.merged()
+        val notes = mutableListOf("Kroger adds to what's already in your cart. Sending the same list twice doubles the quantities; only_new (the default) prevents that.")
+        if (alreadyOver.isNotEmpty()) notes += "Already in your cart from an earlier send, and more than this list now needs: " +
+            alreadyOver.joinToString { "${it.name} ×${it.quantity}" } + ". Remove those in the Kroger app."
+        if (merged.isEmpty()) return KrogerCartResult("nothing_new", merged, unmapped, notes + "Nothing new to add. Items need a mapped Kroger product (map_product with store_id kroger), and items already sent aren't sent again.")
+        if (dryRun) return KrogerCartResult("dry_run", merged, unmapped, notes + "Dry run: nothing was added to the cart.")
+        try {
+            kroger.addToCart(merged)
+        } catch (e: io.github.wellnoted.batchwise.server.prices.KrogerNotConnectedException) {
+            val url = runCatching { kroger.authorizeUrl() }.getOrNull()
+            return KrogerCartResult("not_connected", merged, unmapped, notes + (e.message ?: "Kroger isn't connected."), url)
+        }
+        if (record && principal.can(Domain.LISTS, Access.PROPOSE)) {
+            store.update { s ->
+                val base = previous ?: CartPush(cart.id, listKey, now(), emptyMap())
+                s.copy(data = s.data.copy(cartPushes = s.data.cartPushes.filterNot { it.providerId == cart.id && it.listKey == listKey } + base.plus(merged, now()))) to Unit
+            }
+        }
+        return KrogerCartResult("added", merged, unmapped, notes)
+    }
+
     /** Forgets what was sent for a range, e.g. after the user emptied their Walmart cart. */
     suspend fun resetCartPushes(from: IsoDate, to: IsoDate) {
         store.update { s -> s.copy(data = s.data.copy(cartPushes = s.data.cartPushes.filterNot { it.listKey == "$from..$to" })) to Unit }
     }
 }
+
+/** What `kroger_cart` did: `added`, `dry_run`, `nothing_new`, `not_connected` or `kroger_off`. */
+data class KrogerCartResult(
+    val status: String,
+    val lines: List<io.github.wellnoted.batchwise.core.cart.CartLine>,
+    val unmapped: List<String>,
+    val notes: List<String>,
+    /** For `not_connected`: the Kroger page the shopper opens to connect their account. */
+    val authorizeUrl: String? = null,
+)

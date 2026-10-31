@@ -406,11 +406,15 @@ fun RecipesSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
         )
     }
     val loaded = info
+    var storesOpen by remember { mutableStateOf(false) }
+    if (storesOpen) StoresSheet { storesOpen = false }
     SettingsPage(SettingsCategory.Recipes.title, onBack) {
         val (recipes, review, needsLinks) = loaded ?: return@SettingsPage item { Loading() }
         item {
             SettingsGroup {
                 SettingRow(Icons.Filled.Download, Tint.Orange, "Import recipes", "From a web page, a BatchWise recipe file, or another app's export file. $recipes recipes on this phone", go.import)
+                GroupDivider()
+                SettingRow(Icons.Filled.Storefront, Tint.Teal, "Stores", "Walmart and Kroger: which are on, your Kroger store, and cart sign-in") { storesOpen = true }
                 GroupDivider()
                 SettingRow(Icons.Filled.Storefront, Tint.Green, "Stores & products", "Your stores, what to buy for each food, and what you have at home", go.products)
                 GroupDivider()
