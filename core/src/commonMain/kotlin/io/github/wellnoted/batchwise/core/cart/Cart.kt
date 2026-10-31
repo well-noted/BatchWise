@@ -3,7 +3,13 @@ package io.github.wellnoted.batchwise.core.cart
 import io.github.wellnoted.batchwise.core.shopping.ListItem
 import kotlinx.serialization.Serializable
 
-data class CartLine(val sku: String, val quantity: Int, val name: String) {
+data class CartLine(
+    val sku: String,
+    val quantity: Int,
+    val name: String,
+    /** Why [quantity] is a guess (1) because the package count couldn't be worked out. Null when it's known or was set by hand. */
+    val uncertain: String? = null,
+) {
     init {
         require(quantity > 0) { "quantity must be positive" }
     }
@@ -23,6 +29,10 @@ sealed interface CartHandoff {
     data class Unsupported(val reason: String) : CartHandoff
 }
 
+/** Same product on several lines becomes one line with the quantities added. */
+fun List<CartLine>.merged(): List<CartLine> =
+    groupBy { it.sku }.map { (sku, ls) -> CartLine(sku, ls.sumOf { it.quantity }, ls.first().name, ls.firstNotNullOfOrNull { it.uncertain }) }
+
 /** Turns shopping-list lines into a cart at a store. */
 interface CartProvider {
     val id: String
@@ -31,15 +41,23 @@ interface CartProvider {
 
     /**
      * Builds cart lines from list items at this provider's store. Items with
-     * no product mapping come back as unmapped names.
+     * no product mapping come back as unmapped names. [overrides] sets the
+     * package count for a line by its key (the food id) or name; 0 leaves it out.
+     * A line whose package count couldn't be worked out is sent as 1 and flagged.
      */
-    fun linesFor(items: List<ListItem>): Pair<List<CartLine>, List<String>> {
+    fun linesFor(items: List<ListItem>, overrides: Map<String, Int> = emptyMap()): Pair<List<CartLine>, List<String>> {
         val lines = mutableListOf<CartLine>()
         val unmapped = mutableListOf<String>()
         for (item in items) {
             val sku = item.product?.sku
-            if (sku == null || item.pantryCheck) unmapped += item.name
-            else lines += CartLine(sku, item.packages ?: 1, item.name)
+            if (sku == null || item.pantryCheck) { unmapped += item.name; continue }
+            val override = overrides[item.key] ?: overrides[item.name]
+            when {
+                override != null -> if (override > 0) lines += CartLine(sku, override, item.name)
+                item.packages == 0 -> {}
+                item.packages != null -> lines += CartLine(sku, item.packages, item.name)
+                else -> lines += CartLine(sku, 1, item.name, item.packagesUncertain ?: "package count unknown")
+            }
         }
         return lines to unmapped
     }
@@ -79,7 +97,7 @@ object CartPushes {
      */
     fun delta(wanted: List<CartLine>, previous: CartPush?): Pair<List<CartLine>, List<CartLine>> {
         if (previous == null) return wanted to emptyList()
-        val merged = wanted.groupBy { it.sku }.map { (sku, ls) -> CartLine(sku, ls.sumOf { it.quantity }, ls.first().name) }
+        val merged = wanted.merged()
         val add = merged.mapNotNull { l ->
             val more = l.quantity - (previous.quantities[l.sku] ?: 0)
             if (more > 0) l.copy(quantity = more) else null
@@ -104,7 +122,7 @@ class WalmartLinkCart(private val config: WalmartLinkConfig = WalmartLinkConfig(
 
     override fun handoff(lines: List<CartLine>, unmapped: List<String>): CartHandoff {
         if (lines.isEmpty()) return CartHandoff.Unsupported("Nothing new to add. Items need a mapped Walmart product, and items already sent aren't sent again.")
-        val merged = lines.groupBy { it.sku }.map { (sku, ls) -> CartLine(sku, ls.sumOf { it.quantity }, ls.first().name) }
+        val merged = lines.merged()
         val sep = if (config.encodePipe) "%7C" else "|"
         val urls = merged.chunked(config.maxItemsPerLink).map { chunk ->
             BASE_URL + "?items=" + chunk.joinToString(",") { "${it.sku}$sep${it.quantity}" }
