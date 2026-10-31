@@ -142,12 +142,23 @@ object KrogerApi {
                 else -> null
             }
             val brand = p["brand"].text()?.let(::clean)
+            val image = productImage(p["images"].arr())
             ProductQuote(
                 sku = sku, name = title, priceCents = cents, available = available,
                 url = null, brand = brand, packageQuantity = pkg, unitPriceCents = unit?.first, unitPriceUnit = unit?.second,
-                storeBrand = StoreBrands.isStoreBrand(storeId, brand, title),
+                storeBrand = StoreBrands.isStoreBrand(storeId, brand, title), imageUrl = image,
             )
         }
+    }
+
+    /** The featured front picture, medium size when there is one, else any front picture. Only https links. */
+    private fun productImage(images: JsonArray?): String? {
+        val objs = images?.mapNotNull { it.obj() }.orEmpty()
+        val pick = objs.firstOrNull { it["perspective"].text() == "front" && it["featured"].flag() == true }
+            ?: objs.firstOrNull { it["perspective"].text() == "front" } ?: objs.firstOrNull() ?: return null
+        val sizes = pick["sizes"].arr()?.mapNotNull { it.obj() }.orEmpty()
+        val url = (sizes.firstOrNull { it["size"].text() == "medium" } ?: sizes.firstOrNull { it["size"].text() == "large" } ?: sizes.firstOrNull())?.get("url").text()
+        return url?.takeIf { it.startsWith("https://") }
     }
 
     fun parseLocations(body: String): List<KrogerLocation> {

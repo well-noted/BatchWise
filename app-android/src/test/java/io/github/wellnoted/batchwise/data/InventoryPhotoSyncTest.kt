@@ -67,6 +67,23 @@ class InventoryPhotoSyncTest {
     }
 
     @Test
+    fun theChainPicksItemThenFoodAndAnItemWithNoPhotoGetsItsCategoryTileNotABlank() {
+        val s = stocked()
+        s.applyRemote(listOf(Change.SetInventoryImage(foodId = "usda:2", sha256 = sha(b))))
+        PhotoSync.run(s, dir, Server(a, b)::fetch)
+        fun row(id: String) = Kitchen.load(s, AppCatalog(s, testFoods()), today, dir).byLocation.values.flatten().first { it.item.id == id }
+        assertEquals(Kitchen.Picture.PHOTO, row("r1").picture, "a food picture, such as a retailer's product image, covers every container")
+        assertContentEquals(b, File(row("r2").imagePath!!).readBytes())
+        val bare = row("z")
+        assertNull(bare.imagePath)
+        assertEquals(Kitchen.Picture.ICON, bare.picture, "nothing to show means the category tile")
+
+        s.applyRemote(listOf(Change.SetInventoryImage(itemId = "r1", sha256 = sha(a))))
+        PhotoSync.run(s, dir, Server(a, b)::fetch)
+        assertContentEquals(a, File(row("r1").imagePath!!).readBytes(), "a person's own item photo still wins over the food's")
+    }
+
+    @Test
     fun theSameFileIsFetchedOnceAndNotAgain() {
         val s = stocked()
         val server = Server(a)

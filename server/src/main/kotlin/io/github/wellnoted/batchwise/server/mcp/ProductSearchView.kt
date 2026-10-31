@@ -63,6 +63,7 @@ object ProductSearchView {
         }
         q.available?.let { put("available", it); put("inStock", it) }
         q.url?.let { put("url", it) }
+        q.imageUrl?.let { put("imageUrl", it) }
         put("source", c.source)
         put("priceRecordedAt", c.recordedAt)
         val stale = UnitPricing.isStale(c.recordedAt, today)

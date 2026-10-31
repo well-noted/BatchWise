@@ -60,7 +60,20 @@ object Kitchen {
         val imagePath: String? = null,
     ) {
         val shared: Boolean get() = item.isLeftover && item.personId == null
+
+        /**
+         * What the picture slot shows. The photo chain in [load] already ran: item photo, food photo (a retailer's
+         * product image the server fetched lands here), recipe photo, scanned pack, recipe of the same name. With
+         * none of those the row gets its category tile ([Picture.ICON]), never a blank.
+         */
+        val picture: Picture get() = when {
+            imagePath == null -> Picture.ICON
+            java.io.File(imagePath).parentFile?.name == "products" -> Picture.PACK
+            else -> Picture.PHOTO
+        }
     }
+
+    enum class Picture { PHOTO, PACK, ICON }
 
     /** Someone else's leftovers, folded to one line ("Ande · 3 meals") until opened. */
     data class OthersGroup(val personId: String, val name: String, val rows: List<Row>) {

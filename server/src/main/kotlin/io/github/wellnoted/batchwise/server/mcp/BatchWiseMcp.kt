@@ -260,7 +260,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - A recipe's photo is set with set_recipe_photo from the URL of an image file (not a web page). Only when the user asks, or when you imported the recipe and its page names a photo.
 - Every inventory item has a store category (get_inventory: category, categoryLabel, categoryEmoji, categorySource), worked out from its name, food and kind. The built-in eighteen are the defaults and list_categories shows the household's current list with item counts. When one is wrong, move it with set_item_category (item_id or item_ids for containers, food_id or food_ids for every container of a food, plus a category id or name, or clear=true to go back to the automatic one); many at once is one write. Add a category of the household's own with add_category (e.g. 'Baby'), and rename, re-emoji, hide or reorder any category with rename_category; remove_category removes one the household made and sends its items back to their automatic category or to move_items_to. Built-in categories can't be removed, only hidden. Only when the user asks or has corrected you.
-- An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks.
+- An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks. map_product(s) with image_url (from search_products) gives a food without a picture the product image automatically; fill_inventory_photos (dry_run first) finds items still without one. Items with no picture show a category icon in the app.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
 - Walmart and Kroger can both be on. A food is mapped per store (map_product with store_id). walmart_cart_links covers the Walmart part of the list; kroger_cart adds the Kroger part to the user's Kroger cart (dry_run first; status not_connected means the user connects Kroger in the app).
@@ -477,6 +477,14 @@ object BatchWiseMcp {
     private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
         suspend fun Caller.submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
+
+        // Maps products and, in the same change set, gives each food that has no picture the product's image.
+        suspend fun Caller.mapWithPictures(summary: String, products: List<Product>, fetchImages: Boolean): JsonElement {
+            val pictures = if (fetchImages) ProductPictures.forProducts(products, service.snapshot.data.inventoryImages, fetcher, images) else null
+            val result = submit(summary, *(products.map { Change.UpsertProduct(it) } + pictures?.changes.orEmpty()).toTypedArray())
+            if (pictures == null || pictures.outcomes.isEmpty()) return result
+            return buildJsonObject { put("result", result); put("pictures", ProductPictures.report(pictures.outcomes)) }
+        }
 
         // What set_meal takes, and set_meals takes for each meal.
         val mealFields: JsonObjectBuilder.() -> Unit = {
@@ -1053,6 +1061,48 @@ object BatchWiseMcp {
                 val itemIds = listOfNotNull(a.strOrNull("item_id")) + a.strings("item_ids")
                 val foodIds = listOfNotNull(a.strOrNull("food_id")) + a.strings("food_ids")
                 ApiJson.encodeToJsonElement(CategoryResult.serializer(), service.setItemCategories(p, itemIds, foodIds, category))
+            },
+            ToolDef(
+                "fill_inventory_photos",
+                "Find inventory items that have no picture and give them one from the image of the store product their food is mapped to (map_product with the imageUrl from search_products). " +
+                    "dry_run (default true) only says what it would do; with dry_run=false the pictures are fetched and attached as food pictures in one change set. Items with their own or their food's picture, and leftovers whose recipe has a photo, are never touched. " +
+                    "Items it cannot picture are listed under skipped with why; the app shows a category icon for those. No outside image service is called.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = { prop("dry_run", "boolean", "Default true: report only") },
+            ) { a ->
+                val dry = a.bool("dry_run") != false
+                val s = service.snapshot
+                val missing = ProductPictures.withoutPicture(s.data.inventory, s.data.inventoryImages, s.data.recipeImages)
+                val skipped = mutableListOf<Pair<InventoryItem, String>>()
+                val chosen = linkedMapOf<String, Product>()
+                for (item in missing) {
+                    val foodId = item.foodId
+                    if (foodId == null) { skipped += item to "no food linked"; continue }
+                    val product = chosen[foodId] ?: s.data.household.products.firstOrNull { it.foodId == foodId && it.imageUrl != null }?.also { chosen[foodId] = it }
+                    if (product == null) skipped += item to "its food has no mapped product with an image (search_products, then map_product with image_url)"
+                }
+                val pictures = ProductPictures.forProducts(chosen.values.toList(), s.data.inventoryImages, fetcher, images, apply = !dry)
+                val covered = pictures.outcomes.filter { it.status == "attached" || it.status == "would_attach" }.map { it.foodId }.toSet()
+                val failed = pictures.outcomes.filter { it.status == "failed" || it.status == "skipped" }.associate { it.foodId to (it.detail ?: it.status) }
+                buildJsonObject {
+                    put("dry_run", dry)
+                    put("itemsWithoutPicture", missing.size)
+                    putJsonArray("pictures") { pictures.outcomes.forEach { o ->
+                        addJsonObject {
+                            put("foodId", o.foodId); put("status", o.status)
+                            o.detail?.let { put("source", it) }; o.sha256?.let { put("sha256", it) }
+                            putJsonArray("items") { missing.filter { it.foodId == o.foodId }.forEach { add(JsonPrimitive(it.id)) } }
+                        }
+                    } }
+                    putJsonArray("skipped") {
+                        skipped.forEach { (item, why) -> addJsonObject { put("itemId", item.id); put("name", item.name); put("reason", why) } }
+                        missing.filter { it.foodId in failed }.forEach { item -> addJsonObject { put("itemId", item.id); put("name", item.name); put("reason", failed[item.foodId]!!) } }
+                    }
+                    if (!dry && pictures.changes.isNotEmpty()) {
+                        put("result", submit("Add product pictures to ${pictures.changes.size} foods", *pictures.changes.toTypedArray()))
+                    } else if (!dry) put("status", "nothing_to_apply")
+                    if (covered.isEmpty() && skipped.isNotEmpty()) put("note", "Nothing to attach yet: map foods to store products (search_products, map_product) so there are product images, or set photos by hand with set_inventory_photo.")
+                }
             },
             ToolDef(
                 "set_recipe_pairings",
@@ -2355,7 +2405,7 @@ object BatchWiseMcp {
                 required = listOf("food_id"),
             ) { a ->
                 val product = productFrom(a)
-                submit("Map ${product.foodId} to ${product.name}", Change.UpsertProduct(product))
+                mapWithPictures("Map ${product.foodId} to ${product.name}", listOf(product), a.bool("fetch_image") != false)
             },
             ToolDef(
                 "map_products",
@@ -2366,6 +2416,7 @@ object BatchWiseMcp {
                         put("type", "array"); put("description", "Mappings: {food_id, store_id?, product?, name?, package_amount?, package_unit?, price_cents?}")
                         putJsonObject("items") { put("type", "object") }
                     }
+                    prop("fetch_image", "boolean", "Set false to skip fetching pictures from the products' image_url (default true)")
                 },
                 required = listOf("items"),
             ) { a ->
@@ -2374,7 +2425,7 @@ object BatchWiseMcp {
                 val products = items.mapIndexed { i, el ->
                     runCatching { productFrom(Args(el.jsonObject)) }.getOrElse { throw ToolInputException("item $i: ${it.message}") }
                 }
-                submit("Map ${products.size} foods to products", *products.map { Change.UpsertProduct(it) }.toTypedArray())
+                mapWithPictures("Map ${products.size} foods to products", products, a.bool("fetch_image") != false)
             },
             ToolDef(
                 "list_unmapped_foods",
@@ -2482,6 +2533,8 @@ object BatchWiseMcp {
         prop("package_amount", "number", "Package size amount, e.g. 2.5")
         prop("package_unit", "string", "Package size unit, e.g. LB, OZ, FL_OZ, G, ITEM")
         prop("price_cents", "integer", "Shelf price in cents, e.g. from search_products")
+        prop("image_url", "string", "The product's imageUrl from search_products. Kept on the product, and fetched once as the food's picture unless the food already has one")
+        prop("fetch_image", "boolean", "Set false to keep image_url as a reference without fetching a picture (default true)")
     }
 
     private fun productFrom(a: Args): Product {
@@ -2500,7 +2553,7 @@ object BatchWiseMcp {
             ?: throw ToolInputException("unknown package_unit '${a.str("package_unit")}'")
         val amount = a.num("package_amount")?.takeIf { it > 0 } ?: throw ToolInputException("package_amount must be a positive number")
         val price = a.num("price_cents")?.let { require(it >= 0) { "price_cents must not be negative" }; it.roundToLong() }
-        return Product(foodId, store, a.str("name"), Quantity(amount, unit), sku = sku, priceCents = price)
+        return Product(foodId, store, a.str("name"), Quantity(amount, unit), sku = sku, priceCents = price, imageUrl = a.strOrNull("image_url")?.takeIf { it.startsWith("https://") })
     }
 
     private fun encodeResult(r: SubmitResult) = ApiJson.encodeToJsonElement(SubmitResult.serializer(), r)
