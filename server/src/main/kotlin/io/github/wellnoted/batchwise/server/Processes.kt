@@ -3,6 +3,8 @@ package io.github.wellnoted.batchwise.server
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.inventory.BeanPrep
+import io.github.wellnoted.batchwise.core.inventory.BeanTypes
 import io.github.wellnoted.batchwise.core.inventory.Cooking
 import io.github.wellnoted.batchwise.core.inventory.ProcessLogKind
 import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
@@ -14,6 +16,7 @@ import io.github.wellnoted.batchwise.core.inventory.UsedLine
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.auth.Principal
@@ -27,8 +30,12 @@ import kotlinx.serialization.Serializable
 /** The body of start_process and `POST /api/processes`. Give [template], [recipeId], or [kind] with [stages]. */
 @Serializable
 data class StartProcessBody(
-    /** A built-in template: kombucha, sauerkraut, sourdough-starter. */
+    /** A built-in template: kombucha, sauerkraut, sourdough-starter, cook-dried-beans. */
     val template: String? = null,
+    /** cook-dried-beans: chickpea, black, kidney, pinto, white or lima. */
+    @SerialName("bean_type") val beanType: String? = null,
+    /** cook-dried-beans: soak first (default); false cooks straight from dry, for longer. */
+    val soak: Boolean? = null,
     /** A recipe that starts a process (its `process`), or any recipe with [template] or [kind] and [stages]. */
     @SerialName("recipe_id") val recipeId: String? = null,
     val kind: String? = null,
@@ -145,15 +152,27 @@ suspend fun BatchWiseService.startProcess(p: Principal, body: StartProcessBody):
     val on = body.started?.let(::requireIsoDate) ?: today()
     val recipe = body.recipeId?.let { requireRead(p, Domain.RECIPES); recipe(it) }
     val given = body.template != null || body.kind != null || body.stages.isNotEmpty()
+    val beans = body.template == BeanPrep.TEMPLATE || body.beanType != null
+    val beanType = if (!beans) null else body.beanType?.let { BeanTypes.of(it) ?: throw IllegalArgumentException("bean_type is chickpea, black, kidney, pinto, white or lima") } ?: BeanTypes.GENERIC
+    val soak = body.soak ?: ((beanType?.soakHours ?: 0) > 0)
+    val dryGrams = if (beans) body.amount?.let { amount ->
+        val unit = body.unit?.let { MeasureUnit.parse(it) ?: throw IllegalArgumentException("unknown unit '$it'") } ?: MeasureUnit.G
+        require(unit.dimension == Dimension.MASS) { "for beans, amount is the dry weight: unit G, KG, OZ or LB" }
+        require(amount > 0) { "amount must be positive" }
+        amount * unit.toBase
+    } else null
     val spec = when {
+        beans -> BeanPrep.spec(beanType!!, soak)
         given -> ProcessSpec(body.kind, body.stages, body.template)
         recipe?.process != null -> recipe.process!!
         recipe != null -> throw IllegalArgumentException("${recipe.title} doesn't start a process: give template, or kind and stages")
         else -> throw IllegalArgumentException("give template, recipe_id, or kind and stages; process_templates lists the templates")
     }.let { it.copy(keepDays = body.keepDays ?: it.keepDays) }
+    // Cooked beans are counted only when the batch is finished and someone says how much: until then the dry weight lives in the note.
+    val notes = if (beanType == null) body.notes else listOfNotNull(BeanPrep.note(beanType, dryGrams, soak), body.notes?.trim()?.ifEmpty { null }).joinToString(". ")
     val item = Processes.start(
-        spec, newInventoryId(), body.name ?: recipe?.title ?: "", on, quantityOf(body.amount, body.unit),
-        body.vessel, body.notes, recipe?.id, body.location?.let(::parseLocation),
+        spec, newInventoryId(), body.name ?: recipe?.title ?: beanType?.let { "Cooked ${it.label}" } ?: "", on, if (beans) null else quantityOf(body.amount, body.unit),
+        body.vessel, notes, recipe?.id, body.location?.let(::parseLocation),
     )
     val cooked = if (recipe != null && body.useIngredients) {
         Cooking.cookRecipe(recipe, body.servings ?: recipe.servings, on, s, catalog(s))

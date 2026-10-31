@@ -30,7 +30,7 @@ object Inbox {
     private const val META_READ = "inbox_read"
     private const val META_DISMISSED = "inbox_dismissed"
 
-    enum class Kind { THAW, BATCH, CHECK, NAME, PROPOSAL, CALORIES }
+    enum class Kind { THAW, BATCH, PREP, CHECK, NAME, PROPOSAL, CALORIES }
 
     /** Where tapping a notice goes, and what to highlight there. */
     sealed interface Target {
@@ -43,6 +43,9 @@ object Inbox {
         data class Proposal(val id: String) : Target
         /** A person's profile, with "Work out my calories" open. */
         data class Calories(val personId: String) : Target
+
+        /** The sheet for starting prep ahead of a meal (cooking beans). */
+        data class Prep(val item: io.github.wellnoted.batchwise.core.inventory.UpcomingPrepItem) : Target
     }
 
     /**
@@ -83,6 +86,16 @@ object Inbox {
             )
         }
 
+        // Prep to start ahead of a planned meal (soaking beans), when the household cooks its own.
+        runCatching { PrepWarnings.items(store, catalog, now) }.getOrDefault(emptyList()).forEach { p ->
+            val system = io.github.wellnoted.batchwise.ui.WeightUnits.of(store).let { if (it == io.github.wellnoted.batchwise.ui.WeightUnits.GRAMS) io.github.wellnoted.batchwise.core.units.UnitSystem.METRIC else io.github.wellnoted.batchwise.core.units.UnitSystem.US }
+            out += Notice(
+                "prep:${p.beanType}:${p.mealDate}:${p.occasionId}", Kind.PREP,
+                (if (p.soak) "Soak ${p.beanLabel}" else "Cook ${p.beanLabel}") + " for ${p.forRecipeTitle}",
+                prepBody(p, today, system), Target.Prep(p),
+            )
+        }
+
         // The inventory check's questions.
         KitchenCheck.questions(store, catalog, today).forEach { q ->
             out += Notice("check:${q.itemId}:${q.reason}", Kind.CHECK, "Quick check: ${q.name}", q.question, Target.KitchenItem(q.itemId, check = true))
@@ -120,6 +133,15 @@ object Inbox {
     /** Puts a [Notice.dismissable] notice away on this phone. A new one (another month, say) has a new id and shows again. */
     fun dismiss(store: Store, id: String) {
         store.setMeta(META_DISMISSED, AppJson.encodeToString(ListSerializer(String.serializer()), (dismissed(store) + id).sorted().takeLast(50)))
+    }
+
+    /** "Start by tonight 9 pm · 1 lb dry, about 2.3 lb cooked · for Thursday's dinner". */
+    fun prepBody(p: io.github.wellnoted.batchwise.core.inventory.UpcomingPrepItem, today: IsoDate, system: io.github.wellnoted.batchwise.core.units.UnitSystem): String {
+        val w = io.github.wellnoted.batchwise.core.inventory.Beans::weightText
+        val start = if (p.status == io.github.wellnoted.batchwise.core.inventory.PrepStatus.OVERDUE) "Start now: it was due ${dayWord(p.startBy.take(10), today).removeSuffix("'s")} ${clock(p.startBy)}"
+        else "Start by ${dayWord(p.startBy.take(10), today).removeSuffix("'s")} ${clock(p.startBy)}"
+        return "$start · ${w(p.dryGrams, system)} dry makes about ${w(p.neededCookedGrams, system)} · for ${dayWord(p.mealDate, today)} ${p.occasionId}" +
+            (if (p.alsoFor.isNotEmpty()) " and ${p.alsoFor.size} more" else "")
     }
 
     /** "2 of 7 containers into the fridge by 8 pm, for tomorrow's dinner". */

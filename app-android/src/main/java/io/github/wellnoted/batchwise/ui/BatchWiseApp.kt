@@ -330,6 +330,7 @@ fun BatchWiseApp() {
                         is io.github.wellnoted.batchwise.data.Inbox.Target.NameThis -> nav.navigate(Routes.NAME_THIS)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Proposal -> nav.navigate(Routes.PROPOSALS)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Calories -> nav.navigate("person/${Uri.encode(target.personId)}")
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Prep -> Unit // the Notifications screen opens its own sheet
                     }
                 }
             }

@@ -309,6 +309,13 @@ data class Household(
      * (see [StorageAreas.list]), and the first change to the list writes them out together with the new one.
      */
     val storageAreas: List<StorageArea> = emptyList(),
+    /**
+     * The household would rather cook dried beans than buy canned. Off means no prompts at all. On, a planned
+     * recipe that needs beans with none cooked at home produces an upcoming prep item
+     * ([io.github.wellnoted.batchwise.core.inventory.UpcomingPrep]), and shopping lists don't add canned beans
+     * that a home-cooked batch can cover ([io.github.wellnoted.batchwise.core.inventory.HomemadeBeans]).
+     */
+    val homemadeBeans: Boolean = false,
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 

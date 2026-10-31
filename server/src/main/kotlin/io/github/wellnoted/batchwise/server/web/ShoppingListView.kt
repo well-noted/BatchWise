@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.server.web
 
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
+import io.github.wellnoted.batchwise.core.units.UnitSystem
 import io.github.wellnoted.batchwise.server.PlanShoppingList
 import kotlinx.serialization.Serializable
 
@@ -14,7 +15,19 @@ data class ShoppingListView(
     val onHand: List<String> = emptyList(),
     /** About the list as a whole, e.g. meals left out because they're already cooked. */
     val notes: List<String> = emptyList(),
+    /** Canned bean lines a home-cooked batch covers, which aren't bought (only when the household prefers homemade beans). */
+    val homeCooked: List<HomeCookedLine> = emptyList(),
 ) {
+    @Serializable
+    data class HomeCookedLine(
+        val name: String,
+        val text: String,
+        val neededCookedGrams: Double,
+        val atHomeGrams: Double,
+        val toCookGrams: Double,
+        val dryGramsToCook: Double? = null,
+    )
+
     @Serializable
     data class Line(
         val key: String,
@@ -55,6 +68,9 @@ data class ShoppingListView(
             problems = result.problems.map { it.describe() },
             onHand = result.list.onHand,
             notes = result.notes,
+            homeCooked = result.list.homeCooked.map {
+                HomeCookedLine(it.name, it.text(UnitSystem.US), it.neededCookedGrams, it.atHomeGrams, it.toCookGrams, it.dryGrams)
+            },
         )
     }
 }

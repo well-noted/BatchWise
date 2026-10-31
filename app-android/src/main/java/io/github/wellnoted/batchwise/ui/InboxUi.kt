@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Balance
 import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Grain
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Science
@@ -184,6 +185,7 @@ internal fun InboxBell() {
 private fun Inbox.Kind.icon(): ImageVector = when (this) {
     Inbox.Kind.THAW -> Icons.Outlined.AcUnit
     Inbox.Kind.BATCH -> Icons.Outlined.Science
+    Inbox.Kind.PREP -> Icons.Outlined.Grain
     Inbox.Kind.CHECK -> Icons.Outlined.FactCheck
     Inbox.Kind.NAME -> Icons.Outlined.Label
     Inbox.Kind.PROPOSAL -> Icons.Outlined.FactCheck
@@ -196,6 +198,8 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val data by rememberQuery { Inbox.notices(store, catalog, Dates.today().toString()) to Inbox.read(store) }
+    var prep by remember { mutableStateOf<Inbox.Target.Prep?>(null) }
+    prep?.let { PrepSheet(it.item, onDismiss = { prep = null }, onStarted = { id -> prep = null; onOpen(Inbox.Target.Batch(id)) }) }
     ScreenScaffold(
         "Notifications", onBack,
         actions = {
@@ -219,7 +223,8 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
                             NoticeRow(n, unread = n.id !in read, onDismiss = { scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }) {
                                 scope.launch {
                                     withContext(Dispatchers.IO) { Inbox.markRead(c.store, listOf(n.id), notices.map { it.id }) }
-                                    onOpen(n.target)
+                                    // Prep opens its sheet here; the rest go to their screen.
+                                    (n.target as? Inbox.Target.Prep)?.let { prep = it } ?: onOpen(n.target)
                                 }
                             }
                         }
@@ -246,6 +251,8 @@ private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onDismiss: () -> Unit = 
             n.personName?.let { Text("For $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
             // A proposal is decided right here; tapping the rest of the row shows its changes.
             (n.target as? Inbox.Target.Proposal)?.let { t -> ProposalButtons(t.id, n.body.substringBefore(" · from "), Modifier.padding(top = 6.dp)) }
+            // Prep starts with one tap on the row's button; the row itself opens the sheet to change it.
+            (n.target as? Inbox.Target.Prep)?.let { t -> PrepStartButton(t.item, Modifier.padding(top = 6.dp)) }
         }
         if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
         if (n.dismissable) TextButton(onClick = onDismiss) { Text("Not now") }

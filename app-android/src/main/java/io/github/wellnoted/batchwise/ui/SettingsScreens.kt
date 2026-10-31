@@ -422,6 +422,8 @@ fun RecipesSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
                     ).joinToString(" · ").ifEmpty { "Nothing to review" },
                     go.review,
                 )
+                GroupDivider()
+                HomemadeBeansSetting()
             }
         }
     }

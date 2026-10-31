@@ -6,12 +6,15 @@ import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
  * One stage of something being made, e.g. kombucha's first ferment. Days
  * count from the day the stage began.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ProcessStage(
     val name: String,
@@ -32,6 +35,16 @@ data class ProcessStage(
     /** What moving on from this stage means: "Bottle it", "Move the jar to the fridge". */
     val action: String? = null,
     val instructions: String? = null,
+    /**
+     * How long the stage takes in hours, for stages measured in hours rather than days (a soak, a pressure
+     * cook). It counts toward [ProcessSpec] lead time; the day range still decides when the stage is due.
+     * Left out of the JSON when null, so existing stages look the same to older apps.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val hours: Double? = null,
+    /** The stage can be skipped (a soak). Left out of the JSON when false. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val optional: Boolean = false,
 ) {
     init {
         require(name.isNotBlank()) { "a stage needs a name" }
@@ -147,7 +160,11 @@ data class ProcessSpec(
     val finishLocation: StorageLocation? = null,
     /** One line for people choosing a template. */
     val description: String? = null,
-)
+) {
+    /** Hours from starting to done, the stages in [skip] left out: what a "needed by" time counts back from. */
+    fun leadHours(skip: Set<String> = emptySet()): Double =
+        stages.filter { it.name !in skip }.sumOf { it.hours ?: (it.minDays * 24.0) }
+}
 
 /** A few built-in processes. Anything else is a [ProcessSpec] with its own stages. */
 object ProcessTemplates {
@@ -199,7 +216,10 @@ object ProcessTemplates {
         ),
     )
 
-    val ALL = listOf(KOMBUCHA, SAUERKRAUT, SOURDOUGH_STARTER)
+    /** Dried beans cooked in the Instant Pot. [BeanPrep.spec] fills in times for a bean type. */
+    val COOK_BEANS = BeanPrep.spec(BeanTypes.GENERIC, soak = true)
+
+    val ALL = listOf(KOMBUCHA, SAUERKRAUT, SOURDOUGH_STARTER, COOK_BEANS)
 
     fun byId(id: String): ProcessSpec? = ALL.firstOrNull { it.template == id || it.kind.equals(id, ignoreCase = true) }
 

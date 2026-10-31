@@ -139,6 +139,8 @@ data class ShoppingList(
     val coveredByInventory: List<String>,
     /** Staples kept on hand (routed or mapped to [HOME_STORE]), which are never bought. */
     val onHand: List<String> = emptyList(),
+    /** Canned bean lines a home-cooked batch covers, so they aren't bought ([io.github.wellnoted.batchwise.core.inventory.HomemadeBeans]). */
+    val homeCooked: List<io.github.wellnoted.batchwise.core.inventory.HomemadeBeans.Line> = emptyList(),
 ) {
     /** Items grouped by store, then by section, both in a stable order. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =

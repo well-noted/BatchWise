@@ -434,7 +434,7 @@ object ThawPlan {
         return at(date, h * 60 + min)
     }
 
-    private fun stamp(t: Long): IsoDateTime {
+    fun stamp(t: Long): IsoDateTime {
         val m = t.mod(MINUTES_PER_DAY)
         return "${dateOf(t)}T${(m / 60).toString().padStart(2, '0')}:${(m % 60).toString().padStart(2, '0')}"
     }
