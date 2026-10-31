@@ -58,6 +58,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BatchWiseService
 import io.github.wellnoted.batchwise.server.Config
+import io.github.wellnoted.batchwise.server.ServerVersion
 import io.github.wellnoted.batchwise.server.ConflictException
 import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
@@ -227,7 +228,7 @@ fun parseLevel(s: String): StockLevel = runCatching { StockLevel.valueOf(s.trim(
 fun parseLocation(s: String): StorageLocation = runCatching { StorageLocation.valueOf(s.trim().uppercase()) }
     .getOrElse { throw IllegalArgumentException("location is fridge, freezer, pantry or other") }
 
-private val PUBLIC_PATHS = setOf("/api/health", "/api/pair")
+private val PUBLIC_PATHS = setOf("/api/health", "/api/pair", "/health")
 
 /** Builds the assistant from config, or null when no agent CLI is configured. */
 fun defaultAssistant(config: Config, log: (String) -> Unit = {}): AssistantService? {
@@ -285,6 +286,9 @@ data class AuditView(
 }
 
 @Serializable
+private data class LiveHealth(val status: String, val version: String)
+
+@Serializable
 private data class Health(
     val status: String,
     val recipes: Int,
@@ -332,6 +336,11 @@ fun Application.batchWiseModule(
     }
 
     routing {
+        // For container and load-balancer health checks: no token, no data, just "up" and which build.
+        get("/health") {
+            call.respondJson(HttpStatusCode.OK, LiveHealth("ok", ServerVersion.current))
+        }
+
         get("/api/health") {
             val s = service.snapshot
             call.respondJson(

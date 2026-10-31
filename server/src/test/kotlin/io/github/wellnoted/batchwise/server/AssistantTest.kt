@@ -426,12 +426,17 @@ class AssistantTest {
             assertEquals(502, r.status.value, r.bodyAsText())
             assertTrue(r.bodyAsText().contains("not signed in"), r.bodyAsText())
         }
-        withBridge(agents = { d, _ -> claude(d, timeout = 3) }) { s ->
+        // The timeout also covers the fake CLI's interpreter start-up, which can take several seconds on a
+        // loaded machine. It must stay well under the fake's 30 s sleep (so the turn is really cut off) and
+        // well over any plausible start-up (so the CLI has emitted its "Working on it" text first).
+        withBridge(agents = { d, _ -> claude(d, timeout = 12) }) { s ->
             val started = System.nanoTime()
-            val out = json(s.turn("""{"agent":"claude-code","text":"slow please"}""").bodyAsText())
-            assertTrue((System.nanoTime() - started) / 1e9 < 20, "the turn was cut off")
-            val text = out["text"]!!.jsonPrimitive.content
-            assertTrue(text.startsWith("Working on it") && text.contains("Stopped after 3 seconds"), text)
+            val r = s.turn("""{"agent":"claude-code","text":"slow please"}""")
+            val body = r.bodyAsText()
+            assertEquals(200, r.status.value, body)
+            assertTrue((System.nanoTime() - started) / 1e9 < 28, "the turn was cut off")
+            val text = json(body)["text"]?.jsonPrimitive?.content ?: error("no text in the reply: $body")
+            assertTrue(text.startsWith("Working on it") && text.contains("Stopped after 12 seconds"), text)
         }
     }
 

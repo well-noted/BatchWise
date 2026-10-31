@@ -28,6 +28,8 @@ You need JDK 17 or newer.
 BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-server serve
 ```
 
+On Windows, run it with the release launcher so a rebuild can't break the running server: see [SERVER_OPERATIONS.md](SERVER_OPERATIONS.md). For TrueNAS Scale see [TRUENAS.md](TRUENAS.md).
+
 ## Configuration (environment variables)
 
 | Variable | Default | Meaning |

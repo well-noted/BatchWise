@@ -22,6 +22,12 @@ application {
     applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
 }
 
+version = "0.1.0"
+
+tasks.jar {
+    manifest { attributes("Implementation-Version" to project.version) }
+}
+
 dependencies {
     implementation(project(":core"))
     implementation(platform(libs.ktor.bom))
