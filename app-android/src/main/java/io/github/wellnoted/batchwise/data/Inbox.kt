@@ -91,7 +91,7 @@ object Inbox {
             val system = io.github.wellnoted.batchwise.ui.WeightUnits.of(store).let { if (it == io.github.wellnoted.batchwise.ui.WeightUnits.GRAMS) io.github.wellnoted.batchwise.core.units.UnitSystem.METRIC else io.github.wellnoted.batchwise.core.units.UnitSystem.US }
             out += Notice(
                 "prep:${p.beanType}:${p.mealDate}:${p.occasionId}", Kind.PREP,
-                (if (p.soak) "Soak ${p.beanLabel}" else "Cook ${p.beanLabel}") + " for ${p.forRecipeTitle}",
+                (if (p.soak) "Soak ${p.beanLabel}" else "Cook ${p.beanLabel}") + " before ${p.forRecipeTitle}",
                 prepBody(p, today, system), Target.Prep(p),
             )
         }

@@ -48,7 +48,7 @@ class PrepWarningsTest {
         PrepWarnings.setHomemadeBeans(store, true)
         assertTrue(PrepWarnings.homemadeBeans(store))
         val item = PrepWarnings.items(store, catalog, morning).single()
-        assertEquals("2026-10-29T18:00", item.neededBy)
+        assertEquals("2026-10-29T17:00", item.neededBy) // when the recipe starts
         assertEquals(PrepStatus.UPCOMING, item.status)
         assertTrue(item.dryGrams > 0)
 
@@ -59,12 +59,12 @@ class PrepWarningsTest {
         assertNull(notice.personId, "prep is the household's")
 
         // One tap: a batch in progress, with nothing counted as cooked beans yet. The warning goes.
-        val start = PrepWarnings.startChange(BeanTypes.BLACK, item.dryGrams, item.soak, monday)
+        val start = PrepWarnings.startChange(BeanTypes.BLACK, item.dryGrams, item.soak, monday, item.releaseMinutes)
         store.commit("Start ${start.item.name}", listOf(start))
         val batch = store.inventory().single { it.process != null }
         assertEquals("Cooked black beans", batch.name)
         assertNull(batch.quantity)
-        assertEquals(listOf("Soak", "Pressure cook", "Cool and box"), batch.process!!.stages.map { it.name })
+        assertEquals(listOf("Pressure cook", "Pressure release", "Cool and box"), batch.process!!.stages.map { it.name })
         assertTrue(PrepWarnings.items(store, catalog, morning).isEmpty())
         assertTrue(Inbox.notices(store, catalog, monday, morning).none { it.kind == Inbox.Kind.PREP })
     }

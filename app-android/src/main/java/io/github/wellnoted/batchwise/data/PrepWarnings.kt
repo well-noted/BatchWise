@@ -31,6 +31,7 @@ object PrepWarnings {
             recipeIdOf = { (it.source as MealSource.FromRecipe).recipeId },
             recipeTitle = { id -> store.recipe(id)?.title },
             catalog = catalog,
+            recipeMinutes = { id -> store.recipe(id)?.prepMinutes },
         )
         val stock = UpcomingPrep.stock(store.inventory(), store.confirmedMatches(), catalog)
         return UpcomingPrep.compute(needs, stock, now, homemade = true, daysAhead = daysAhead)
@@ -48,8 +49,8 @@ object PrepWarnings {
      * Starts the batch: a "Cook dried beans" process in the inventory, with the dry weight in its note. Nothing is counted as cooked
      * beans until it's finished and someone says how much.
      */
-    fun startChange(type: BeanType, dryGrams: Double, soak: Boolean, on: IsoDate): Change.StartProcess =
+    fun startChange(type: BeanType, dryGrams: Double, soak: Boolean, on: IsoDate, releaseMinutes: Int = BeanPrep.DEFAULT_RELEASE_MINUTES): Change.StartProcess =
         Change.StartProcess(
-            Processes.start(BeanPrep.spec(type, soak), Kitchen.newId(), "Cooked ${type.label}", on, notes = BeanPrep.note(type, dryGrams, soak)),
+            Processes.start(BeanPrep.spec(type, soak, releaseMinutes), Kitchen.newId(), "Cooked ${type.label}", on, notes = BeanPrep.note(type, dryGrams, soak)),
         )
 }

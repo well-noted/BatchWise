@@ -217,7 +217,7 @@ object ProcessTemplates {
     )
 
     /** Dried beans cooked in the Instant Pot. [BeanPrep.spec] fills in times for a bean type. */
-    val COOK_BEANS = BeanPrep.spec(BeanTypes.GENERIC, soak = true)
+    val COOK_BEANS = BeanPrep.spec(BeanTypes.GENERIC)
 
     val ALL = listOf(KOMBUCHA, SAUERKRAUT, SOURDOUGH_STARTER, COOK_BEANS)
 
