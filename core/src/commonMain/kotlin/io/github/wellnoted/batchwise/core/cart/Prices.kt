@@ -62,16 +62,29 @@ object StoreBrands {
  * The last match wins, since names usually end with the size.
  */
 object PackageSize {
-    private val PATTERN = Regex(
-        """(\d+(?:\.\d+)?)\s*-?\s*(fl\.?\s*oz|fluid\s+ounces?|oz|ounces?|lbs?|pounds?|kg|g|grams?|ml|l|liters?|litres?|gal(?:lons?)?|qt|quarts?|pt|pints?|ct|count|pk|pack|pieces?|eggs?)\b""",
+    private const val UNITS = """fl\.?\s*oz|fluid\s+ounces?|oz|ounces?|lbs?|pounds?|kg|g|grams?|ml|l|liters?|litres?|gal(?:lons?)?|qt|quarts?|pt|pints?|ct|count|pk|pack|pieces?|eggs?"""
+    internal val PATTERN = Regex("""(\d+(?:\.\d+)?)\s*-?\s*($UNITS)\b""", RegexOption.IGNORE_CASE)
+
+    /** "4 x 8 oz", "6 pack of 12 fl oz", "4 pk, 8 oz": a count of packs, then the size of each. */
+    internal val MULTIPACK = Regex(
+        """(\d+)\s*(?:x|×|-?\s*(?:pack|pk)\s*(?:of|,)?)\s*(\d+(?:\.\d+)?)\s*-?\s*($UNITS)\b""",
         RegexOption.IGNORE_CASE,
     )
 
     fun parse(text: String?): Quantity? {
         if (text.isNullOrBlank()) return null
-        val m = PATTERN.findAll(text).lastOrNull() ?: return null
-        val amount = m.groupValues[1].toDouble()
-        val unit = m.groupValues[2].lowercase().replace(Regex("[\\s.]+"), " ").trim()
+        val simple = PATTERN.findAll(text).lastOrNull()
+        val multi = MULTIPACK.findAll(text).lastOrNull()
+        if (multi != null && (simple == null || multi.range.last >= simple.range.last)) {
+            val each = single(multi.groupValues[2].toDouble(), multi.groupValues[3]) ?: return null
+            return Quantity(each.amount * multi.groupValues[1].toInt(), each.unit)
+        }
+        if (simple == null) return null
+        return single(simple.groupValues[1].toDouble(), simple.groupValues[2])
+    }
+
+    private fun single(amount: Double, rawUnit: String): Quantity? {
+        val unit = rawUnit.lowercase().replace(Regex("[\\s.]+"), " ").trim()
         return when {
             unit.startsWith("fl") || unit.startsWith("fluid") -> Quantity(amount, MeasureUnit.FL_OZ)
             unit == "oz" || unit.startsWith("ounce") -> Quantity(amount, MeasureUnit.OZ)

@@ -233,6 +233,53 @@ class ProductsTest {
     }
 
     @Test
+    fun searchProductsReportsUnitPriceStockAndStaleness() {
+        val provider = WalmartIoProvider("consumer-1", "1", keys.private, baseUrl = startStub())
+        val s = runBlocking {
+            seeded(mapOf("walmart" to provider)).also {
+                // A price recorded long ago for eggs, and a recent one.
+                it.submit(admin, "map", listOf(
+                    Change.UpsertProduct(io.github.wellnoted.batchwise.core.shopping.Product("eggs", "walmart", "Farmhouse Organic Brown Eggs, 12 Count", io.github.wellnoted.batchwise.core.units.Quantity(12.0, MeasureUnit.ITEM), sku = "9", priceCents = 480, priceSeen = "2020-01-01")),
+                ))
+            }
+        }
+        withMcp(s) { call ->
+            fun parse(text: String) = kotlinx.serialization.json.Json.parseToJsonElement(text)
+            // Default call: still an array in relevance order, now with the new fields.
+            val plain = parse(call("bw_agent", "search_products", """{"query":"eggs"}""")).jsonArray
+            assertEquals(listOf("100000001", "100000002", "100000003"), plain.map { it.jsonObject["sku"]!!.jsonPrimitive.content })
+            val first = plain[0].jsonObject
+            assertEquals("18", first["size"]!!.jsonObject["text"]!!.jsonPrimitive.content.substringBefore(' '))
+            assertEquals("count", first["unitPrice"]!!.jsonObject["unit"]!!.jsonPrimitive.content)
+            assertEquals(20.0, first["unitPrice"]!!.jsonObject["valueCents"]!!.jsonPrimitive.content.toDouble(), 1e-9)
+            assertEquals("true", first["inStock"]!!.jsonPrimitive.content)
+            assertEquals(s.today(), first["priceRecordedAt"]!!.jsonPrimitive.content)
+            assertEquals("false", first["stale"]!!.jsonPrimitive.content)
+            assertEquals("false", plain[1].jsonObject["inStock"]!!.jsonPrimitive.content)
+            val mystery = plain[2].jsonObject // no recognisable size
+            assertEquals("JsonNull", mystery["unitPrice"]!!::class.simpleName)
+            assertTrue(mystery["unitPriceNote"]!!.jsonPrimitive.content.contains("not recognised"))
+
+            val sorted = parse(call("bw_agent", "search_products", """{"query":"eggs","sort":"unit_price"}""")).jsonArray
+            assertEquals(listOf("100000001", "100000002", "100000003"), sorted.map { it.jsonObject["sku"]!!.jsonPrimitive.content }) // unpriced last
+
+            // Grouping: the Farmhouse 12 ct from search and the recorded one share a line; the store brand has its own.
+            val grouped = parse(call("bw_agent", "search_products", """{"query":"eggs","group_sizes":true,"food_id":"eggs","units":"metric"}""")).jsonObject["groups"]!!.jsonArray
+            val farm = grouped.map { it.jsonObject }.single { it["line"]!!.jsonPrimitive.content.startsWith("farmhouse") }
+            val sizes = farm["sizes"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("recorded", "live"), sizes.map { it["source"]!!.jsonPrimitive.content }) // 40 c each recorded, 45 c each live
+            assertEquals("2020-01-01", sizes[0]["priceRecordedAt"]!!.jsonPrimitive.content)
+            assertEquals("true", sizes[0]["stale"]!!.jsonPrimitive.content)
+            assertEquals("false", sizes[1]["stale"]!!.jsonPrimitive.content)
+            assertEquals("true", sizes[0]["bestValue"]!!.jsonPrimitive.content)
+            assertEquals("false", sizes[1]["bestValue"]!!.jsonPrimitive.content)
+            assertEquals("9", farm["bestValueSku"]!!.jsonPrimitive.content)
+            assertEquals("$0.40/count", sizes[0]["unitPrice"]!!.jsonObject["text"]!!.jsonPrimitive.content)
+            assertTrue(grouped.any { it.jsonObject["line"]!!.jsonPrimitive.content == "great value large white eggs" })
+        }
+    }
+
+    @Test
     fun unmappedFoodsHomeStaplesAndBatchMapping() = runBlocking<Unit> {
         val s = seeded()
         assertEquals(listOf("eggs" to 2, "rice" to 1, "salt" to 1), s.unmappedFoods().map { it.foodId to it.recipes })
