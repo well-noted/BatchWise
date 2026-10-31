@@ -34,6 +34,9 @@ interface SyncTransport {
 
     /** The raw bytes of [path], e.g. a recipe photo. */
     fun getBytes(path: String): ByteArray = throw UnsupportedOperationException("this transport can't download files")
+
+    /** Sends [body] as the request body of a PUT to [path] with the given content type, e.g. a recipe photo. */
+    fun putBytes(path: String, contentType: String, body: ByteArray): String = throw UnsupportedOperationException("this transport can't upload files")
 }
 
 class SyncHttpException(val code: Int, message: String) : IOException(message)
@@ -45,8 +48,13 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
     override fun get(path: String) = request("GET", path, null).toString(Charsets.UTF_8)
     override fun post(path: String, body: String) = request("POST", path, body).toString(Charsets.UTF_8)
     override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*")
+    override fun putBytes(path: String, contentType: String, body: ByteArray) =
+        exchange("PUT", path, body, "application/json", contentType).toString(Charsets.UTF_8)
 
-    private fun request(method: String, path: String, body: String?, accept: String = "application/json"): ByteArray {
+    private fun request(method: String, path: String, body: String?, accept: String = "application/json"): ByteArray =
+        exchange(method, path, body?.toByteArray(Charsets.UTF_8), accept, "application/json; charset=utf-8")
+
+    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String): ByteArray {
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
@@ -56,8 +64,9 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
             c.setRequestProperty("Accept", accept)
             if (body != null) {
                 c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                c.setRequestProperty("Content-Type", contentType)
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
             val bytes = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
@@ -111,8 +120,36 @@ class SyncClient(
     private val imagesDir: File? = defaultImagesDir,
 ) {
 
-    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport =
-        syncOnce(now).also { refreshHealth(); refreshProposals(); downloadPhotos() }
+    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport {
+        val report = syncOnce(now)
+        refreshHealth(); refreshProposals(); downloadPhotos()
+        // Photos only this phone has go up, and their pointers with them in the same sync.
+        return if (shareLocalPhotos() > 0 && !report.tookSnapshot) {
+            val after = syncOnce(now)
+            after.copy(pushedBatches = report.pushedBatches + after.pushedBatches, pulledEvents = report.pulledEvents + after.pulledEvents,
+                skippedOwnEvents = report.skippedOwnEvents + after.skippedOwnEvents, conflicts = report.conflicts + after.conflicts)
+        } else report
+    }
+
+    /**
+     * Uploads the recipe photos that exist only on this phone (picked or taken here, imported
+     * from another app, or from a chat) to the server and points the recipes at them, so every
+     * phone gets them ([PhotoSync.shareLocal]). Returns how many pointers it committed (they
+     * still have to be pushed). Offline, or a server that can't take photos, is not an error: it
+     * is tried again next sync. Says how it went in [shareStatus].
+     */
+    fun shareLocalPhotos(budgetMs: Long = SHARE_BUDGET_MS): Int {
+        if (imagesDir == null) return 0
+        return try {
+            val result = PhotoSync.shareLocal(store, PhotoSync.Uploader.over(transport), budgetMs)
+            if (result.describe().isNotBlank()) store.setMeta(META_SHARE_STATUS, result.describe())
+            else if (store.meta(META_SHARE_STATUS) != null) store.setMeta(META_SHARE_STATUS, "")
+            result.shared
+        } catch (e: Exception) {
+            store.setMeta(META_SHARE_STATUS, "Couldn't share photos: ${e.message ?: e}")
+            0
+        }
+    }
 
     /**
      * Fetches the photos the server points recipes at, and says how it went in [photoStatus].
@@ -122,7 +159,7 @@ class SyncClient(
      */
     fun downloadPhotos() {
         if (store.meta(META_PHOTOS_CHECKED) == null || (store.photoPointers().isEmpty() && store.inventoryPhotoPointers().isEmpty())) {
-            checkPhotos()
+            checkServerPhotos()
             return
         }
         val dir = imagesDir ?: return
@@ -139,6 +176,12 @@ class SyncClient(
      * downloads the ones that differ. Returns the plain status line it also saves for the sync screen.
      */
     fun checkPhotos(): String {
+        val line = checkServerPhotos()
+        if (shareLocalPhotos() > 0) runCatching { syncOnce { java.time.Instant.now().toString() } }
+        return line
+    }
+
+    private fun checkServerPhotos(): String {
         val dir = imagesDir ?: return setPhotoStatus("Couldn't check photos: this phone has nowhere to keep them")
         val line = try {
             val server = serverPhotos()
@@ -333,9 +376,16 @@ class SyncClient(
         const val META_WARNINGS = "sync_server_warnings"
         const val META_PHOTOS_CHECKED = "sync_photos_checked"
         const val META_PHOTO_STATUS = "sync_photo_status"
+        const val META_SHARE_STATUS = "sync_photo_share_status"
+
+        /** Longest one sync spends sending this phone's own photos up. The rest goes on the next sync. */
+        const val SHARE_BUDGET_MS = 120_000L
 
         /** How the last photo download or check went, as one plain line. Null before any ran. */
         fun photoStatus(store: Store): String? = store.meta(META_PHOTO_STATUS)?.takeIf { it.isNotBlank() }
+
+        /** How sending this phone's own photos to the server went, e.g. "40 photos shared, 4,500 to go". Null when there is nothing to say. */
+        fun shareStatus(store: Store): String? = store.meta(META_SHARE_STATUS)?.takeIf { it.isNotBlank() }
 
         const val META_PENDING = "sync_pending_proposals"
         private const val META_PENDING_LIST = "pending_proposals"

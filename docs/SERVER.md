@@ -438,6 +438,7 @@ The server lists only the tools a token's scopes allow.
 | `add_drink`, `set_drink_count`, `remove_drink`, `get_drinks` | Drinks on the day's plan: add one from a meal's pairing (`entry_id`, `pairing`) or any drink on a day (`date` and the drink, on its own unless `occasion` ties it to a meal slot); record how many one person had; take one off with its counts (undoable); and read a range of days with calories, protein and alcohol per drink and each person's totals per day (drinks, kcal, grams of alcohol, US standard drinks). |
 | `log_water`, `get_water` | One person's plain water: add their glass or bottle (`container`, `count`) or an `amount` in ml, l, fl_oz or cup, or take the last add off (`remove_last`); and read a day's total against their goal, in ml and in words in litres and fl oz. Water has no calories and counts toward no target. `get_household` shows each member's water settings. |
 | `import_recipe_url` | Import from any page with schema.org Recipe data |
+| `backfill_recipe_photos` | One-time: give imported recipes the pictures their import data names, stored on the server. Dry run by default. See [Back-filling imported recipe pictures](#back-filling-imported-recipe-pictures). |
 | `set_recipe_photo` | Set a recipe's photo from the URL of an image file (JPEG, PNG or WebP). Downloaded with the same address checks as URL import, stored by hash, and applied or proposed as a `set_recipe_image` change. See [Recipe photos](#recipe-photos). |
 | `get_plan`, `set_meal`, `set_meals`, `remove_meal` | Read and change the plan, including "I'm having McDonald's for lunch"; a planned recipe meal `set_meal` replaces moves to the next free slot rather than leaving the plan; `set_meals` sets a whole week of chosen meals as one change and replaces without moving; `remove_meal` takes a meal off for good (a cooked one's containers stay) |
 | `create_plan` | Plan several days at once, like the phone's Create plan: recipes for each occasion that suit everyone eating it (diets, allergies, dislikes), batch-cooked over `portions_per_cook` days (never a recipe made fresh), favouring what's at home and going off soon, and filling meals from leftovers nobody has planned. `apply=false` (the default) returns a preview; `apply=true` with the same seed saves it as one change. See [Create plan](#create-plan). |
@@ -793,7 +794,8 @@ about them.
 ## Recipe photos
 
 Photos used to live only on the phone that imported them. The server now keeps
-them, so every phone in the household shows the same picture. Two parts:
+them, so every phone in the household shows the same picture. A photo that exists only on one phone (picked there, or
+imported from an export) is uploaded by that phone on its next sync ([SYNC.md](SYNC.md#photos-that-only-one-phone-has)). Two parts:
 
 1. **The bytes**: content-addressed image storage, below.
 2. **The pointer** from a recipe to its photo: a synced `set_recipe_image` change.
@@ -913,6 +915,27 @@ A category that exists only as a pending proposal can't be named by other writes
 `UsdaFoods.sectionFor`, which writes `Food.storeSection` for new USDA foods, delegates to the classifier and always
 uses the built-in label ("Deli and prepared", "Alcohol"); foods already saved keep the aisle they have, and a hand-set
 aisle that maps to a category (`Produce`, `Dairy & eggs`, `International` as Asian) still counts after the name rules.
+
+### Back-filling imported recipe pictures
+
+`Recipe.imageRef` records where an import found a picture: `images/recipe_10.jpg` from another app's export, or an
+http(s) address from a web page. It was never uploaded, so only the phone that ran the import showed those pictures. The
+MCP tool `backfill_recipe_photos` turns them into server-hosted photos once:
+
+| Argument | Meaning |
+| --- | --- |
+| `dry_run` | Default `true`: report only. `false` stores the photos and sets every pointer in **one** change set. |
+| `source_dir` | Folder holding the export's images. Default `<data dir>/import-images` (put the export's `images` folder in it, or the whole export). |
+| `limit` | Most recipes to look at per run (default 5000, at most 20000); at most 300 web addresses are fetched per run. |
+
+A reference is looked for as `<source_dir>/<reference>`, then `<source_dir>/images/<file name>`, then `<source_dir>/<file name>`,
+and never outside `source_dir`. Web addresses are fetched with the same address checks as every other fetch. Recipes that
+already have a photo are skipped, so a run can be repeated until `remaining` is 0. Files over `BATCHWISE_MAX_IMAGE_BYTES`
+(8 MiB) and files that aren't JPEG, PNG or WebP are reported, not stored. Nothing is deleted or replaced. All images stay under
+the data directory's `images` folder.
+
+The answer: `{dryRun, sourceDir, sourceDirExists, recipesWithImageReference, alreadyHavePhoto, counts:{would_store, would_fetch,
+stored, fetched, missing_file, too_big, not_image, fetch_failed, failed}, remaining, problems:[{recipeId, title, reference, status, detail}] (first 100), result?, note}`.
 
 ### Inventory pictures: `set_inventory_image` and `set_inventory_photo`
 

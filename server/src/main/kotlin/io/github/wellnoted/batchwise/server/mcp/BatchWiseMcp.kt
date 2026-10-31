@@ -263,6 +263,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - A recipe's photo is set with set_recipe_photo from the URL of an image file (not a web page). Only when the user asks, or when you imported the recipe and its page names a photo.
 - Every inventory item has a store category (get_inventory: category, categoryLabel, categoryEmoji, categorySource), worked out from its name, food and kind. The built-in eighteen are the defaults and list_categories shows the household's current list with item counts. When one is wrong, move it with set_item_category (item_id or item_ids for containers, food_id or food_ids for every container of a food, plus a category id or name, or clear=true to go back to the automatic one); many at once is one write. Add a category of the household's own with add_category (e.g. 'Baby'), and rename, re-emoji, hide or reorder any category with rename_category; remove_category removes one the household made and sends its items back to their automatic category or to move_items_to. Built-in categories can't be removed, only hidden. Only when the user asks or has corrected you.
+- Imported recipes whose import data names a picture get it from backfill_recipe_photos (dry_run first, default; it stores the files on the server, skips what is already there and lists what it can't read). Only when the user asks.
 - An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks. map_product(s) with image_url (from search_products) gives a food without a picture the product image automatically; fill_inventory_photos (dry_run first) finds items still without one. Items with no picture show a category icon in the app.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods(store), then suggest_products (a batch search that ranks neutrally unless the user gave a selection rule), and save the chosen products in bulk with map_products; use search_products for a single odd item. Prefer one map_products call over many map_product calls.
@@ -442,7 +443,7 @@ object BatchWiseMcp {
      * over stateless Streamable HTTP. Tools are built here, once, not per request.
      */
     fun install(app: Application, service: BatchWiseService, fetcher: PageFetcher, config: Config, images: ImageStore? = null) {
-        val all = McpToolset.of(service, tools(service, fetcher, images))
+        val all = McpToolset.of(service, tools(service, fetcher, images, config.dataDir.resolve("import-images")))
         val main = config.mcpTools?.let { names ->
             val wanted = names.flatMap { if (it == "mobile") MOBILE_TOOLS else setOf(it) }.toSet()
             (wanted - all.names).takeIf { it.isNotEmpty() }?.let { app.environment.log.warn("BATCHWISE_MCP_TOOLS names unknown tools: {}", it.sorted()) }
@@ -477,7 +478,7 @@ object BatchWiseMcp {
         )
     }
 
-    private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?): List<ToolDef> {
+    private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?, importImages: java.nio.file.Path): List<ToolDef> {
         suspend fun Caller.submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
 
@@ -957,6 +958,49 @@ object BatchWiseMcp {
                     put("recipeId", recipe.id)
                     put("sha256", stored.sha256)
                     put("result", submit("Set the photo of ${recipe.title}", Change.SetRecipeImage(recipe.id, stored.sha256)))
+                }
+            },
+            ToolDef(
+                "backfill_recipe_photos",
+                "Gives imported recipes the pictures their import data points at, as photos kept on the server that every phone then shows. " +
+                    "A reference is a file path from the export (images/recipe_10.jpg, looked for under source_dir) or an http(s) link (fetched, never hotlinked). " +
+                    "Recipes that already have a photo are skipped, so run it again to continue. dry_run (the default) only reports what it would do and what can't be done: " +
+                    "files that are missing, over the photo limit or not JPEG, PNG or WebP. With dry_run=false the photos are stored and every recipe gets its pointer in one change set. Only when the user asks.",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("source_dir", "string", "Folder holding the export's images (default: import-images inside the server's data directory)")
+                    prop("dry_run", "boolean", "Report only (default true)")
+                    prop("limit", "number", "Most recipes to look at in this run (default 5000)")
+                },
+            ) { a ->
+                val store = images ?: throw ToolInputException("this server has no photo storage")
+                val dry = a.bool("dry_run") != false
+                val dir = a.strOrNull("source_dir")?.let { java.nio.file.Paths.get(it) } ?: importImages
+                val report = PhotoBackfill.run(
+                    service.snapshot.library.recipes, service.snapshot.data.recipeImages, dir, fetcher, store,
+                    apply = !dry, limit = (a.int("limit") ?: 5000).coerceIn(1, 20_000),
+                )
+                buildJsonObject {
+                    put("dryRun", report.dryRun)
+                    put("sourceDir", dir.toString())
+                    put("sourceDirExists", java.nio.file.Files.isDirectory(dir))
+                    put("recipesWithImageReference", report.withReference)
+                    put("alreadyHavePhoto", report.alreadyHavePhoto)
+                    putJsonObject("counts") {
+                        report.entries.groupingBy { it.status }.eachCount().toSortedMap().forEach { (k, v) -> put(k, v) }
+                    }
+                    put("remaining", report.remaining)
+                    // Everything that went right is in the counts; list what a person has to look at.
+                    putJsonArray("problems") {
+                        report.entries.filter { it.status !in setOf("would_store", "would_fetch", "stored", "fetched") }.take(100).forEach { e ->
+                            addJsonObject { put("recipeId", e.recipeId); put("title", e.title); put("reference", e.ref); put("status", e.status); e.detail?.let { put("detail", it) } }
+                        }
+                    }
+                    if (!dry && report.changes.isNotEmpty()) {
+                        put("result", submit("Add photos to ${report.changes.size} imported recipes", *report.changes.toTypedArray()))
+                    }
+                    if (dry) put("note", "Nothing was stored. Run again with dry_run=false to apply.")
+                    else if (report.remaining > 0) put("note", "${report.remaining} more to go: run it again.")
                 }
             },
             ToolDef(
