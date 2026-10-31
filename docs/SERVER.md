@@ -42,6 +42,7 @@ On Windows, run it with the release launcher so a rebuild can't break the runnin
 | `BATCHWISE_ALLOW_PRIVATE_FETCH` | `false` | Let URL import fetch LAN/tailnet addresses. Leave it off. |
 | `BATCHWISE_FOODS_DB` | `<data dir>/foods.sqlite` | The USDA food database (see below) |
 | `BATCHWISE_PUBLIC_URL` | *(none)* | How phones reach the server, e.g. `https://nas.tail1234.ts.net`. Goes into pairing QR codes. |
+| `BATCHWISE_OAUTH_BASE_URL` | *(the request's host, if it's in `BATCHWISE_ALLOWED_HOSTS`)* | The public HTTPS origin OAuth clients (Gemini, claude.ai) reach, with no path. OAuth URLs are built from it, never from `BATCHWISE_PUBLIC_URL`. See [Sign in with OAuth](#sign-in-with-oauth-gemini-app-claudeai). |
 | `BATCHWISE_NAME` | `BatchWise` | Shown on the phone when pairing |
 | `BATCHWISE_WALMART_CONSUMER_ID` | *(none)* | Walmart.io consumer id. Product search is on when this, the key version and the key are all set. |
 | `BATCHWISE_WALMART_KEY_VERSION` | *(none)* | The key version Walmart.io shows for your uploaded public key |
@@ -340,8 +341,9 @@ app's own format and doesn't involve this endpoint.
 
 ## Tokens and permissions
 
-Every request needs `Authorization: Bearer <token>`. The only exception is
-`GET /api/health`. Tokens are stored hashed, and each one is shown once.
+Every request needs `Authorization: Bearer <token>`. The exceptions are
+`GET /api/health` and the OAuth sign-in paths (see
+[Sign in with OAuth](#sign-in-with-oauth-gemini-app-claudeai)). Tokens are stored hashed, and each one is shown once.
 
 ```sh
 # Docker: prefix with  docker compose exec batchwise /opt/batchwise/bin/batchwise-server
@@ -413,9 +415,183 @@ Assistants that send every tool's schema on every turn (Gemini, phone
 assistants) can use `/mcp/mobile` instead: the same server with only inventory,
 meal planning, recipe search and the shopping list (`BatchWiseMcp.MOBILE_TOOLS`).
 
-Cloud-hosted connectors (claude.ai and the mobile apps) connect from the
-provider's servers, so they can't reach a tailnet-only server. Supporting them
-needs a public HTTPS endpoint and OAuth, which isn't implemented yet.
+Cloud-hosted connectors (the Gemini app, claude.ai and the mobile apps) connect
+from the provider's servers, so they can't reach a tailnet-only server and can't
+send a fixed bearer header. They sign in with OAuth over Tailscale Funnel; see
+the next section.
+
+## Sign in with OAuth (Gemini app, claude.ai)
+
+The server is its own OAuth 2.1 authorization server for `/mcp`. A linked app
+ends up with an ordinary BatchWise token named `oauth:<app name>` (for example
+`oauth:Gemini`). It shows up in `token list`, its changes are audited under
+that name, and `token revoke` cuts it off. Existing `bw_` tokens (Claude Code,
+Claude Duet, Gemini CLI, the phones) work exactly as before.
+
+What the server offers:
+
+| Path | What it is |
+| --- | --- |
+| `/.well-known/oauth-protected-resource` (and `…/mcp`) | Says `/mcp` is protected and who signs clients in (RFC 9728) |
+| `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` | The same authorization server metadata at both, each answering 200, because Gemini uses whichever discovery URL answers first (RFC 8414) |
+| `POST /register` | Dynamic client registration (RFC 7591), at most 10 an hour |
+| `GET`/`POST /authorize` | The approval page |
+| `POST /token` | Exchanges the code (PKCE S256 required) and refreshes |
+| `POST /revoke` | Unlinks an app by its access or refresh token (RFC 7009). It never touches phone or CLI tokens. |
+
+A `401` from `/mcp` now carries `WWW-Authenticate: Bearer realm="batchwise",
+resource_metadata="<base>/.well-known/oauth-protected-resource"`, which is
+where clients start.
+
+The rules:
+
+- **Redirect URIs.** `/register` accepts only
+  `https://oauth-redirect.googleusercontent.com/r/…` and `/a/…` (the same under
+  `oauth-redirect-sandbox.` and `oauth-redirect-test.googleusercontent.com`),
+  `https://claude.ai/api/mcp/auth_callback`, and `http://127.0.0.1` or
+  `http://localhost` on any port. Anything else is refused.
+- **Approval.** Nobody can link an app without a code from the server's own
+  command line. The page names the app and where it will send you back, and
+  you type the code there:
+
+  ```sh
+  batchwise-server oauth code            # one-time, 10 minutes (--minutes N, up to 60)
+  ```
+
+  The code is stored hashed, works once, and wrong guesses are throttled like
+  pairing codes (10 a minute).
+- **Access.** `all=propose`, so writes wait for approval in the app. Two
+  checkboxes on the page add `plan=direct` and `inventory=direct`.
+- **Tokens.** Access tokens last 30 days and only work on `/mcp` and
+  `/mcp/mobile`, never on `/api`. Refresh tokens last 180 days from their last
+  use. Google asks for persistent linking, so a Google redirect keeps the same
+  refresh token and only its expiry moves. claude.ai and loopback clients get
+  a new refresh token on every refresh, and replaying an old one unlinks the app.
+- **Resource.** Tokens are bound to `<base>/mcp`. A request with no `resource`
+  gets that. A request for any other resource is refused.
+- **State.** Clients, codes and refresh tokens are kept in `oauth.json` in the
+  data folder, next to `tokens.json`, so they move with the data folder and
+  survive restarts. Apps that registered but never linked are dropped after a day.
+
+```sh
+batchwise-server oauth clients           # registered apps, and whether each is linked
+batchwise-server oauth revoke <id|name>  # remove an app and revoke its token
+```
+
+On Windows these run as `batchwise-server.bat` from the current release's
+`bin` folder (see [SERVER_OPERATIONS.md](SERVER_OPERATIONS.md)). In the
+container they are `/opt/batchwise/bin/batchwise-server`. Either way they write
+to the data folder the running server reads, so nothing needs a restart.
+
+### The base URL
+
+OAuth needs one public address that matches what the client was given. Set
+`BATCHWISE_OAUTH_BASE_URL` to the Funnel origin, with no path:
+
+| Where | `BATCHWISE_OAUTH_BASE_URL` | `BATCHWISE_PUBLIC_URL` (unchanged) |
+| --- | --- | --- |
+| PC (`surface-studio`) | `https://surface-studio.tailfdd689.ts.net` | as it is now |
+| NAS (`batchwise` sidecar) | `https://batchwise.tailfdd689.ts.net` | `https://batchwise.tailfdd689.ts.net:8443` |
+
+Don't use `BATCHWISE_PUBLIC_URL` for this. On the NAS it is the tailnet-only
+port 8443, which Gemini can't reach. If `BATCHWISE_OAUTH_BASE_URL` is unset,
+the server uses the request's own `Host` only when that host is in
+`BATCHWISE_ALLOWED_HOSTS`, and otherwise answers with an error. The OAuth paths
+get the same allowed-hosts check as `/mcp`.
+
+### Publish the OAuth paths through Funnel
+
+Funnel has to publish the OAuth paths as well as `/mcp`: `/.well-known/`,
+`/register`, `/authorize`, `/token` and `/revoke`. Nothing else becomes
+public, and `/api` stays tailnet-only.
+
+**On the PC**, next to the existing `/mcp` mount:
+
+```sh
+tailscale funnel --bg --set-path=/mcp http://127.0.0.1:8484/mcp          # already there
+tailscale funnel --bg --set-path=/.well-known/ http://127.0.0.1:8484/.well-known/
+tailscale funnel --bg --set-path=/register http://127.0.0.1:8484/register
+tailscale funnel --bg --set-path=/authorize http://127.0.0.1:8484/authorize
+tailscale funnel --bg --set-path=/token http://127.0.0.1:8484/token
+tailscale funnel --bg --set-path=/revoke http://127.0.0.1:8484/revoke
+tailscale funnel status
+```
+
+`tailscale funnel status` should list all six paths under
+`https://surface-studio.tailfdd689.ts.net (Funnel on)`. From outside the
+tailnet (a phone on mobile data, say), these should answer:
+
+```sh
+curl https://surface-studio.tailfdd689.ts.net/.well-known/oauth-authorization-server
+curl -i -X POST https://surface-studio.tailfdd689.ts.net/mcp     # 401 with resource_metadata
+```
+
+**On the NAS**, the `batchwise` sidecar's `TS_SERVE_CONFIG` `serve.json`. Port
+443 is public through Funnel with only these paths. Port 8443 serves the whole
+server to the tailnet only, since it has no `AllowFunnel` entry:
+
+```json
+{
+  "TCP": {
+    "443": { "HTTPS": true },
+    "8443": { "HTTPS": true }
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/mcp": { "Proxy": "http://127.0.0.1:8484/mcp" },
+        "/.well-known/": { "Proxy": "http://127.0.0.1:8484/.well-known/" },
+        "/register": { "Proxy": "http://127.0.0.1:8484/register" },
+        "/authorize": { "Proxy": "http://127.0.0.1:8484/authorize" },
+        "/token": { "Proxy": "http://127.0.0.1:8484/token" },
+        "/revoke": { "Proxy": "http://127.0.0.1:8484/revoke" }
+      }
+    },
+    "${TS_CERT_DOMAIN}:8443": {
+      "Handlers": {
+        "/": { "Proxy": "http://127.0.0.1:8484" }
+      }
+    }
+  },
+  "AllowFunnel": {
+    "${TS_CERT_DOMAIN}:443": true
+  }
+}
+```
+
+Add `BATCHWISE_OAUTH_BASE_URL=https://batchwise.tailfdd689.ts.net` to the app's
+environment, and keep `batchwise.tailfdd689.ts.net` in `BATCHWISE_ALLOWED_HOSTS`.
+Approval codes come from `/opt/batchwise/bin/batchwise-server oauth code`, run
+inside the container (the TrueNAS app shell, or
+`docker exec -it <container> /opt/batchwise/bin/batchwise-server oauth code`).
+
+### Connect the Gemini app
+
+You need a personal Google account (not Workspace), in the US, with Keep
+Activity turned on.
+
+1. At [gemini.google.com](https://gemini.google.com), open **Settings >
+   Connected Apps > Custom apps > Add a custom app**.
+2. Enter `https://surface-studio.tailfdd689.ts.net/mcp` and continue.
+3. Gemini opens the BatchWise approval page. On the server, run
+   `batchwise-server.bat oauth code` and type the code it prints. Tick the
+   boxes if Gemini may change the plan or inventory without your approval.
+4. Click **Allow**. Gemini is now linked, and `token list` shows `oauth:<name>`.
+
+To unlink, remove the app in Gemini (it calls `/revoke`), or run
+`oauth revoke <id>` here.
+
+claude.ai can use the same flow later: add a custom connector with the same
+URL, and it lands on the same approval page.
+
+### After the NAS move
+
+Gemini keeps a snapshot of the server it registered with, including its
+address and client id. After moving to `https://batchwise.tailfdd689.ts.net`,
+**remove the Gemini custom app and any claude.ai connector, then add them again
+with `https://batchwise.tailfdd689.ts.net/mcp`**. The old links stop working
+once the PC's Funnel is gone. `oauth.json` moves with the data folder, so
+run `oauth clients` and `oauth revoke` on the NAS to clear out the old entries.
 
 ### MCP tools
 
@@ -1004,6 +1180,9 @@ bytes are kept either way, so a rejected proposal leaves an unused photo in
   `nosniff`, so a stored file can't be passed off as anything else.
 - Tokens are long random secrets stored as SHA-256 hashes. Revoke any token
   you think has leaked.
+- Through Funnel, only `/mcp` and the OAuth paths are on the internet. Linking
+  an app needs a one-time code from the server's command line. OAuth tokens
+  expire, only work on `/mcp`, and are revoked along with the app.
 
 ## Current limits
 
