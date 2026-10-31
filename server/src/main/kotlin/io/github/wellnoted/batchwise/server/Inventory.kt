@@ -39,6 +39,7 @@ import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.core.state.InventoryImages
+import io.github.wellnoted.batchwise.core.inventory.CategoryList
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
@@ -172,6 +173,19 @@ internal fun photoFields(item: InventoryItem, s: Snapshot): Map<String, JsonElem
     )
 }
 
+/**
+ * `category` (an id: a built-in StoreCategory name or a household-made `cat-...`), `categoryLabel`, `categoryEmoji` and
+ * `categorySource` ("override", "food", "kind", "name" or "default": which rule decided it, see StoreCategories).
+ */
+internal fun BatchWiseService.categoryFields(item: InventoryItem, s: Snapshot): Map<String, JsonElement> {
+    val r = classifyItem(item, s)
+    val def = CategoryList.display(s, r)
+    return mapOf(
+        "category" to JsonPrimitive(r.id), "categoryLabel" to JsonPrimitive(def.name), "categoryEmoji" to JsonPrimitive(def.emoji),
+        "categorySource" to JsonPrimitive(r.source),
+    )
+}
+
 /** The item's own fields plus its [ItemStatus], flat, the way agents read it best. A cooked batch also carries `batchLeft` and `plannedShares`. */
 fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
     val area = StorageAreas.areaOf(s.data.household, item)
@@ -181,7 +195,7 @@ fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today
             ("area" to buildJsonObject { put("id", area.id); put("name", area.name) }),
     )
     val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject +
-        photoFields(item, s)
+        photoFields(item, s) + categoryFields(item, s)
     // Portions stored together: `together` lists them (whose, grams); these add what's in the container now.
     val together = buildMap<String, JsonElement> {
         if (item.together == null) return@buildMap

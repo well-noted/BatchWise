@@ -120,10 +120,10 @@ class IngredientMatcherTest {
 
     @Test
     fun aislesFollowWhereThingsAreSold() {
-        assertEquals("International", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Nuts, coconut milk, raw (liquid expressed from grated meat and water)", "Nut and Seed Products"))
-        assertEquals("Nuts & seeds", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Nuts, almonds", "Nut and Seed Products"))
-        assertEquals("Dairy & eggs", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Beverages, almond milk, unsweetened", "Beverages"))
-        assertEquals("Produce", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Tofu, firm, prepared with calcium sulfate", "Legumes and Legume Products"))
+        assertEquals("Canned and jarred", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Nuts, coconut milk, raw (liquid expressed from grated meat and water)", "Nut and Seed Products"))
+        assertEquals("Pantry and dry goods", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Nuts, almonds", "Nut and Seed Products"))
+        assertEquals("Dairy and eggs", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Beverages, almond milk, unsweetened", "Beverages"))
+        assertEquals("Deli and prepared", io.github.wellnoted.batchwise.core.food.UsdaFoods.sectionFor("Tofu, firm, prepared with calcium sulfate", "Legumes and Legume Products"))
     }
 }
 

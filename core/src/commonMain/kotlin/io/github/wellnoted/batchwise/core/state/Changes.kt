@@ -13,6 +13,8 @@ import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageArea
+import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
+import io.github.wellnoted.batchwise.core.inventory.CategoryList
 import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.Water
@@ -24,6 +26,8 @@ import io.github.wellnoted.batchwise.core.inventory.ProcessLogKind
 import io.github.wellnoted.batchwise.core.inventory.ProcessNext
 import io.github.wellnoted.batchwise.core.inventory.ProcessStep
 import io.github.wellnoted.batchwise.core.inventory.Processes
+import io.github.wellnoted.batchwise.core.inventory.StoreCategories
+import io.github.wellnoted.batchwise.core.inventory.StoreCategory
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
@@ -138,6 +142,31 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("inventory-image:$key")
         override fun inverse(before: Snapshot) = listOf(SetInventoryImage(itemId, foodId, before.data.inventoryImages[key]))
+    }
+
+    /**
+     * Sets the store category of an inventory item, or of every item of a food, or clears it when
+     * [category] is null (a [io.github.wellnoted.batchwise.core.inventory.StoreCategory] id). Name exactly one of [itemId] and
+     * [foodId]; an item's own setting wins over its food's. An older app doesn't know this kind of change
+     * and skips it, so it just shows the category worked out from the name and the food.
+     */
+    @Serializable @SerialName("set_item_category")
+    data class SetItemCategory(val itemId: String? = null, val foodId: String? = null, val category: String?) : Change {
+        init {
+            require((itemId == null) != (foodId == null)) { "name an item or a food, not both and not neither" }
+            require(category == null || StoreCategory.fromId(category) != null || category.startsWith("cat-")) { "unknown category: $category" }
+        }
+        val key: String get() = if (itemId != null) StoreCategories.itemKey(itemId) else StoreCategories.foodKey(foodId!!)
+        override val domain get() = Domain.INVENTORY
+        override fun describe() = (if (itemId != null) "inventory item $itemId" else "food $foodId").let {
+            if (category == null) "Clear the category of $it" else "Set the category of $it to ${StoreCategory.fromId(category)?.label ?: category}"
+        }
+        override fun apply(s: Snapshot): Snapshot {
+            val map = if (category == null) s.data.itemCategories - key else s.data.itemCategories + (key to (StoreCategory.fromId(category)?.id ?: category))
+            return s.copy(data = s.data.copy(itemCategories = map))
+        }
+        override fun keys(before: Snapshot) = setOf("item-category:$key")
+        override fun inverse(before: Snapshot) = listOf(SetItemCategory(itemId, foodId, before.data.itemCategories[key]))
     }
 
     /**
@@ -966,6 +995,56 @@ sealed interface Change {
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(storageAreas = areas)))
         override fun keys(before: Snapshot) = setOf("areas") + before.data.household.storageAreas.map { "area:${it.id}" } + areas.map { "area:${it.id}" }
         override fun inverse(before: Snapshot) = listOf(SetStorageAreas(before.data.household.storageAreas))
+    }
+
+    /**
+     * Adds a store category, or changes one: its name, emoji, whether it is hidden, or (with [position]) where it
+     * sits in the order. A built-in category keeps its id, so renaming it is safe. The first change to a household
+     * that still uses the built-in eighteen writes them out with it.
+     */
+    @Serializable @SerialName("upsert_store_category")
+    data class UpsertStoreCategory(val category: StoreCategoryDef, val position: Int? = null) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Save store category '${category.name}'"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            val list = CategoryList.list(h)
+            val at = list.indexOfFirst { it.id == category.id }
+            val next = when {
+                at < 0 -> list.toMutableList().also { it.add(position?.coerceIn(0, list.size) ?: list.size, category) }
+                position == null -> list.toMutableList().also { it[at] = category }
+                else -> list.toMutableList().also { it.removeAt(at); it.add(position.coerceIn(0, it.size), category) }
+            }
+            return s.copy(data = s.data.copy(household = h.copy(storeCategories = next)))
+        }
+        override fun keys(before: Snapshot) = setOf("store-category:${category.id}")
+        override fun inverse(before: Snapshot) = listOf(SetStoreCategories(before.data.household.storeCategories))
+    }
+
+    /**
+     * Removes a household-made store category. A built-in one stays (it is only renamed or hidden). Callers clear
+     * or move what was put in it first ([CategoryList.removal]); anything left reads as where the rules put it.
+     */
+    @Serializable @SerialName("delete_store_category")
+    data class DeleteStoreCategory(val id: String) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Remove store category $id"
+        override fun apply(s: Snapshot): Snapshot {
+            val h = s.data.household
+            return s.copy(data = s.data.copy(household = h.copy(storeCategories = CategoryList.list(h).filterNot { it.id == id && !it.builtIn })))
+        }
+        override fun keys(before: Snapshot) = setOf("store-category:$id")
+        override fun inverse(before: Snapshot) = listOf(SetStoreCategories(before.data.household.storeCategories))
+    }
+
+    /** Puts the store category list back exactly as it was (the inverse of the two above; empty is the built-in eighteen). */
+    @Serializable @SerialName("set_store_categories")
+    data class SetStoreCategories(val categories: List<StoreCategoryDef>) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Set store categories: " + categories.joinToString { it.name }.ifEmpty { "the defaults" }
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(storeCategories = categories)))
+        override fun keys(before: Snapshot) = setOf("store-categories") + before.data.household.storeCategories.map { "store-category:${it.id}" } + categories.map { "store-category:${it.id}" }
+        override fun inverse(before: Snapshot) = listOf(SetStoreCategories(before.data.household.storeCategories))
     }
 
     /** Whether assistants' changes apply without waiting for a person ([Household.autoApprove]). */

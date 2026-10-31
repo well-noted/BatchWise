@@ -287,6 +287,21 @@ data class Schedule(
     fun templateIdFor(date: IsoDate) = byDate[date] ?: defaultTemplateId
 }
 
+/**
+ * A store category as the household sees it: a built-in one (its [id] is a
+ * [io.github.wellnoted.batchwise.core.inventory.StoreCategory] name, so it can be renamed, given another emoji,
+ * reordered or hidden but not removed) or one the household made (`cat-<slug>`). A hidden category is not offered
+ * as a chip or a choice while it is empty; items that belong in it stay in it.
+ */
+@Serializable
+data class StoreCategoryDef(val id: String, val name: String, val emoji: String, val hidden: Boolean = false) {
+    init {
+        require(id.startsWith("cat-") || io.github.wellnoted.batchwise.core.inventory.StoreCategory.entries.any { it.name == id }) { "unknown category id: $id" }
+    }
+    val builtIn: Boolean get() = !id.startsWith("cat-")
+}
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class Household(
     val people: List<Person> = emptyList(),
@@ -309,6 +324,13 @@ data class Household(
      * (see [StorageAreas.list]), and the first change to the list writes them out together with the new one.
      */
     val storageAreas: List<StorageArea> = emptyList(),
+    /**
+     * The household's store categories in display order. Empty means nobody has changed them: the built-in
+     * eighteen apply (see [io.github.wellnoted.batchwise.core.inventory.CategoryList.list]), and the first
+     * change writes them out together with the new one. Left out of the JSON while empty, so older apps see no change.
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val storeCategories: List<StoreCategoryDef> = emptyList(),
     /**
      * The household's IANA time zone ("America/Phoenix"), which decides what "today" is for dates the server stamps.
      * Null until set: the server then uses its own zone, else UTC. Stored dates are never reinterpreted.

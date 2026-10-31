@@ -84,6 +84,23 @@ out of the snapshot while empty and defaults to empty when absent, so older apps
 older servers keep working: an older app skips the unknown change kind (it reports "from a
 newer version") and shows no picture.
 
+## Store categories
+
+Two things sync. `data.itemCategories` maps `item:<inventory id>` or `food:<food id>` to a store category id (a
+built-in name such as `ASIAN`, or a household-made `cat-<slug>`; an item's own setting wins over its food's), moved by
+`set_item_category` changes (`{"kind":"set_item_category","itemId":"i1","category":"ASIAN"}`, `category: null` clears).
+`data.household.storeCategories` is the household's category list in display order (id, name, emoji, hidden), changed by
+`upsert_store_category` (add, rename, re-emoji, hide, or reorder with `position`), `delete_store_category` (household-made
+ones only) and `set_store_categories` (puts the list back; the inverse of the other two). Empty means the built-in eighteen;
+the first change writes them all out with the new one, so two phones doing the same thing arrive at the same list.
+A built-in missing from a saved list is appended on read. Everything else is worked out on the spot from the name, the
+food and the shelf-life kind by `StoreCategories.of`, on the phone and the server alike.
+
+Both fields are left out of the snapshot while empty and default to empty when absent, so older apps and older
+servers keep working: an older app skips the unknown change kinds (it reports "from a newer version") and shows the
+category it works out itself, and it treats an override naming a household-made category as no override. On the phone
+the override map lives in the `meta` table under `item-category:` and the category list inside the household row.
+
 ## Conflicts
 
 A batch conflicts when an event **after `baseSeq`, from another device or
