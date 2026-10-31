@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class KitchenTest {
@@ -78,5 +79,82 @@ class KitchenTest {
         val rice = store.inventory().filter { it.name == "Rice" }
         assertEquals(1, rice.size)
         assertEquals(3.0, rice.single().quantity!!.amount)
+    }
+
+    private fun stocked(): Pair<Store, AppCatalog> {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, testFoods())
+        store.commit(
+            "Stock",
+            listOf(
+                Change.UpsertInventoryItem(InventoryItem("milk", "Milk", quantity = Quantity(1.0, MeasureUnit.ITEM), location = StorageLocation.FRIDGE, added = today, expires = "2026-10-27")),
+                Change.UpsertInventoryItem(InventoryItem("rice", "Rice", quantity = Quantity(1.0, MeasureUnit.ITEM), added = today)),
+                Change.UpsertInventoryItem(InventoryItem("beans", "Black beans", quantity = Quantity(2.0, MeasureUnit.ITEM), added = today)),
+                Change.UpsertInventoryItem(InventoryItem("gin", "Gin", level = StockLevel.OUT, quantity = Quantity(0.0, MeasureUnit.ITEM), added = today)),
+            ),
+        )
+        store.commit("Gin is a drink", listOf(Change.SetItemCategory(itemId = "gin", category = "ALCOHOL"), Change.SetItemCategory(itemId = "rice", category = "ASIAN")))
+        return store to catalog
+    }
+
+    @Test
+    fun filteredKeepsOnlyTheCategoryAndRecomputesUseSoon() {
+        val (store, catalog) = stocked()
+        ThisPhone.set(store, null)
+        val all = Kitchen.load(store, catalog, today)
+        assertEquals(listOf("milk"), all.useSoon.map { it.item.id })
+
+        val asian = all.filtered("ASIAN")
+        assertEquals(listOf("rice"), asian.allRows.map { it.item.id })
+        assertTrue(asian.useSoon.isEmpty(), "milk is not Asian, so nothing is use-soon in the filter")
+        assertTrue(asian.out.isEmpty())
+        assertEquals(listOf("gin"), all.filtered("ALCOHOL").out.map { it.item.id })
+        assertTrue(all.filtered("LATIN").isEmpty, "a category with nothing in it empties every section")
+        assertEquals(all, all.filtered(null))
+    }
+
+    @Test
+    fun filteredDropsOthersGroupsThatEmptyOut() {
+        val (store, catalog) = setUp()
+        ThisPhone.set(store, "thomas")
+        Kitchen.setShowEveryone(store, true)
+        val v = Kitchen.load(store, catalog, today)
+        assertEquals(listOf("Ande"), v.others.map { it.name })
+        val cat = v.others.single().rows.first().category.id
+        assertEquals(listOf("Ande"), v.filtered(cat).others.map { it.name })
+        assertTrue(v.filtered("LATIN").others.isEmpty())
+    }
+
+    @Test
+    fun chipsCountEachItemOnceInTheHouseholdsOrderAndSkipHiddenOnes() {
+        val (store, catalog) = stocked()
+        ThisPhone.set(store, null)
+        val chips = Kitchen.load(store, catalog, today).chips()
+        assertEquals(listOf("DAIRY_EGGS", "ALCOHOL", "ASIAN"), chips.map { it.id }.filter { it in setOf("DAIRY_EGGS", "ALCOHOL", "ASIAN") })
+        assertTrue(chips.all { it.count > 0 })
+        assertEquals(4, chips.sumOf { it.count }, "four items, none counted twice (milk is also use-soon)")
+
+        store.commit("Hide", listOf(Change.UpsertStoreCategory(io.github.wellnoted.batchwise.core.household.StoreCategoryDef("ALCOHOL", "Alcohol", "🍷", hidden = true))))
+        assertTrue(Kitchen.load(store, catalog, today).chips().none { it.id == "ALCOHOL" })
+    }
+
+    @Test
+    fun aHouseholdCategoryCanBeAddedAndPickedFromTheItemSheet() {
+        val (store, catalog) = stocked()
+        ThisPhone.set(store, null)
+        val before = Kitchen.load(store, catalog, today)
+        assertEquals("override", before.allRows.first { it.item.id == "rice" }.category.source)
+
+        val changes = Kitchen.addCategoryChanges((store.household() ?: io.github.wellnoted.batchwise.core.household.Household()), "beans", "Bulk bins", "🫘")
+        store.commit("Add category", changes)
+        val after = Kitchen.load(store, catalog, today)
+        val beans = after.allRows.first { it.item.id == "beans" }
+        assertEquals("Bulk bins", after.categories.first { it.id == beans.category.id }.name)
+        assertEquals(listOf("beans"), after.filtered(beans.category.id).allRows.map { it.item.id })
+        assertTrue(after.categories.indexOfFirst { it.id == beans.category.id } < after.categories.indexOfFirst { it.id == "OTHER" }, "new categories go before Other")
+
+        store.commit("Automatic", listOf(Kitchen.setCategory("beans", null)))
+        assertTrue(Kitchen.load(store, catalog, today).allRows.first { it.item.id == "beans" }.category.source != "override", "Automatic puts the rules back")
+        assertFailsWith<IllegalArgumentException> { Kitchen.addCategoryChanges((store.household() ?: io.github.wellnoted.batchwise.core.household.Household()), "beans", "produce", "🥬") }
     }
 }

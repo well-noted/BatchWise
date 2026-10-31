@@ -6,6 +6,11 @@ import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
+import io.github.wellnoted.batchwise.core.inventory.CategoryList
+import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.inventory.StoreCategories
+import io.github.wellnoted.batchwise.core.inventory.StoreCategoryResult
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.inventory.Purchases
 import io.github.wellnoted.batchwise.core.inventory.ShelfCategory
@@ -58,6 +63,8 @@ object Kitchen {
         val personName: String? = null,
         /** A photo to show: the leftover's recipe, or a recipe of the same name (a jar of kimchi planned as a dish). */
         val imagePath: String? = null,
+        /** Where the item belongs in the household's store categories, and the rule that said so. */
+        val category: StoreCategoryResult = StoreCategoryResult(io.github.wellnoted.batchwise.core.inventory.StoreCategory.OTHER, "default"),
     ) {
         val shared: Boolean get() = item.isLeftover && item.personId == null
 
@@ -80,6 +87,9 @@ object Kitchen {
         val portions: Int get() = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
     }
 
+    /** A filter chip: a category the household has items in, with how many. */
+    data class Chip(val id: String, val name: String, val emoji: String, val count: Int)
+
     data class View(
         val today: IsoDate,
         val me: String?,
@@ -98,7 +108,36 @@ object Kitchen {
         val inProgress: List<Row>,
         /** Out of stock: kept so it can be restocked. */
         val out: List<Row>,
+        /** The household's categories that can be picked, in its order (hidden ones left out). */
+        val categories: List<StoreCategoryDef> = emptyList(),
     ) {
+        /** Every item once: [useSoon] only repeats rows that are in the other sections. */
+        val allRows: List<Row> get() = prepped + others.flatMap { it.rows } + byLocation.values.flatten() + inProgress + out
+
+        /** The filter chips: each shown category with items, in the household's order, with its count. */
+        fun chips(): List<Chip> {
+            val counts = allRows.groupingBy { it.category.id }.eachCount()
+            return categories.mapNotNull { c -> counts[c.id]?.let { Chip(c.id, c.name, c.emoji, it) } }
+        }
+
+        /**
+         * Only the items for which [categoryOf] says [categoryId]; every section is filtered, sections that
+         * empty out simply have no rows, [useSoon] is what is left of it and other people's groups with no
+         * rows left go. A null [categoryId] is no filter.
+         */
+        fun filtered(categoryId: String?, categoryOf: (Row) -> String = { it.category.id }): View {
+            if (categoryId == null) return this
+            val keep = { r: Row -> categoryOf(r) == categoryId }
+            return copy(
+                useSoon = useSoon.filter(keep),
+                prepped = prepped.filter(keep),
+                others = others.mapNotNull { g -> g.rows.filter(keep).takeIf { it.isNotEmpty() }?.let { g.copy(rows = it) } },
+                byLocation = byLocation.mapValues { (_, rows) -> rows.filter(keep) },
+                inProgress = inProgress.filter(keep),
+                out = out.filter(keep),
+            )
+        }
+
         /** The name of the area [item] is in. */
         fun areaName(item: InventoryItem): String = AreaEdits.placeName(areas, item)
 
@@ -121,11 +160,16 @@ object Kitchen {
         me: String?,
         showEveryone: Boolean,
         image: (InventoryItem) -> String? = { null },
+        itemCategories: Map<String, String> = emptyMap(),
+        matches: Map<String, String> = emptyMap(),
     ): View {
+        val customIds = CategoryList.customIds(household ?: Household())
         val rows = items.map { item ->
             val r = item.recipeId?.let(recipe)
             val useBy = ShelfLife.useBy(item, item.foodId?.let(catalog::food), r)
-            Row(item, useBy, if (item.inProgress) null else useBy.daysLeft(today), r?.title, item.personId?.let { household?.person(it)?.name ?: it }, image(item))
+            val food = InventoryStock.foodIdOf(item, matches)?.let(catalog::food)
+            val category = StoreCategories.classify(item, food, useBy.category.name, overrides = itemCategories, customIds = customIds)
+            Row(item, useBy, if (item.inProgress) null else useBy.daysLeft(today), r?.title, item.personId?.let { household?.person(it)?.name ?: it }, image(item), category)
         }
         val shown = rows.filter { visible(it.item, me, showEveryone) }
         val soonest = compareBy<Row, Int?>(nullsLast()) { it.daysLeft }.thenBy { it.item.name.lowercase() }
@@ -146,6 +190,7 @@ object Kitchen {
             areas = io.github.wellnoted.batchwise.core.household.StorageAreas.list(household ?: Household()),
             inProgress = shown.filter { it.item.inProgress }.sortedBy { it.item.name.lowercase() },
             out = shown.filter { !it.item.inProgress && it.item.level == StockLevel.OUT }.sortedBy { it.item.name.lowercase() },
+            categories = CategoryList.list(household ?: Household()).filter { !it.hidden },
         )
     }
 
@@ -159,13 +204,37 @@ object Kitchen {
             io.github.wellnoted.batchwise.core.state.InventoryImages.hashFor(given, item)?.let { PhotoSync.inventoryFile(imagesDir!!, it)?.path }
                 ?: item.recipeId?.let(store::imagePath) ?: item.barcode?.let(productPhoto) ?: photos[item.name.lowercase()]
         }
-        return build(store.inventory(), catalog, store::recipe, h, today, ThisPhone.personId(store, h), showEveryone(store), image)
+        return build(store.inventory(), catalog, store::recipe, h, today, ThisPhone.personId(store, h), showEveryone(store), image, store.itemCategories(), store.confirmedMatches())
     }
 
     /** Changes that put bought shopping-list lines away, as [Purchases.fromListItem] reads them. */
     fun putAwayChanges(store: Store, catalog: FoodCatalog, items: List<io.github.wellnoted.batchwise.core.shopping.ListItem>, today: IsoDate): List<Change> {
         val matches = store.confirmedMatches()
         return Purchases.changes(items.map { byWeight(Purchases.fromListItem(it), catalog, matches) }, store.inventory(), catalog, today, ::newId, matches, store.storageAreas())
+    }
+
+    /** Where an item's category came from, for the item sheet. */
+    fun categorySourceText(r: StoreCategoryResult): String = when (r.source) {
+        "override" -> "set by you"
+        "name" -> "automatic, from its name"
+        "food" -> "automatic, from its food"
+        "kind" -> "automatic, from the kind of food"
+        else -> "automatic, not recognised"
+    }
+
+    /** The change that puts [itemId] in category [categoryId], or back to the automatic one with null. */
+    fun setCategory(itemId: String, categoryId: String?): Change = Change.SetItemCategory(itemId = itemId, category = categoryId)
+
+    /**
+     * A new household category called [name] with [emoji], placed before "Other", and [itemId] put in it.
+     * Throws [IllegalArgumentException] with a sentence to show when the name or emoji won't do.
+     */
+    fun addCategoryChanges(household: Household, itemId: String, name: String, emoji: String): List<Change> {
+        val all = CategoryList.list(household)
+        val clean = CategoryList.requireName(all, name)
+        val def = StoreCategoryDef(CategoryList.newId(all, clean), clean, CategoryList.requireEmoji(emoji.ifBlank { "🏷️" }))
+        val other = all.indexOfFirst { it.id == io.github.wellnoted.batchwise.core.inventory.StoreCategory.OTHER.id }
+        return listOf(Change.UpsertStoreCategory(def, other.takeIf { it >= 0 }), setCategory(itemId, def.id))
     }
 
     /** Kinds of food used a whole one at a time: these stay counted even when the pack says its weight. */
