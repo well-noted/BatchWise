@@ -60,6 +60,42 @@ class ShelfLifeTest {
     }
 
     @Test
+    fun openedOrLowWithoutAnOpenedDateCountsFromWhenItWasStored() {
+        val assumed = "opened (date assumed from when it was stored)"
+        // The live examples: opened with no date, or a nearly-empty jar or carton.
+        val capped = listOf(
+            Triple("Planet Oat oat milk", StorageLocation.FRIDGE, StockLevel.OPENED) to "2026-10-27",
+            Triple("Sushi rice", StorageLocation.PANTRY, StockLevel.OPENED) to "2027-04-18",
+            Triple("Hot honey pizza sauce", StorageLocation.PANTRY, StockLevel.OPENED) to "2026-12-19",
+            Triple("Marinara", StorageLocation.PANTRY, StockLevel.LOW) to "2026-11-03", // unclassified, so the generic food kind's 14 open days
+            Triple("Orange juice", StorageLocation.FRIDGE, StockLevel.LOW) to "2026-10-27",
+        )
+        for ((spec, date) in capped) {
+            val (name, where, level) = spec
+            val by = ShelfLife.useBy(item(name, where).copy(level = level), null)
+            assertEquals(date, by.date, name)
+            // Oat milk keeps 7 days sealed or open, so the cap changes nothing and the basis stays the place.
+            assertEquals(if (name.endsWith("oat milk")) "fridge" else assumed, by.basis, name)
+        }
+        // Whatever the kind, an open item never lasts longer than the same item sealed.
+        for (name in listOf("Bread flour", "Minced garlic in water", "Tassos garlic and jalapeno olives")) {
+            val sealed = ShelfLife.useBy(item(name, StorageLocation.PANTRY), null)
+            val open = ShelfLife.useBy(item(name, StorageLocation.PANTRY).copy(level = StockLevel.OPENED), null)
+            assertTrue(open.date!! <= sealed.date!!, name)
+        }
+        // A real opened date beats the assumption; sealed and out are untouched; the freezer never applies it.
+        val real = ShelfLife.useBy(item("Hot honey pizza sauce", StorageLocation.PANTRY).copy(level = StockLevel.OPENED, opened = "2026-10-22"), null)
+        assertEquals("opened", real.basis)
+        assertEquals("2026-12-21", real.date)
+        assertEquals("fridge", ShelfLife.useBy(item("Oat milk", StorageLocation.FRIDGE), null).basis)
+        assertEquals("fridge", ShelfLife.useBy(item("Oat milk", StorageLocation.FRIDGE).copy(level = StockLevel.OUT), null).basis)
+        assertEquals("freezer", ShelfLife.useBy(item("Oat milk", StorageLocation.FREEZER).copy(level = StockLevel.OPENED), null).basis)
+        // Stored later than added: the storing date is the one that counts.
+        val moved = item("Oat milk", StorageLocation.FRIDGE).copy(level = StockLevel.OPENED, storedOn = "2026-10-24")
+        assertEquals("2026-10-31", ShelfLife.useBy(moved, null).date)
+    }
+
+    @Test
     fun aGivenDateWinsAndAFoodsOwnDaysBeatTheTable() {
         val printed = item("Milk", StorageLocation.FRIDGE).copy(expires = "2026-11-02")
         assertEquals(UseBy("2026-11-02", false, "given", ShelfCategory.MILK), ShelfLife.useBy(printed, null))
