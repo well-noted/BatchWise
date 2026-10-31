@@ -2,6 +2,13 @@ package io.github.wellnoted.batchwise.data
 
 import java.io.File
 import java.io.IOException
+import io.github.wellnoted.batchwise.core.state.Change
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.security.MessageDigest
 
 /**
@@ -154,6 +161,146 @@ object PhotoSync {
         store.setPhotoPointers(serverImages)
         store.setInventoryPhotoPointers(inventoryImages)
         return run(store, imagesDir, fetch)
+    }
+
+    /** How the server answers uploads: which of some hashes it lacks, and taking the bytes of one. Both throw an [IOException] when they can't. */
+    interface Uploader {
+        fun missing(hashes: List<String>): Set<String>
+        fun upload(sha256: String, mime: String, bytes: ByteArray)
+
+        companion object {
+            fun over(t: SyncTransport) = object : Uploader {
+                override fun missing(hashes: List<String>): Set<String> {
+                    val body = buildJsonObject { put("have", JsonArray(hashes.map(::JsonPrimitive))) }.toString()
+                    val answer = AppJson.parseToJsonElement(t.post("/images/missing", body)).jsonObject
+                    return answer["missing"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+                }
+
+                override fun upload(sha256: String, mime: String, bytes: ByteArray) {
+                    t.putBytes("/images/$sha256", mime, bytes)
+                }
+            }
+        }
+    }
+
+    /** What [shareLocal] did. [left] is how many photos still have to go (not yet tried, or failed). */
+    class ShareResult(val shared: Int, val uploaded: Int, val skipped: Int, val failed: Int, val left: Int, val reason: String? = null) {
+        /** One plain line, or blank when there was nothing to say. */
+        fun describe(): String {
+            val parts = buildList {
+                if (shared > 0) add(if (shared == 1) "1 photo shared" else "$shared photos shared")
+                if (skipped > 0) add("$skipped can't be shared (not a JPEG, PNG or WebP under 8 MB)")
+                if (failed > 0) add("sharing stopped" + (reason?.let { ": $it" } ?: ""))
+                if (left > 0 && (shared > 0 || failed > 0)) add("$left to go")
+            }
+            return parts.joinToString(", ")
+        }
+    }
+
+    /** The server's own limit, unless it was set lower (it then refuses with 413 and that photo is left alone). */
+    const val MAX_PHOTO_BYTES = 8 * 1024 * 1024
+    private const val MISSING_CHUNK = 1000
+    private const val POINTER_CHUNK = 200
+    private const val HASH_PREFIX = "photo-hash:"
+
+    /**
+     * Sends the recipe photos that exist only on this phone up to the server, then points the
+     * recipes at them with [Change.SetRecipeImage] changes (left in the outbox for the sync to push).
+     *
+     * These are the photos [run] never touches: one picked or taken in the app, one copied in by
+     * an import, a chat photo, a photo from a web page or a recipe file. A recipe is left out
+     * when the server's photo for it hasn't been downloaded yet (that one wins and replaces the
+     * local file) and when the server already has this very photo. The server is asked which
+     * hashes it lacks, so the same photo is never sent twice, and a pointer is only committed once
+     * the bytes are on the server. The work stops after [budgetMs] and the next sync carries on;
+     * what a photo hashed to is remembered per file, so nothing is read twice. Nothing is deleted.
+     */
+    fun shareLocal(store: Store, uploader: Uploader, budgetMs: Long, nowMs: () -> Long = System::currentTimeMillis): ShareResult {
+        val start = nowMs()
+        val pointers = store.photoPointers()
+        val applied = store.photoApplied()
+        var skipped = 0
+        fun outOfTime() = nowMs() - start > budgetMs
+
+        class Local(val id: String, val file: File, val sha: String, val mime: String)
+        val queue = mutableListOf<Local>()
+        var unexamined = 0
+        for (r in store.summaries()) {
+            val path = r.imagePath ?: continue
+            if (isServerFile(path)) continue
+            val pointer = pointers[r.id]
+            if (pointer != null && applied[r.id] != pointer) continue
+            val file = File(path)
+            if (!file.isFile) continue
+            val key = "${file.path}|${file.length()}|${file.lastModified()}"
+            val cached = store.meta(HASH_PREFIX + r.id)?.takeIf { it.startsWith("$key|") }?.removePrefix("$key|")
+            // Only reading a file takes time worth budgeting; a remembered hash is free.
+            if (cached == null && outOfTime()) { unexamined++; continue }
+            val verdict = cached ?: judge(file).also { store.setMeta(HASH_PREFIX + r.id, "$key|$it") }
+            when {
+                verdict.startsWith("bad:") -> skipped++
+                verdict.substringBefore(':') == pointer -> Unit
+                else -> queue += Local(r.id, file, verdict.substringBefore(':'), verdict.substringAfter(':'))
+            }
+        }
+        if (queue.isEmpty()) return ShareResult(0, 0, skipped, 0, unexamined)
+
+        val absent = hashSetOf<String>()
+        try {
+            queue.map { it.sha }.distinct().chunked(MISSING_CHUNK).forEach { absent += uploader.missing(it) }
+        } catch (e: IOException) {
+            return ShareResult(0, 0, skipped, 1, queue.size + unexamined, e.message ?: "couldn't reach the server")
+        }
+
+        val ready = mutableListOf<Local>()
+        val onServer = hashSetOf<String>()
+        var uploaded = 0
+        var rejected = 0
+        var failed = 0
+        var reason: String? = null
+        for (l in queue) {
+            if (l.sha in absent && l.sha !in onServer) {
+                if (outOfTime()) break
+                try {
+                    uploader.upload(l.sha, l.mime, l.file.readBytes())
+                    onServer += l.sha
+                    uploaded++
+                } catch (e: SyncHttpException) {
+                    if (e.code in setOf(400, 413, 415, 422)) {
+                        // The server will not take this one as it is: remember that and move on.
+                        store.setMeta(HASH_PREFIX + l.id, "${l.file.path}|${l.file.length()}|${l.file.lastModified()}|bad:${e.code}")
+                        skipped++
+                        rejected++
+                        continue
+                    }
+                    failed++
+                    reason = e.message ?: "HTTP ${e.code}"
+                    break
+                } catch (e: IOException) {
+                    failed++
+                    reason = e.message ?: "couldn't reach the server"
+                    break
+                }
+            }
+            ready += l
+        }
+
+        var shared = 0
+        for (group in ready.chunked(POINTER_CHUNK)) {
+            store.commit(if (group.size == 1) "Share a recipe photo" else "Share ${group.size} recipe photos", group.map { Change.SetRecipeImage(it.id, it.sha) })
+            // The file here is these very bytes, so there is nothing to download for the pointer.
+            group.forEach { store.setPhotoApplied(it.id, it.sha) }
+            shared += group.size
+        }
+        return ShareResult(shared, uploaded, skipped, failed, queue.size - ready.size - rejected + unexamined, reason)
+    }
+
+    /** "<sha256>:<mime>" for a photo the server would take, or "bad:<why>". */
+    private fun judge(file: File): String {
+        if (file.length() > MAX_PHOTO_BYTES) return "bad:size"
+        val bytes = try { file.readBytes() } catch (e: IOException) { return "bad:unreadable" }
+        val mime = when (extensionOf(bytes)) { "jpg" -> "image/jpeg"; "png" -> "image/png"; "webp" -> "image/webp"; else -> return "bad:type" }
+        return "${sha256(bytes)}:$mime"
     }
 
     private fun deleteIfUnused(store: Store, path: String) {

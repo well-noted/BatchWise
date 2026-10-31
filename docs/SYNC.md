@@ -74,6 +74,35 @@ one that ran a build that ignored it) never sees that event again. It checks
 with `GET /api/sync/photos`, which returns `{ seq, recipeImages }`, the same map
 as the snapshot's without the household, and downloads what differs.
 
+### Photos that only one phone has
+
+A photo is shared only when two things happen: its bytes are on the server (`PUT /api/images/{sha256}`) and a
+`set_recipe_image` change points the recipe at it. A phone that picks or takes a recipe photo, imports recipes with
+pictures from another app's export, adds a chat photo or imports a web page or recipe file keeps the file in its own
+images folder (named `<recipe id>.jpg`, `<recipe id>-<time>.jpg`, `chat-…`). Builds before this change stopped there:
+the file was never uploaded and no pointer was written, so no other phone could ever show it.
+
+After every sync the phone now (`PhotoSync.shareLocal`):
+
+1. Looks at each recipe whose photo is a file of its own (not `server-<sha256>.<ext>`). A recipe is left alone when the
+   server's photo for it has not been downloaded yet (the server's wins), when the server already points at this very
+   photo, or when the file isn't a JPEG, PNG or WebP of at most 8 MiB (remembered, never retried, never deleted).
+   Each file's hash is remembered by path, size and modification time, so nothing is read twice.
+2. Asks `POST /api/images/missing` which of the hashes the server lacks, and uploads only those, each once.
+3. Commits one `set_recipe_image` change per photo (in groups of 200) **after** its bytes are on the server, and pushes
+   them in the same sync. The phone marks the hash as already downloaded, because the local file holds those bytes.
+
+It stops after about two minutes and carries on at the next sync, so a library of thousands uploads over a few syncs. An
+unreachable server, or any upload that fails, leaves the rest for the next sync. Nothing is deleted on either side. The
+sync screen's Photos line says how many were shared and how many are left. "Check photos now" does the same.
+
+This is also how photos that predate the fix reach the server: the phone that holds them uploads them the first time it
+syncs after the update, with nothing for the person to do. Other phones then download them through the usual pointers
+(`GET /api/sync/photos` on first sync after an update, or the feed).
+
+For recipes imported from another app's export, the server can also fill the pictures in from the export folder itself:
+see `backfill_recipe_photos` in [SERVER.md](SERVER.md#back-filling-imported-recipe-pictures).
+
 ## Inventory photos
 
 `data.inventoryImages` maps `item:<inventory id>` or `food:<food id>` to a photo's

@@ -69,7 +69,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
             store.meta(SyncClient.META_URL).orEmpty(), syncConfigured(), SyncClient.deviceId(store),
             store.meta(SyncClient.META_LAST_SEQ), store.outboxSize(),
             store.meta(SyncClient.META_REPORT)?.let { runCatching { AppJson.decodeFromString(SyncReport.serializer(), it) }.getOrNull() },
-            SyncClient.warnings(store), SyncClient.photoStatus(store),
+            SyncClient.warnings(store), listOfNotNull(SyncClient.photoStatus(store), SyncClient.shareStatus(store)).joinToString(". ").ifBlank { null },
         )
     }
     var note by remember { mutableStateOf<String?>(null) }
