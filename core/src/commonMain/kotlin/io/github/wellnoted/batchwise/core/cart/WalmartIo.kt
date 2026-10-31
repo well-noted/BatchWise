@@ -38,6 +38,9 @@ object WalmartIoItems {
         val availableOnline: Boolean? = null,
         val productUrl: String? = null,
         @SerialName("productTrackingUrl") val trackingUrl: String? = null,
+        val thumbnailImage: String? = null,
+        val mediumImage: String? = null,
+        val largeImage: String? = null,
     )
 
     @Serializable
@@ -68,6 +71,7 @@ object WalmartIoItems {
             unitPriceCents = unit?.first,
             unitPriceUnit = unit?.second,
             storeBrand = StoreBrands.isStoreBrand(storeId, brandName, title),
+            imageUrl = (mediumImage ?: largeImage ?: thumbnailImage)?.trim()?.takeIf { it.startsWith("https://") },
         )
     }
 }

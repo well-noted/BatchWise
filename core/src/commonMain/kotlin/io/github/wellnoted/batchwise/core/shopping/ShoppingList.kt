@@ -101,6 +101,8 @@ data class Product(
     val priceSeen: String? = null,
     /** Where it came from: "receipt", "price tag", "shelf", "api" or "manual". */
     val priceSource: String? = null,
+    /** The retailer's picture of this product (an https link), kept as a reference; the picture itself is cached on the server. */
+    val imageUrl: String? = null,
 )
 
 @Serializable

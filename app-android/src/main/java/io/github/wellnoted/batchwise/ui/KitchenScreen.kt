@@ -562,7 +562,7 @@ private fun UseByDot(r: Kitchen.Row) {
 @Composable
 private fun ItemPicture(r: Kitchen.Row, modifier: Modifier) {
     val path = r.imagePath
-    val pack = path != null && java.io.File(path).parentFile?.name == "products"
+    val pack = r.picture == Kitchen.Picture.PACK
     androidx.compose.material3.Surface(
         modifier, color = if (pack) Color.White else if (path != null) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.secondaryContainer,
     ) {
@@ -570,6 +570,7 @@ private fun ItemPicture(r: Kitchen.Row, modifier: Modifier) {
             java.io.File(path), null, Modifier.fillMaxSize().then(if (pack) Modifier.padding(8.dp) else Modifier),
             contentScale = if (pack) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
         )
+        // No photo of any kind: the category tile. Hook: when StoreCategory lands, pick the icon with StoreCategories.of(...) instead of the shelf kind.
         else Box(contentAlignment = Alignment.Center) {
             Text(r.emoji, fontSize = androidx.compose.ui.unit.TextUnit(44f, androidx.compose.ui.unit.TextUnitType.Sp))
         }

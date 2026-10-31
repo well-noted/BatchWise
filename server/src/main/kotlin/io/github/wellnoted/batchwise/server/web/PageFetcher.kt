@@ -25,7 +25,7 @@ class FetchRefusedException(message: String) : RuntimeException(message)
  * tailnet, or the server itself. Every hop, redirects included, is resolved
  * and checked against private, loopback, link-local and CGNAT ranges.
  */
-class PageFetcher(
+open class PageFetcher(
     private val allowPrivate: Boolean = false,
     private val maxBytes: Int = 5 * 1024 * 1024,
     private val maxRedirects: Int = 5,
@@ -40,7 +40,7 @@ class PageFetcher(
         get(url, "text/html,application/xhtml+xml", maxBytes, "page").decodeToString()
 
     /** A picture from [url], at most [limit] bytes. Same address checks as a page, redirects included. */
-    suspend fun fetchImage(url: String, limit: Int): ByteArray =
+    open suspend fun fetchImage(url: String, limit: Int): ByteArray =
         get(url, "image/jpeg,image/png,image/webp", limit, "image")
 
     private suspend fun get(url: String, accept: String, limit: Int, what: String): ByteArray {

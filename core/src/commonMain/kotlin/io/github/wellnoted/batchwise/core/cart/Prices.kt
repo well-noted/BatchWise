@@ -20,6 +20,8 @@ data class ProductQuote(
     val unitPriceUnit: UnitPriceUnit? = null,
     /** True for the store's own label (Great Value, Marketside, …). */
     val storeBrand: Boolean = false,
+    /** An https link to the retailer's picture of the product, when its API gives one. */
+    val imageUrl: String? = null,
 )
 
 /** The units stores quote shelf unit prices in. */
