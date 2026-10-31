@@ -200,13 +200,10 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         ).map { w ->
             // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
             val servings = w.entries.sumOf { e -> e.attendees.first { it.personId == w.personId }.servings }
-            val parts = w.portions.map { ap ->
-                PersonPortions(w.personId, ap.solution, ap.attendee.servings.roundToInt().coerceAtLeast(1), ap.attendee.servings, ap.attendee.amounts)
-            }
-            PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, parts, if (fresh) w.entries.firstOrNull()?.date else null)
+            PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, w.parts, if (fresh) w.entries.firstOrNull()?.date else null)
         }
     } else {
-        portions?.portions.orEmpty().map { PersonWeek(it.attendee.personId, emptyList(), 1, it) }
+        io.github.wellnoted.batchwise.core.household.RecipeWeek.unplanned(portions?.portions.orEmpty()).map { PersonWeek(it.personId, it.days, 1, it.shown, it.parts) }
     }
     val foods = resolved.lines.mapNotNull { it.food }
     return DetailModel(
@@ -506,7 +503,7 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
-                val withPortions = m.week.filter { it.portion != null }
+                val withPortions = m.week.filter { it.portion != null && it.parts.isNotEmpty() }
                 if (withPortions.isNotEmpty()) {
                     val plan = BatchPlan.of(withPortions.flatMap { it.parts }, precise)
                     val fresh = m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH

@@ -106,3 +106,18 @@ class RecipeWeekTest {
         assertEquals(kcal(plain.portions(other)!!.portions.single()), kcal(w.shown!!), 1e-9)
     }
 }
+
+/** A recipe not planned this week still has a portion per person, and every such row can be made into a batch plan. */
+class RecipeWeekUnplannedTest {
+    @Test
+    fun everyRowWithAPortionHasPartsToPlan() {
+        val egg = Fixtures.bowl
+        val household = Household(people = listOf(Person("thomas", "Thomas", kcalOverride = 2200.0)))
+        val calc = PlanCalculator(household, { egg.takeIf { r -> r.id == it } }, Fixtures.catalog)
+        val preview = calc.portions(PlanEntry("preview", "2026-10-26", "dinner", MealSource.FromRecipe(egg.id), listOf(Attendee("thomas"))))!!
+        val rows = RecipeWeek.unplanned(preview.portions)
+        assertTrue(rows.all { it.shown != null && it.parts.isNotEmpty() })
+        val plan = io.github.wellnoted.batchwise.core.scaling.BatchPlan.of(rows.flatMap { it.parts })
+        assertEquals(1, plan.containerCount)
+    }
+}
