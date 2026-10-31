@@ -106,3 +106,50 @@ class RecipeWeekTest {
         assertEquals(kcal(plain.portions(other)!!.portions.single()), kcal(w.shown!!), 1e-9)
     }
 }
+
+/** A recipe not planned this week still has a portion per person, and every such row can be made into a batch plan. */
+class RecipeWeekUnplannedTest {
+    @Test
+    fun everyRowWithAPortionHasPartsToPlan() {
+        val egg = Fixtures.bowl
+        val household = Household(people = listOf(Person("thomas", "Thomas", kcalOverride = 2200.0)))
+        val calc = PlanCalculator(household, { egg.takeIf { r -> r.id == it } }, Fixtures.catalog)
+        val preview = calc.portions(PlanEntry("preview", "2026-10-26", "dinner", MealSource.FromRecipe(egg.id), listOf(Attendee("thomas"))))!!
+        val rows = RecipeWeek.unplanned(preview.portions)
+        assertTrue(rows.all { it.shown != null && it.parts.isNotEmpty() })
+        val plan = io.github.wellnoted.batchwise.core.scaling.BatchPlan.of(rows.flatMap { it.parts })
+        assertEquals(1, plan.containerCount)
+    }
+}
+
+/** The plan changing under an open recipe screen: every state it passes through can be made into a batch plan, or has nothing to plan. */
+class RecipeWeekTransitionTest {
+    private val household = Household(people = listOf(Person("thomas", "Thomas", kcalOverride = 2200.0)))
+    private val other = Fixtures.bowl.copy(id = "other", title = "Other bowl")
+    private val calc = PlanCalculator(household, { id -> listOf(Fixtures.bowl, other).firstOrNull { it.id == id } }, Fixtures.catalog)
+
+    private fun entry(id: String, recipe: String) =
+        PlanEntry(id, "2026-10-26", "dinner", MealSource.FromRecipe(recipe), listOf(Attendee("thomas")))
+
+    /** What the screen does for [recipe]: this week's entries of it, else the unplanned preview. */
+    private fun screen(recipe: String, plan: List<PlanEntry>): List<WeekPortions> {
+        val planned = plan.filter { (it.source as MealSource.FromRecipe).recipeId == recipe }
+        val rows = if (planned.isNotEmpty()) RecipeWeek.of(planned, listOf("thomas"), planned.first(), true, calc, calc)
+        else RecipeWeek.unplanned(calc.portions(entry("preview", recipe))!!.portions)
+        rows.filter { it.shown != null }.also { with ->
+            if (with.isNotEmpty()) assertTrue(io.github.wellnoted.batchwise.core.scaling.BatchPlan.of(with.flatMap { it.parts }).containerCount > 0)
+        }
+        assertTrue(rows.all { it.shown == null || it.parts.isNotEmpty() })
+        return rows
+    }
+
+    @Test
+    fun addingAnEntryAndSwappingItNeverLeavesARowWithoutParts() {
+        assertEquals(1, screen("bowl", emptyList()).size, "before: not planned")
+        val added = listOf(entry("e1", "bowl"))
+        assertEquals(1, screen("bowl", added).size, "after the entry is added")
+        val swapped = listOf(entry("e1", "other"))
+        assertEquals(1, screen("bowl", swapped).size, "the old recipe's screen after the swap is unplanned again")
+        assertEquals(1, screen("other", swapped).size, "the new recipe's screen")
+    }
+}

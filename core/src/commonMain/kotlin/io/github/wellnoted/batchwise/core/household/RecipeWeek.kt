@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.core.household
 
+import io.github.wellnoted.batchwise.core.scaling.PersonPortions
+import kotlin.math.roundToInt
+
 /** One person's planned meals of a recipe and the portion each is, as the recipe screen shows them. */
 class WeekPortions(
     val personId: String,
@@ -12,6 +15,11 @@ class WeekPortions(
 ) {
     /** The portion the calories and the ingredient list lead with. */
     val shown: AttendeePortion? get() = portions.firstOrNull()
+
+    /** [portions] as what a batch plan sums. Never empty when [shown] isn't, so a row with a portion can always be planned. */
+    val parts: List<PersonPortions> get() = portions.map { ap ->
+        PersonPortions(personId, ap.solution, ap.attendee.servings.roundToInt().coerceAtLeast(1), ap.attendee.servings, ap.attendee.amounts)
+    }
 }
 
 /**
@@ -21,6 +29,10 @@ class WeekPortions(
  * ingredient amounts and its fixed share.
  */
 object RecipeWeek {
+    /** A recipe that isn't planned this week: one portion each, as it would be sized for the occasion. */
+    fun unplanned(portions: List<AttendeePortion>): List<WeekPortions> =
+        portions.map { WeekPortions(it.attendee.personId, emptyList(), emptyList(), listOf(it)) }
+
     /**
      * [planned] is this recipe's meals for the week. [viewed] is the meal the
      * screen was opened on, if any.
