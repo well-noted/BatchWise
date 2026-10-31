@@ -350,6 +350,8 @@ class BatchWiseService(
     /** Live product search by store id. Empty unless credentials are configured (e.g. Walmart.io). */
     val priceProviders: Map<String, PriceProvider> = emptyMap(),
     private val clock: Clock = Clock.systemUTC(),
+    /** The zone to use until the household sets its own; Main passes the server's own; a container's is UTC. */
+    private val serverZone: java.time.ZoneId = java.time.ZoneOffset.UTC,
     /** Where [usda] was expected, for the warning when it's missing. */
     private val foodsDbPath: java.nio.file.Path? = null,
     /** Barcode lookups (Open Food Facts), or null when they're off. */
@@ -360,14 +362,20 @@ class BatchWiseService(
 
     private fun now() = clock.instant().toString()
 
-    /** Today on the server's clock, for stamping inventory dates. */
-    fun today(): IsoDate = java.time.LocalDate.now(clock).toString()
+    /**
+     * The household's time zone: the one it set, else the server's own zone, else UTC. Every "today" and "now"
+     * that stamps or compares a household date goes through here, never the JVM default or UTC directly.
+     */
+    fun zone(): java.time.ZoneId = HouseholdTime.zone(snapshot.data.household.timeZone, serverZone)
 
-    /** The time now on the server's clock, to the minute (`2026-10-26T20:00`), for thaw times. */
+    /** Today in the household's zone, for stamping inventory dates. */
+    fun today(): IsoDate = HouseholdTime.today(clock, zone())
+
     /** Now, to the second, for files that say when they were written. */
     fun nowSecond(): String = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
 
-    fun nowMinute(): String = java.time.LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MINUTES).toString().take(16)
+    /** The household's local time now, to the minute (`2026-10-26T20:00`), for thaw times. */
+    fun nowMinute(): String = HouseholdTime.nowMinute(clock, zone())
 
     // ---- Writes ----
 
@@ -1040,7 +1048,7 @@ class BatchWiseService(
                     packageQuantity = p.packageQuantity ?: existing?.packageQuantity ?: Quantity(1.0, MeasureUnit.ITEM),
                     sku = p.sku ?: existing?.sku,
                     priceCents = p.priceCents,
-                    priceSeen = p.seen ?: java.time.LocalDate.now(clock).toString(),
+                    priceSeen = p.seen ?: today(),
                     priceSource = p.source,
                 ),
             )
@@ -1067,6 +1075,14 @@ class BatchWiseService(
         if (clean == snapshot.data.household.dislikes) return clean to null
         val summary = if (clean.isEmpty()) "Clear dislikes" else "Set dislikes: ${clean.joinToString()}"
         return clean to submit(principal, summary, listOf(Change.SetDislikes(clean)))
+    }
+
+    /** Sets (or with null clears) the household's time zone, an IANA id like America/Phoenix. Null result when unchanged. */
+    suspend fun setTimeZone(principal: Principal, zone: String?): Pair<String?, SubmitResult?> {
+        val id = zone?.trim()?.takeIf { it.isNotEmpty() }
+        if (id != null) require(HouseholdTime.valid(id)) { "'$id' is not a time zone id; use an IANA name like America/Phoenix" }
+        if (id == snapshot.data.household.timeZone) return id to null
+        return id to submit(principal, if (id == null) "Use the server's time zone" else "Set time zone: $id", listOf(Change.SetTimeZone(id)))
     }
 
     /** Says ingredient names aren't food (foil, skewers), so they're never queued for matching. */

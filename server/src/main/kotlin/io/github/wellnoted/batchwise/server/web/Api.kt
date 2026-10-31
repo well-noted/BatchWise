@@ -489,7 +489,7 @@ fun Application.batchWiseModule(
                 val q = call.request.queryParameters
                 val people = q["people"].orEmpty().split(',').filter { it.isNotBlank() }
                 require(people.isNotEmpty()) { "people=id1,id2 is required" }
-                val (ep, problems) = service.portions(call.parameters["id"]!!, people, q["date"] ?: today(), q["occasion"] ?: "dinner")
+                val (ep, problems) = service.portions(call.parameters["id"]!!, people, q["date"] ?: service.today(), q["occasion"] ?: "dinner")
                 call.respondJson(HttpStatusCode.OK, buildJsonObject {
                     put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
                     put("problems", problems.joinToString("; ") { it.describe() })
@@ -518,7 +518,7 @@ fun Application.batchWiseModule(
                 val q = call.request.queryParameters
                 // One serving = the household's combined dinner, unless the caller says otherwise.
                 val servingKcal = q["servingKcal"]?.toDoubleOrNull()
-                    ?: service.snapshot.data.household.memberOccasionKcal(today())
+                    ?: service.snapshot.data.household.memberOccasionKcal(service.today())
                     ?: 660.0
                 val importer = AppExportImporter(AppExportOptions(servingKcal = servingKcal))
                 val recipes = mutableListOf<Recipe>()
@@ -597,7 +597,7 @@ fun Application.batchWiseModule(
             get("/plan") {
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
-                call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: today(), q["to"] ?: q["from"] ?: today()), ListSerializer(PlanEntry.serializer()))
+                call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: service.today(), q["to"] ?: q["from"] ?: service.today()), ListSerializer(PlanEntry.serializer()))
             }
             post("/plan/generate") {
                 call.respondJson(HttpStatusCode.OK, service.createPlan(call.principal, call.receiveJson(CreatePlanBody.serializer())))
@@ -745,7 +745,7 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.LISTS)
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
-                val from = q["from"] ?: today()
+                val from = q["from"] ?: service.today()
                 val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false")
                 call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
             }
@@ -767,7 +767,7 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.LISTS)
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
-                val from = q["from"] ?: today()
+                val from = q["from"] ?: service.today()
                 val to = q["to"] ?: from
                 if (q["reset"] == "true") service.resetCartPushes(from, to)
                 when (val h = service.walmartLinks(call.principal, from, to, onlyNew = q["onlyNew"] != "false", markPushed = q["markPushed"] != "false")) {
@@ -844,8 +844,6 @@ private fun missingImages(images: ImageStore, have: List<String>, max: Int): Ima
 private fun requireAdmin(p: Principal) {
     if (!p.admin) throw ForbiddenException("this needs a household device token")
 }
-
-fun today(): String = java.time.LocalDate.now().toString()
 
 suspend fun <T> ApplicationCall.respondJson(status: HttpStatusCode, value: T, serializer: KSerializer<T>) =
     respondText(ApiJson.encodeToString(serializer, value), ContentType.Application.Json, status)

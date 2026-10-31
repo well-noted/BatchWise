@@ -137,7 +137,6 @@ import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import io.github.wellnoted.batchwise.server.web.principal
-import io.github.wellnoted.batchwise.server.web.today
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -599,6 +598,22 @@ object BatchWiseMcp {
                     }
                     putJsonArray("stores") { h.stores.forEach { s -> addJsonObject { put("id", s.id); put("name", s.name) } } }
                     putJsonArray("dislikes") { h.dislikes.forEach { add(JsonPrimitive(it)) } }
+                    put("timeZone", h.timeZone?.let { JsonPrimitive(it) } ?: JsonNull)
+                    put("effectiveTimeZone", service.zone().id); put("today", service.today())
+                }
+            },
+            ToolDef(
+                "set_time_zone",
+                "Set the household's time zone (an IANA id such as America/Phoenix), which decides what 'today' is for everything the server stamps: purchase dates, moves, use-by countdowns. " +
+                    "Set it once, when the user tells you where they live; the server runs on UTC otherwise, so after the local evening dates come out a day ahead. Pass an empty zone to go back to the server's own. Existing dates are never changed.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("zone", "string", "IANA time zone id, e.g. America/Phoenix, or empty for the server's zone") },
+                required = listOf("zone"),
+            ) { a ->
+                val (zone, result) = service.setTimeZone(p, a.strOrNull("zone"))
+                buildJsonObject {
+                    put("timeZone", zone?.let { JsonPrimitive(it) } ?: JsonNull)
+                    result?.let { put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), it)) } ?: put("status", "unchanged")
                 }
             },
             ToolDef(
@@ -748,7 +763,7 @@ object BatchWiseMcp {
                     }
                     val people = a.strings("people")
                     if (people.isNotEmpty()) {
-                        val (ep, problems) = service.portions(recipe.id, people, a.strOrNull("date") ?: today(), a.strOrNull("occasion") ?: "dinner")
+                        val (ep, problems) = service.portions(recipe.id, people, a.strOrNull("date") ?: service.today(), a.strOrNull("occasion") ?: "dinner")
                         put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
                         if (problems.isNotEmpty()) put("problems", problems.joinToString("; ") { it.describe() })
                     }

@@ -911,6 +911,16 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = listOf(SetDislikes(before.data.household.dislikes))
     }
 
+    /** Sets the household's time zone (an IANA id), or with null goes back to the server's. Changes no stored date. */
+    @Serializable @SerialName("set_time_zone")
+    data class SetTimeZone(val zone: String?) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = if (zone == null) "Use the server's time zone" else "Set time zone: $zone"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(timeZone = zone)))
+        override fun keys(before: Snapshot) = setOf("timeZone")
+        override fun inverse(before: Snapshot) = listOf(SetTimeZone(before.data.household.timeZone))
+    }
+
     /**
      * Adds a storage area, or renames one (its id, and so where its items sit, stays the same). The first
      * change to a household that still uses the built-in four writes them out with it, under their fixed ids.
