@@ -107,6 +107,47 @@ class RecipeWeekTest {
     }
 }
 
+/** A quarter-recipe snack for two household people and two guests: the recipe screen counts all four. */
+class RecipeWeekGuestsTest {
+    private val household = Household(people = listOf(
+        Person("thomas", "Thomas", kcalOverride = 2200.0),
+        Person("ande", "Ande", kcalOverride = 2200.0),
+        Person.quickGuest("fox", "Fox", io.github.wellnoted.batchwise.core.people.Sex.FEMALE, 165.0, 60.0),
+        Person.quickGuest("panda", "Panda", io.github.wellnoted.batchwise.core.people.Sex.MALE, 178.0, 75.0),
+    ))
+    private val calc = PlanCalculator(household, { Fixtures.bowl.takeIf { r -> r.id == it } }, Fixtures.catalog)
+    private val entry = PlanEntry(
+        "e1", "2026-10-31", "snack2", MealSource.FromRecipe(Fixtures.bowl.id),
+        listOf("thomas", "ande", "fox", "panda").map { Attendee(it, share = 0.25) },
+    )
+    private val members = listOf("thomas", "ande")
+
+    @Test
+    fun everyoneEatingIsAllMembersThenGuestsInPlanOrder() {
+        assertEquals(listOf("thomas", "ande", "fox", "panda"), RecipeWeek.eating(members, listOf(entry)))
+        assertEquals(members, RecipeWeek.eating(members, emptyList()))
+    }
+
+    @Test
+    fun theHeadcountSaysHowManyAreGuests() {
+        assertEquals("1 person", RecipeWeek.headcount(1, 0))
+        assertEquals("4 people (2 guests)", RecipeWeek.headcount(4, 2))
+        assertEquals("3 people (1 guest)", RecipeWeek.headcount(3, 1))
+    }
+
+    @Test
+    fun guestsGetARowAndTheirPortionsAreInTheBatchPlan() {
+        val rows = RecipeWeek.of(listOf(entry), RecipeWeek.eating(members, listOf(entry)), entry, true, calc, calc)
+        assertEquals(listOf("thomas", "ande", "fox", "panda"), rows.map { it.personId })
+        assertTrue(rows.all { it.shown != null && it.parts.isNotEmpty() })
+        val four = io.github.wellnoted.batchwise.core.scaling.BatchPlan.of(rows.flatMap { it.parts })
+        val two = io.github.wellnoted.batchwise.core.scaling.BatchPlan.of(rows.take(2).flatMap { it.parts })
+        assertEquals(four.lines.size, two.lines.size)
+        val amount = four.lines.first { it.total != null }
+        assertTrue(amount.total!!.amount > two.lines.first { it.name == amount.name }.total!!.amount * 1.5, "the guests' share is bought and cooked too")
+    }
+}
+
 /** A recipe not planned this week still has a portion per person, and every such row can be made into a batch plan. */
 class RecipeWeekUnplannedTest {
     @Test
