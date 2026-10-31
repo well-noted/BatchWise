@@ -224,6 +224,29 @@ class InventoryToolsTest {
     }
 
     @Test
+    fun canFreezeOnlyWhereFreezingIsSensible() {
+        val s = seeded()
+        fun status(name: String, location: StorageLocation = StorageLocation.FRIDGE) =
+            s.itemStatus(InventoryItem(name.lowercase().replace(' ', '-'), name, location = location, added = "2026-10-22"))
+        for (name in listOf("Eggs", "Sour cream", "Bread flour", "Active dry yeast", "Baking powder", "Brown beech mushrooms", "Planet Oat oat milk", "Baby carrots", "Kimchi", "Sam Adams Lager")) {
+            assertEquals(false, status(name).canFreeze, name)
+        }
+        for (name in listOf("Chicken thighs", "Ground turkey", "Salmon fillet", "Sliced bread", "Fresh blueberries", "Unsalted butter")) {
+            assertEquals(true, status(name).canFreeze, name)
+        }
+        // Already frozen: nothing to suggest.
+        assertEquals(false, status("Chicken thighs", StorageLocation.FREEZER).canFreeze)
+        // Honey and gin don't spoil: no date, but "ok" rather than "unknown".
+        for (name in listOf("Honey", "Bombay Sapphire gin")) {
+            val st = status(name, StorageLocation.PANTRY)
+            assertNull(st.useBy, name)
+            assertEquals("keeps", st.basis, name)
+            assertEquals("ok", st.freshness, name)
+            assertEquals(false, st.canFreeze, name)
+        }
+    }
+
+    @Test
     fun purchasesAndBarcodes() {
         val s = seeded()
         withServer(s) { call, get, post ->

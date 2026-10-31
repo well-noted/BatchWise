@@ -585,17 +585,23 @@ can), which is how counts offset recipe needs measured in grams.
 
 **Dates nobody types.** The app stamps `added` (bought or cooked),
 `opened` and `storedOn` (frozen or thawed). The use-by is estimated from the
-kind of food (leafy greens, raw poultry, canned, dry goods, leftovers, about
-30 kinds with cautious keeping days for the pantry, fridge and freezer and
-once opened), counted from when the item went where it is, so freezing
+kind of food (leafy greens, raw poultry, canned, flour, wine, plant milk,
+leftovers, about 45 kinds with cautious keeping days for the pantry, fridge
+and freezer and once opened; where each figure comes from, and which are only
+judgment, is in [SHELF_LIFE_SOURCES.md](SHELF_LIFE_SOURCES.md)), counted from when the item went where it is, so freezing
 restarts the clock. A date printed on the pack or given by a person
 (`expires`) wins, then the food's own fridge and freezer days, then a
 leftover's recipe storage. An agent can store its own estimate with
 `estimated=true`. Each view says how the date was reached: `basis` is
-`given`, `estimate`, `opened`, or where it's kept, and `freshness` is
+`given`, `estimate`, `opened`, where it's kept, or `keeps`, and `freshness` is
 `past`, `soon` (within 3 days), `ok` or `unknown` (no date was ever
-recorded). A place that doesn't suit the food gets a `hint` ("Keep raw
-poultry in the fridge").
+recorded). Things that don't spoil (sugar, honey, spirits) have no `useBy`,
+`basis` `keeps` and `freshness` `ok`. A place that doesn't suit the food gets
+a `hint` ("Keep raw poultry in the fridge"), and so does an opened jar,
+carton or bottle left in the pantry that belongs in the fridge. `canFreeze` is
+true only for food that freezes well (not eggs in the shell, flour, sour
+cream, raw mushrooms, plant milk or raw vegetables) and isn't frozen yet.
+The estimates are guidance: a date read off the pack goes in with `set_use_by`.
 
 **Edits that merge.** Counts, levels, moves, use-by dates and checks are
 their own changes (`adjust_inventory`, `set_inventory_level`,

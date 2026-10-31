@@ -1103,7 +1103,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             rows.forEach { (item, useBy, days) ->
                 add(JsonObject(AppJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject + buildJsonObject {
                     useBy.date?.let { put("useBy", it) }; days?.let { put("daysLeft", it) }; put("basis", useBy.basis)
-                    put("freshness", when { days == null -> "unknown"; days < 0 -> "past"; days <= Kitchen.SOON_DAYS -> "soon"; else -> "ok" })
+                    put("freshness", when { useBy.basis == "keeps" -> "ok"; days == null -> "unknown"; days < 0 -> "past"; days <= Kitchen.SOON_DAYS -> "soon"; else -> "ok" })
                     item.personId?.let { pid -> put("personName", h?.person(pid)?.name ?: pid) }
                     val area = AreaEdits.areaOf(areas, item)
                     put("areaId", area.id); put("area", buildJsonObject { put("id", area.id); put("name", area.name) })
