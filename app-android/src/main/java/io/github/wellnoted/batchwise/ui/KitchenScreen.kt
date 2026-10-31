@@ -73,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,47 +135,26 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
     var switched by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val asList = switched ?: listByDefault ?: false
     var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
+    // The category chosen in the panel; kept while the screen is, not stored.
+    var category by rememberSaveable { mutableStateOf<String?>(null) }
+    val collapse = remember { PanelCollapse() }
     androidx.activity.compose.BackHandler(enabled = listing != null) { listing = null }
 
     ScreenScaffold(
         listing?.let { k -> sectionTitle(k) } ?: "Kitchen",
         onBack = if (listing != null) ({ listing = null }) else null,
-        actions = {
-            if (listing == null) {
-                IconButton(onClick = { switched = !asList }) {
-                    Icon(
-                        if (asList) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-                        if (asList) "Show as cards" else "Show as lists",
-                    )
-                }
-                IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
-                SyncButton()
-                // Less used: in a menu, so the bar has room for sync.
-                var more by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "More") }
-                    androidx.compose.material3.DropdownMenu(more, { more = false }) {
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("In progress: ferments and starters") }, leadingIcon = { Icon(Icons.Outlined.Science, null) },
-                            onClick = { more = false; onInProgress() },
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("Settings") }, leadingIcon = { Icon(Icons.Outlined.Settings, null) },
-                            onClick = { more = false; onSettings() },
-                        )
-                    }
-                }
-            }
-        },
+        actions = { if (listing == null) SyncButton() },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
         inbox = true,
     ) { pad ->
-        val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        if (v.isEmpty) return@ScreenScaffold EmptyState(
+        val all = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
+        if (all.isEmpty) return@ScreenScaffold EmptyState(
             "Nothing in the kitchen yet",
             "Add what's in your fridge, freezer and pantry. Counts are enough: nobody needs to weigh anything or type dates.",
             Modifier.padding(pad),
         ) { OutlinedButton(onClick = { adding = true }) { Text("Add something") } }
+        val v = remember(all, category) { all.filtered(category) }
+        val chosen = all.categories.firstOrNull { it.id == category }
 
         val actions = RowActions(
             onOpen = { open = it },
@@ -198,8 +178,10 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         val pendingFocus by FocusBus.pending.collectAsState()
         var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem?>(null) }
         LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem }?.let { target = it } }
-        LaunchedEffect(target) {
+        LaunchedEffect(target, category) {
             val t = target ?: return@LaunchedEffect
+            // The item is hidden by the chosen category: show everything, and this runs again with the item in view.
+            if (category != null && all.allRows.any { it.item.id == t.itemId } && v.allRows.none { it.item.id == t.itemId }) { category = null; return@LaunchedEffect }
             val row = sections.firstNotNullOfOrNull { (_, rows) -> rows.firstOrNull { it.item.id == t.itemId } }
             if (t.check && row != null) {
                 question = withContext(Dispatchers.IO) { KitchenCheck.questions(c.store, c.catalog, v.today, limit = 50).firstOrNull { it.itemId == t.itemId } }
@@ -218,14 +200,22 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             target = null
         }
         val shownList = listing?.let { k -> sections.firstOrNull { it.first == k } }
-        if (listing != null && shownList == null) listing = null
-        if (shownList != null) {
+        if (listing != null && shownList == null && category == null) listing = null
+        Column(Modifier.fillMaxSize().padding(pad).nestedScroll(collapse)) {
+        if (listing == null) KitchenPanel(
+            asList, { switched = it }, all.inProgress.size, onWhatToCook, onInProgress, onSettings,
+            all.chips(), category, { category = it }, collapse,
+        ) else if (chosen != null) FilterLine("${chosen.emoji} ${chosen.name}") { category = null }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        if (v.isEmpty) EmptyState("Nothing in ${chosen?.name ?: "this category"}", "No items in the kitchen are in this category.") {
+            OutlinedButton(onClick = { category = null }) { Text("Clear filter") }
+        } else if (shownList != null) {
             // The list view: every item in the section as a wide card, with its counter.
             val (key, rows) = shownList
-            LazyColumn(Modifier.fillMaxSize().padding(pad), state = listingState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = listingState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
                 items(rows, key = { it.item.id }) { ItemRow(it, v, if (key == "proc") batchActions else actions, who = key == "prepped", flashing = flashId == it.item.id) }
             }
-        } else if (asList) LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+        } else if (asList) LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
             // The list layout: every section in full, each item a wide card with its counter.
             sections.forEach { (key, rows) ->
                 item(key = key) {
@@ -245,7 +235,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                     }
                 }
             }
-        } else LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+        } else LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
             // The card view, as the Recipes screen: each section a row of picture cards, View all for the list.
             sections.forEach { (key, _) ->
                 item(key = key) {
@@ -275,15 +265,17 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                 }
             }
         }
+        }
+        }
         open?.let { r ->
-            // Follow the item through edits made in the sheet; close it when the item goes.
-            val live = sections.flatMap { it.second }.firstOrNull { it.item.id == r.item.id }
+            // Follow the item through edits made in the sheet (even ones the filter now hides); close it when the item goes.
+            val live = all.allRows.firstOrNull { it.item.id == r.item.id }
             if (live == null) {
                 open = null
                 question = null
             } else {
                 ItemSheet(
-                    live, v.today, v.areas, question?.takeIf { it.itemId == live.item.id },
+                    live, v.today, v.areas, v.categories, question?.takeIf { it.itemId == live.item.id },
                     onDismiss = { open = null; question = null },
                     onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) },
                 )
@@ -365,7 +357,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
             scrollAndFlash(listState, { sections.map { it.first } }, { k -> sections.first { it.first == k }.second.any { it.item.id == t.itemId } }) { k -> flashId = if (k == null) null else t.itemId }
             target = null
         }
-        LazyColumn(Modifier.fillMaxSize().padding(pad), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
             sections.forEach { (key, rows) ->
                 item(key = key) {
                     val n = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
@@ -388,7 +380,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
         }
         open?.let { r ->
             val live = (v.prepped + v.others.flatMap { it.rows }).firstOrNull { it.item.id == r.item.id }
-            if (live == null) open = null else ItemSheet(live, v.today, v.areas, null, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
+            if (live == null) open = null else ItemSheet(live, v.today, v.areas, v.categories, null, onDismiss = { open = null }, onCommit = { summary, changes -> scope.commit(c, summary, *changes.toTypedArray()) })
         }
     }
 }
@@ -417,7 +409,7 @@ internal val StorageLocation.title: String get() = when (this) {
 private val StorageLocation.place: String get() = if (this == StorageLocation.OTHER) "other place" else name.lowercase()
 
 /** What to call a row: a leftover by its recipe. */
-private val Kitchen.Row.label: String get() = recipeTitle ?: item.name
+internal val Kitchen.Row.label: String get() = recipeTitle ?: item.name
 
 /** "2 cans", "3", "500 g"; null when nobody counted. */
 internal fun amountText(item: InventoryItem): String? {
@@ -706,7 +698,7 @@ private fun basisText(r: Kitchen.Row): String = when (r.useBy.basis) {
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ItemSheet(r: Kitchen.Row, today: String, areas: List<StorageArea>, question: io.github.wellnoted.batchwise.core.inventory.CheckQuestion?, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
+private fun ItemSheet(r: Kitchen.Row, today: String, areas: List<StorageArea>, categories: List<io.github.wellnoted.batchwise.core.household.StoreCategoryDef>, question: io.github.wellnoted.batchwise.core.inventory.CheckQuestion?, onDismiss: () -> Unit, onCommit: (String, List<Change>) -> Unit) {
     val item = r.item
     var moving by remember { mutableStateOf<StorageArea?>(null) }
     var choosingArea by remember { mutableStateOf(false) }
@@ -782,6 +774,8 @@ private fun ItemSheet(r: Kitchen.Row, today: String, areas: List<StorageArea>, q
                 Text("Where it is", style = MaterialTheme.typography.labelLarge)
                 OutlinedButton(onClick = { choosingArea = true }) { Text(AreaEdits.placeName(areas, item) + " · Move…") }
             }
+
+            if (!item.inProgress) CategoryRow(r, categories, appContainer().store.household(), onCommit)
 
             if (item.isLeftover && !item.inProgress) {
                 BatchSection(item, today, onCommit)
