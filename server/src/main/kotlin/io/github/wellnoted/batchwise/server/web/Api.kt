@@ -74,6 +74,7 @@ import io.github.wellnoted.batchwise.server.assistant.PairingSuggestRequest
 import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
+import io.github.wellnoted.batchwise.server.OAuthService
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.core.state.ProposalView
@@ -149,12 +150,20 @@ private val PrincipalKey = AttributeKey<Principal>("batchwise.principal")
 val ApplicationCall.principal: Principal get() = attributes[PrincipalKey]
 
 /** Resolves a bearer token to a principal. */
-class TokenAuth(private val service: BatchWiseService, private val config: Config, private val assistant: AssistantService? = null) {
-    fun authenticate(authorization: String?): Principal? {
+class TokenAuth(
+    private val service: BatchWiseService,
+    private val config: Config,
+    private val assistant: AssistantService? = null,
+    private val clock: java.time.Clock = java.time.Clock.systemUTC(),
+) {
+    /** [path] is the request path. A token issued through OAuth is bound to `/mcp` and works nowhere else. */
+    fun authenticate(authorization: String?, path: String = "/mcp"): Principal? {
         val token = authorization?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim() ?: return null
         assistant?.let { if (it.owns(token)) return it.principal }
         config.adminToken?.let { if (Tokens.matches(token, Tokens.hash(it))) return Principal.admin("env-admin", "admin") }
         val record = service.store.tokens.firstOrNull { Tokens.matches(token, it.hash) } ?: return null
+        if (record.expired(clock.instant())) return null
+        if (record.resource != null && !(path == "/mcp" || path.startsWith("/mcp/"))) return null
         return Principal(record.id, record.name, record.scopes, record.admin)
     }
 }
@@ -230,7 +239,8 @@ fun parseLocation(s: String): StorageLocation = runCatching { StorageLocation.va
     .getOrElse { throw IllegalArgumentException("location is fridge, freezer, pantry or other") }
 
 // The Kroger callback is where Kroger's sign-in page sends the shopper's browser back; its one-use `state` is the credential.
-private val PUBLIC_PATHS = setOf("/api/health", "/api/pair", "/health", "/api/kroger/callback")
+// The OAuth paths sit outside /api and /mcp, so the bearer check skips them anyway; they're listed so that stays true if that changes.
+private val PUBLIC_PATHS = setOf("/api/health", "/api/pair", "/health", "/api/kroger/callback") + OAuthRoutes.PUBLIC_PATHS
 
 /** What the phone sends to `POST /api/kroger/cart`: lines it already worked out (UPC, packages), like the Walmart link it would otherwise open. */
 @Serializable
@@ -346,9 +356,11 @@ fun Application.batchWiseModule(
         val call = context
         val path = call.request.path()
         if (path in PUBLIC_PATHS || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
-        val p = auth.authenticate(call.request.header(HttpHeaders.Authorization))
+        val p = auth.authenticate(call.request.header(HttpHeaders.Authorization), path)
         if (p == null) {
-            call.response.header(HttpHeaders.WWWAuthenticate, "Bearer realm=\"batchwise\"")
+            // MCP clients that sign in with OAuth (Gemini, claude.ai) start from resource_metadata.
+            val metadata = if (path == "/mcp" || path.startsWith("/mcp/")) OAuthRoutes.baseUrl(call, config)?.let { ", resource_metadata=\"$it/.well-known/oauth-protected-resource\"" } else null
+            call.response.header(HttpHeaders.WWWAuthenticate, "Bearer realm=\"batchwise\"" + metadata.orEmpty())
             call.respondJson(HttpStatusCode.Unauthorized, ErrorBody("missing or invalid bearer token"))
             finish()
             return@intercept
@@ -931,6 +943,7 @@ fun Application.batchWiseModule(
         }
     }
 
+    OAuthRoutes.install(this, OAuthService(service.store), config)
     BatchWiseMcp.install(this, service, fetcher, config, images)
 }
 

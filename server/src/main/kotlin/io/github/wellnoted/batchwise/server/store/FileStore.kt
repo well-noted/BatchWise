@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.server.auth.OAuthState
 import io.github.wellnoted.batchwise.server.auth.PairingCode
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +26,7 @@ import java.util.UUID
  * - `proposals.json`: agent changes awaiting approval
  * - `tokens.json`: hashed access tokens
  * - `pairing.json`: hashed one-time pairing codes
+ * - `oauth.json`: OAuth clients, hashed approval and authorization codes, and refresh tokens
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed,
  *   with older events moved to `audit-archive/` ([AuditLog])
  *
@@ -40,6 +42,7 @@ class FileStore(private val dir: Path) {
     private val tokensFile = dir.resolve("tokens.json")
     private val proposalsFile = dir.resolve("proposals.json")
     private val pairingFile = dir.resolve("pairing.json")
+    private val oauthFile = dir.resolve("oauth.json")
     private val audit = AuditLog(dir)
 
     @Volatile
@@ -69,6 +72,10 @@ class FileStore(private val dir: Path) {
     /** Pairing codes, read fresh each time because the CLI writes them too. */
     val pairingCodes: List<PairingCode>
         get() = read(pairingFile, ListSerializer(PairingCode.serializer())) ?: emptyList()
+
+    /** OAuth state, read fresh each time because the CLI writes approval codes and revokes clients. */
+    val oauth: OAuthState
+        get() = read(oauthFile, OAuthState.serializer()) ?: OAuthState()
 
     @Volatile
     var proposals: List<Proposal>
@@ -204,6 +211,16 @@ class FileStore(private val dir: Path) {
             val (t, p, result) = block(tokens, pairingCodes)
             writeAtomic(pairingFile, json.encodeToString(ListSerializer(PairingCode.serializer()), p))
             writeTokens(t)
+            result
+        }
+
+    /** Updates tokens and OAuth state together, e.g. to swap a linked app's token on refresh. */
+    suspend fun <T> updateOAuth(block: (List<TokenRecord>, OAuthState) -> Triple<List<TokenRecord>, OAuthState, T>): T =
+        mutex.withLock {
+            val before = tokens
+            val (t, o, result) = block(before, oauth)
+            writeAtomic(oauthFile, json.encodeToString(OAuthState.serializer(), o))
+            if (t != before) writeTokens(t)
             result
         }
 

@@ -33,7 +33,13 @@ data class TokenRecord(
     val createdAt: String,
     /** For a phone paired from a household invite: whose phone it is. */
     val personId: String? = null,
-)
+    /** Set for tokens issued through OAuth. Null means the token never expires. */
+    val expiresAt: String? = null,
+    /** The resource an OAuth token was issued for (`<base>/mcp`). Such a token only works on `/mcp`. */
+    val resource: String? = null,
+) {
+    fun expired(now: java.time.Instant) = expiresAt?.let { !java.time.Instant.parse(it).isAfter(now) } ?: false
+}
 
 /** Who is making a request. */
 data class Principal(val id: String, val name: String, val scopes: Map<Domain, Access>, val admin: Boolean) {

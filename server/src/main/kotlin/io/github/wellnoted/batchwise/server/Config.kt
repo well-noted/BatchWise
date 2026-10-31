@@ -40,6 +40,12 @@ data class Config(
      * tool lists for every turn of a remote assistant.
      */
     val mcpTools: Set<String>? = null,
+    /**
+     * The public address OAuth clients (Gemini, claude.ai) reach, e.g.
+     * `https://surface-studio.tailfdd689.ts.net`. Not [publicUrl]: on the NAS that's the
+     * tailnet-only port 8443. Unset, the request's own host is used if it's in [allowedHosts].
+     */
+    val oauthBaseUrl: String? = null,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -74,7 +80,18 @@ data class Config(
             maxImageBytes = env["BATCHWISE_MAX_IMAGE_BYTES"]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_MAX_IMAGE_BYTES,
             barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
             mcpTools = env["BATCHWISE_MCP_TOOLS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet().takeIf { it.isNotEmpty() },
+            oauthBaseUrl = parseOAuthBaseUrl(env["BATCHWISE_OAUTH_BASE_URL"]),
         )
+
+        /** `BATCHWISE_OAUTH_BASE_URL`: an origin only (scheme, host, optional port), since `/mcp` and the OAuth paths hang off it. */
+        fun parseOAuthBaseUrl(raw: String?): String? {
+            val text = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+            val uri = runCatching { java.net.URI(text) }.getOrNull()
+            require(uri != null && uri.scheme in setOf("https", "http") && !uri.host.isNullOrEmpty() && uri.rawPath.isNullOrEmpty() && uri.rawQuery == null) {
+                "BATCHWISE_OAUTH_BASE_URL must look like https://name.tailnet.ts.net, with no path, not '$text'"
+            }
+            return text
+        }
     }
 }
 

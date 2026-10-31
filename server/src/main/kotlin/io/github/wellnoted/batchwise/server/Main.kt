@@ -38,12 +38,18 @@ batchwise-server [command]
                                          (default BATCHWISE_PUBLIC_URL). --person makes it an invite for that
                                          household member. --invert suits light-on-dark terminals,
                                          --ascii suits consoles without Unicode, and --svg also writes an image.
+  oauth code [--minutes N]               Print a one-time code to type on the sign-in page when linking an app
+                                         such as Gemini or claude.ai. It works once and expires after N minutes
+                                         (default 10, at most 60).
+  oauth clients                          List apps registered through OAuth and whether they're linked
+  oauth revoke CLIENT                    Remove a registered app (by id or name) and revoke its tokens
 
 Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PORT (8484),
              BATCHWISE_ALLOWED_HOSTS (extra Host names, e.g. your Tailscale name; * disables the check),
              BATCHWISE_ADMIN_TOKEN (optional bootstrap token),
              BATCHWISE_FOODS_DB (USDA foods.sqlite; default <data dir>/foods.sqlite),
              BATCHWISE_PUBLIC_URL (e.g. https://nas.tail1234.ts.net, used in pairing QR codes),
+             BATCHWISE_OAUTH_BASE_URL (the public https origin OAuth clients reach, e.g. https://batchwise.tail1234.ts.net),
              BATCHWISE_NAME (shown on the phone when pairing; default BatchWise),
              BATCHWISE_WALMART_CONSUMER_ID, BATCHWISE_WALMART_KEY_VERSION, BATCHWISE_WALMART_PRIVATE_KEY
              (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search,
@@ -63,6 +69,7 @@ fun main(args: Array<String>) {
         "health" -> exitProcess(if (healthy(config)) 0 else 1)
         "token" -> runBlocking { tokenCommand(config, args.drop(1)) }
         "pair" -> runBlocking { pairCommand(config, args.drop(1)) }
+        "oauth" -> runBlocking { oauthCommand(config, args.drop(1)) }
         "-h", "--help", "help" -> println(USAGE.trim())
         else -> { System.err.println(USAGE.trim()); exitProcess(2) }
     }
@@ -167,7 +174,10 @@ private suspend fun tokenCommand(config: Config, args: List<String>) {
             println("Store it now. It can't be shown again.")
         }
         "list" -> store.tokens.forEach { t ->
-            println("${t.id}  ${t.name.padEnd(20)} ${if (t.admin) "admin " else ""}${t.scopes.entries.joinToString { "${it.key.name.lowercase()}=${it.value.name.lowercase()}" }}  created ${t.createdAt}")
+            println(
+                "${t.id}  ${t.name.padEnd(20)} ${if (t.admin) "admin " else ""}${t.scopes.entries.joinToString { "${it.key.name.lowercase()}=${it.value.name.lowercase()}" }}  created ${t.createdAt}" +
+                    t.expiresAt.let { if (it != null) "  expires $it" else "" } + t.resource.let { if (it != null) "  for $it" else "" },
+            )
         }
         "revoke" -> {
             val id = args.getOrNull(1) ?: run { System.err.println("token revoke ID"); exitProcess(2) }
@@ -208,6 +218,35 @@ private suspend fun pairCommand(config: Config, args: List<String>) {
     println()
     println("Can't scan? Paste this link in the app instead:")
     println(offer.uri)
+}
+
+private suspend fun oauthCommand(config: Config, args: List<String>) {
+    val oauth = OAuthService(FileStore(config.dataDir))
+    when (args.firstOrNull()) {
+        "code" -> {
+            val minutes = (args.valueAfter("--minutes")?.toLongOrNull() ?: 10).coerceIn(1, 60)
+            val (code, expires) = oauth.createApprovalCode(java.time.Duration.ofMinutes(minutes))
+            println("Type this on the BatchWise sign-in page:")
+            println()
+            println("    $code")
+            println()
+            println("Expires: $expires (works once)")
+        }
+        "clients" -> {
+            val clients = oauth.clients()
+            if (clients.isEmpty()) println("No OAuth apps registered yet.")
+            clients.forEach { c ->
+                val hosts = c.client.redirectUris.map { runCatching { java.net.URI(it).host }.getOrNull() ?: it }.distinct().joinToString()
+                println("${c.client.id}  ${c.client.name.padEnd(20)} ${if (c.linked > 0) "linked (token ${c.tokenIds.joinToString()})" else "not linked"}  redirects to $hosts  registered ${c.client.createdAt}")
+            }
+        }
+        "revoke" -> {
+            val key = args.getOrNull(1) ?: run { System.err.println("oauth revoke CLIENT"); exitProcess(2) }
+            val gone = oauth.revokeClient(key)
+            if (gone.isEmpty()) println("No OAuth app $key") else gone.forEach { println("Removed ${it.id} (${it.name}) and revoked its tokens") }
+        }
+        else -> { System.err.println(USAGE.trim()); exitProcess(2) }
+    }
 }
 
 private fun List<String>.valueAfter(flag: String) = indexOf(flag).takeIf { it >= 0 }?.let { getOrNull(it + 1) }
