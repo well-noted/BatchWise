@@ -92,7 +92,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                     OutlinedButton(enabled = !checkingPhotos, onClick = {
                         checkingPhotos = true
                         scope.launch {
-                            withContext(Dispatchers.IO) { SyncClient.configured(c.store)?.checkPhotos() }
+                            withContext(Dispatchers.IO) { SyncClient.configured(c.store)?.checkPhotos(SyncClient.WORKER_DOWNLOAD_BUDGET_MS) }
                             photoRuns++
                             checkingPhotos = false
                         }

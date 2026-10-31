@@ -25,13 +25,14 @@ import java.security.MessageDigest
  */
 object PhotoSync {
     /** [reason] is why the first failure failed, in words a person can read. */
-    class Result(val downloaded: Int, val removed: Int, val failed: Int, val reason: String? = null) {
+    class Result(val downloaded: Int, val removed: Int, val failed: Int, val reason: String? = null, val left: Int = 0) {
         /** One plain line, e.g. "3 photos downloaded, 1 failed: HTTP 404 from /images/ab12". */
         fun describe(): String {
             val parts = buildList {
                 if (downloaded > 0) add("${count(downloaded)} downloaded")
                 if (removed > 0) add("${count(removed)} removed")
                 if (failed > 0) add("$failed failed" + (reason?.let { ": $it" } ?: ""))
+                if (left > 0) add("$left to go")
             }
             return if (parts.isEmpty()) "Photos are up to date" else parts.joinToString(", ")
         }
@@ -41,8 +42,19 @@ object PhotoSync {
 
     fun isServerFile(path: String) = File(path).name.startsWith("server-")
 
-    /** [fetch] returns the bytes of a photo by SHA-256. It throws an [IOException] when it can't. */
-    fun run(store: Store, imagesDir: File, fetch: (String) -> ByteArray): Result {
+    /**
+     * [fetch] returns the bytes of a photo by SHA-256. It throws an [IOException] when it can't.
+     *
+     * Each distinct photo is fetched once, however many recipes share it, a few at a time. A recipe
+     * counts as done only while its file is really on this phone, so a lost file is fetched again.
+     * After [budgetMs] it stops with what it has and reports the rest as [Result.left]; the next
+     * run carries on. [progress] hears (photos done, photos in this run) after every few photos.
+     */
+    fun run(
+        store: Store, imagesDir: File, fetch: (String) -> ByteArray,
+        budgetMs: Long = Long.MAX_VALUE, progress: ((Int, Int) -> Unit)? = null, nowMs: () -> Long = System::currentTimeMillis,
+    ): Result {
+        val start = nowMs()
         val wanted = store.photoPointers()
         val applied = store.photoApplied()
         var removed = 0
@@ -64,76 +76,82 @@ object PhotoSync {
             store.setPhotoApplied(id, null)
         }
 
+        // The downloaded files by hash, kept up to date as files are saved.
+        val have = hashMapOf<String, File>()
+        imagesDir.listFiles { f -> f.isFile && f.name.startsWith("server-") && !f.name.endsWith(".part") }?.forEach { f ->
+            have[f.name.removePrefix("server-").substringBefore('.')] = f
+        }
+
         val recipes = store.summaries().mapTo(hashSetOf()) { it.id }
-        for ((id, sha) in wanted) {
-            if (id !in recipes) continue
+        val todo = wanted.filter { (id, sha) ->
+            id in recipes && !(applied[id] == sha && store.imagePath(id)?.let { File(it).isFile } == true)
+        }.entries.toList()
+        val inventoryShas = store.inventoryPhotoPointers().values.toSet()
+        val inventoryTodo = inventoryShas.filter { it !in have }
+        val total = todo.size + inventoryTodo.size
+        var done = 0
+
+        fun attach(id: String, sha: String) {
+            val file = have.getValue(sha)
             val current = store.imagePath(id)
-            if (applied[id] == sha && current != null) continue
-            val bytes = try {
-                fetch(sha)
-            } catch (e: SyncHttpException) {
-                fail(e.message ?: "HTTP ${e.code}")
-                continue
-            } catch (e: IOException) {
-                // Offline or the server is down: don't wait out a timeout per photo.
-                fail(e.message ?: "couldn't reach the server")
-                break
-            }
-            val ext = extensionOf(bytes)
-            if (ext == null || sha256(bytes) != sha) {
-                fail("the server sent something that isn't the photo ${sha.take(8)}")
-                continue
-            }
-            val file = File(imagesDir, "server-$sha.$ext")
-            if (!file.isFile || file.length() != bytes.size.toLong()) {
-                imagesDir.mkdirs()
-                val tmp = File(imagesDir, "${file.name}.part")
-                try {
-                    tmp.writeBytes(bytes)
-                    if (!tmp.renameTo(file)) throw IOException("couldn't save ${file.name}")
-                } catch (e: IOException) {
-                    tmp.delete()
-                    fail(e.message ?: "couldn't save the photo")
-                    continue
-                }
-            }
             store.setImagePath(id, file.path)
             store.setPhotoApplied(id, sha)
             if (current != null && current != file.path && isServerFile(current)) deleteIfUnused(store, current)
             downloaded++
+            done++
         }
 
-        // Inventory pictures are only files: a row looks its photo up by hash ([inventoryFile]), so a
-        // picture is "applied" once its file is here. Nothing about recipes depends on them.
-        val inventoryShas = store.inventoryPhotoPointers().values.toSet()
-        for (sha in inventoryShas) {
-            if (inventoryFile(imagesDir, sha) != null) continue
-            val bytes = try {
-                fetch(sha)
-            } catch (e: SyncHttpException) {
-                fail(e.message ?: "HTTP ${e.code}")
-                continue
-            } catch (e: IOException) {
-                fail(e.message ?: "couldn't reach the server")
-                break
+        // Photos already on this phone need no download.
+        val waiting = mutableListOf<Map.Entry<String, String>>()
+        for (e in todo) if (e.value in have) attach(e.key, e.value) else waiting += e
+        val order = (waiting.map { it.value } + inventoryTodo).distinct()
+        val recipesOf = waiting.groupBy({ it.value }, { it.key })
+        val inventoryWanted = inventoryTodo.toSet()
+
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_DOWNLOADS)
+        var stopped = false
+        try {
+            for (window in order.chunked(PARALLEL_DOWNLOADS)) {
+                if (nowMs() - start > budgetMs) break
+                val answers = window.map { sha -> sha to pool.submit<kotlin.Result<ByteArray>> { runCatching { fetch(sha) } } }
+                for ((sha, future) in answers) {
+                    val answer = future.get()
+                    val bytes = answer.getOrElse { e ->
+                        when (e) {
+                            is SyncHttpException -> fail(e.message ?: "HTTP ${e.code}")
+                            // Offline or the server is down: don't wait out a timeout per photo.
+                            is IOException -> { fail(e.message ?: "couldn't reach the server"); stopped = true }
+                            else -> throw e
+                        }
+                        null
+                    } ?: continue
+                    val ext = extensionOf(bytes)
+                    if (ext == null || sha256(bytes) != sha) {
+                        fail("the server sent something that isn't the photo ${sha.take(8)}")
+                        continue
+                    }
+                    val file = File(imagesDir, "server-$sha.$ext")
+                    imagesDir.mkdirs()
+                    val tmp = File(imagesDir, "${file.name}.part")
+                    try {
+                        tmp.writeBytes(bytes)
+                        if (!tmp.renameTo(file)) throw IOException("couldn't save ${file.name}")
+                    } catch (e: IOException) {
+                        tmp.delete()
+                        fail(e.message ?: "couldn't save the photo")
+                        continue
+                    }
+                    have[sha] = file
+                    recipesOf[sha]?.forEach { attach(it, sha) }
+                    if (sha in inventoryWanted) { downloaded++; done++ }
+                }
+                progress?.invoke(done, total)
+                if (stopped) break
             }
-            val ext = extensionOf(bytes)
-            if (ext == null || sha256(bytes) != sha) {
-                fail("the server sent something that isn't the photo ${sha.take(8)}")
-                continue
-            }
-            imagesDir.mkdirs()
-            val file = File(imagesDir, "server-$sha.$ext")
-            val tmp = File(imagesDir, "${file.name}.part")
-            try {
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(file)) throw IOException("couldn't save ${file.name}")
-                downloaded++
-            } catch (e: IOException) {
-                tmp.delete()
-                fail(e.message ?: "couldn't save the photo")
-            }
+        } finally {
+            pool.shutdownNow()
         }
+
         // A server photo no recipe and no inventory item points at any more is just taking space.
         val keep = wanted.values.toSet() + inventoryShas
         val inUse = store.summaries().mapNotNullTo(hashSetOf()) { it.imagePath }
@@ -141,8 +159,10 @@ object PhotoSync {
             val sha = f.name.removePrefix("server-").substringBefore('.')
             if (sha !in keep && f.path !in inUse) f.delete()
         }
-        return Result(downloaded, removed, failed, reason)
+        return Result(downloaded, removed, failed, reason, left = (total - done - failed).coerceAtLeast(0))
     }
+
+    private const val PARALLEL_DOWNLOADS = 6
 
     /** The downloaded file of the server photo [sha256], or null when this phone doesn't have it yet. */
     fun inventoryFile(imagesDir: File, sha256: String): File? =
@@ -156,11 +176,11 @@ object PhotoSync {
      */
     fun reconcile(
         store: Store, imagesDir: File, serverImages: Map<String, String>, fetch: (String) -> ByteArray,
-        inventoryImages: Map<String, String> = emptyMap(),
+        inventoryImages: Map<String, String> = emptyMap(), budgetMs: Long = Long.MAX_VALUE, progress: ((Int, Int) -> Unit)? = null,
     ): Result {
         store.setPhotoPointers(serverImages)
         store.setInventoryPhotoPointers(inventoryImages)
-        return run(store, imagesDir, fetch)
+        return run(store, imagesDir, fetch, budgetMs, progress)
     }
 
     /** How the server answers uploads: which of some hashes it lacks, and taking the bytes of one. Both throw an [IOException] when they can't. */

@@ -74,6 +74,20 @@ one that ran a build that ignored it) never sees that event again. It checks
 with `GET /api/sync/photos`, which returns `{ seq, recipeImages }`, the same map
 as the snapshot's without the household, and downloads what differs.
 
+### Getting every photo onto a phone
+
+Pointers arrive through the feed (or the snapshot, or `GET /api/sync/photos`), the bytes by `GET /api/images/{sha256}`. A
+server back-fill can point thousands of recipes at photos in one change set (one event of several thousand changes), so
+the download is built for that:
+
+- Each distinct photo is fetched once however many recipes share it, six at a time.
+- A recipe counts as done only while its downloaded file is really on the phone. If the file is gone, it is fetched again.
+- One sync spends about 45 seconds on photos (the background worker about 4 minutes) and stops with "N to go". The worker
+  schedules itself again a minute later until nothing is left. The Photos line on the sync screen shows
+  "Downloading photos: 120 of 4,600" while it works.
+- At least every six hours, and on "Check photos now", the phone also asks the server which photos it has, in case the
+  feed went past photo changes it ignored.
+
 ### Photos that only one phone has
 
 A photo is shared only when two things happen: its bytes are on the server (`PUT /api/images/{sha256}`) and a

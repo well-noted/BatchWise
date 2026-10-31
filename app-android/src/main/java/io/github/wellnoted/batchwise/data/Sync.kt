@@ -120,9 +120,9 @@ class SyncClient(
     private val imagesDir: File? = defaultImagesDir,
 ) {
 
-    fun sync(now: () -> String = { java.time.Instant.now().toString() }): SyncReport {
+    fun sync(now: () -> String = { java.time.Instant.now().toString() }, photoBudgetMs: Long = QUICK_DOWNLOAD_BUDGET_MS): SyncReport {
         val report = syncOnce(now)
-        refreshHealth(); refreshProposals(); downloadPhotos()
+        refreshHealth(); refreshProposals(); downloadPhotos(photoBudgetMs)
         // Photos only this phone has go up, and their pointers with them in the same sync.
         return if (shareLocalPhotos() > 0 && !report.tookSnapshot) {
             val after = syncOnce(now)
@@ -157,38 +157,58 @@ class SyncClient(
      * upgrade, and whenever this phone has no photo pointers, it also asks the server what it has
      * ([checkPhotos]), because the sync feed may already have been read past those changes.
      */
-    fun downloadPhotos() {
-        if (store.meta(META_PHOTOS_CHECKED) == null || (store.photoPointers().isEmpty() && store.inventoryPhotoPointers().isEmpty())) {
-            checkServerPhotos()
+    fun downloadPhotos(budgetMs: Long = QUICK_DOWNLOAD_BUDGET_MS) {
+        val checkedAt = if (store.meta(META_PHOTOS_CHECKED) == null) 0L else store.meta(META_PHOTOS_CHECKED_AT)?.toLongOrNull() ?: 1L
+        // The first time, with no pointers at all, and then now and again: the feed may have gone past photo changes.
+        if (checkedAt == 0L || System.currentTimeMillis() - checkedAt > RECHECK_EVERY_MS ||
+            (store.photoPointers().isEmpty() && store.inventoryPhotoPointers().isEmpty())
+        ) {
+            checkServerPhotos(budgetMs)
             return
         }
         val dir = imagesDir ?: return
         try {
-            val result = PhotoSync.run(store, dir, ::fetchPhoto)
-            if (result.downloaded + result.removed + result.failed > 0) setPhotoStatus(result.describe())
+            val result = PhotoSync.run(store, dir, ::fetchPhoto, budgetMs, ::reportProgress)
+            noteLeft(result)
+            if (result.downloaded + result.removed + result.failed > 0 || result.left > 0) setPhotoStatus(result.describe())
         } catch (e: Exception) {
             setPhotoStatus("Couldn't check photos: ${e.message ?: e}")
         }
     }
 
+    private var lastProgressAt = 0L
+
+    /** "Downloading photos: 120 of 4,600", saved so the sync screen shows it while the work goes on. */
+    private fun reportProgress(done: Int, total: Int) {
+        val now = System.currentTimeMillis()
+        if (done < total && now - lastProgressAt < 1000) return
+        lastProgressAt = now
+        store.setMeta(META_PHOTO_STATUS, "Downloading photos: $done of $total")
+    }
+
+    /** Remembers how many photos are still to come, so the sync worker knows to come back for them. */
+    private fun noteLeft(result: PhotoSync.Result) = store.setMeta(META_PHOTOS_LEFT, (result.left + result.failed).toString())
+
     /**
      * Asks the server which photo each recipe has, makes this phone's pointers match, and
      * downloads the ones that differ. Returns the plain status line it also saves for the sync screen.
      */
-    fun checkPhotos(): String {
-        val line = checkServerPhotos()
+    fun checkPhotos(budgetMs: Long = QUICK_DOWNLOAD_BUDGET_MS): String {
+        val line = checkServerPhotos(budgetMs)
         if (shareLocalPhotos() > 0) runCatching { syncOnce { java.time.Instant.now().toString() } }
         return line
     }
 
-    private fun checkServerPhotos(): String {
+    private fun checkServerPhotos(budgetMs: Long): String {
         val dir = imagesDir ?: return setPhotoStatus("Couldn't check photos: this phone has nowhere to keep them")
         val line = try {
             val server = serverPhotos()
-            val result = PhotoSync.reconcile(store, dir, server.recipeImages, ::fetchPhoto, server.inventoryImages)
+            val result = PhotoSync.reconcile(store, dir, server.recipeImages, ::fetchPhoto, server.inventoryImages, budgetMs, ::reportProgress)
+            noteLeft(result)
             // Done once the server's answer is in. A download that failed is retried by every sync.
             store.setMeta(META_PHOTOS_CHECKED, "1")
-            if (result.downloaded + result.removed + result.failed == 0) "Photos are up to date (${server.recipeImages.size + server.inventoryImages.size} on the server)" else result.describe()
+            store.setMeta(META_PHOTOS_CHECKED_AT, System.currentTimeMillis().toString())
+            if (result.downloaded + result.removed + result.failed + result.left == 0) "Photos are up to date (${server.recipeImages.size + server.inventoryImages.size} on the server)" else result.describe()
         } catch (e: Exception) {
             "Couldn't check photos: ${e.message ?: e}"
         }
@@ -375,8 +395,20 @@ class SyncClient(
         const val META_REPORT = "sync_last_report"
         const val META_WARNINGS = "sync_server_warnings"
         const val META_PHOTOS_CHECKED = "sync_photos_checked"
+        const val META_PHOTOS_CHECKED_AT = "sync_photos_checked_at"
         const val META_PHOTO_STATUS = "sync_photo_status"
         const val META_SHARE_STATUS = "sync_photo_share_status"
+        const val META_PHOTOS_LEFT = "sync_photos_left"
+
+        /** A sync run for a screen or a chat spends this long on photo downloads; the sync worker takes longer. */
+        const val QUICK_DOWNLOAD_BUDGET_MS = 45_000L
+        const val WORKER_DOWNLOAD_BUDGET_MS = 240_000L
+
+        /** Asks the server what photos it has at least this often, in case the sync feed missed some. */
+        const val RECHECK_EVERY_MS = 6 * 60 * 60 * 1000L
+
+        /** Photos waiting to be downloaded (or that failed) after the last run. */
+        fun photosLeft(store: Store): Int = store.meta(META_PHOTOS_LEFT)?.toIntOrNull() ?: 0
 
         /** Longest one sync spends sending this phone's own photos up. The rest goes on the next sync. */
         const val SHARE_BUDGET_MS = 120_000L

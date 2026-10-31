@@ -20,10 +20,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val store = applicationContext.container.store
         val client = SyncClient.configured(store) ?: return@withContext Result.success()
-        val report = runCatching { client.sync() }.getOrElse {
+        val report = runCatching { client.sync(photoBudgetMs = SyncClient.WORKER_DOWNLOAD_BUDGET_MS) }.getOrElse {
             SyncReport(java.time.Instant.now().toString(), error = it.message ?: it::class.simpleName)
         }
         store.setMeta(SyncClient.META_REPORT, AppJson.encodeToString(SyncReport.serializer(), report))
+        // Photos still to come (a big library takes several runs): come back for them.
+        if (report.error == null && SyncClient.photosLeft(store) > 0 && runAttemptCount < 5) soon(applicationContext, 60)
         // Network trouble is retried with backoff. Anything else (a bad token, say) waits for the user.
         if (report.error != null && runAttemptCount < 5 && (report.error.contains("HTTP 5") || !report.error.startsWith("HTTP"))) Result.retry()
         else Result.success()
