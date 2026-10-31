@@ -1,5 +1,9 @@
 package io.github.wellnoted.batchwise.server
 
+import io.github.wellnoted.batchwise.server.prices.PriceProviderException
+import io.github.wellnoted.batchwise.core.cart.ProductRanking
+import io.github.wellnoted.batchwise.core.cart.ProductRule
+import io.github.wellnoted.batchwise.core.cart.RankedProduct
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.cart.PriceProvider
 import io.github.wellnoted.batchwise.core.cart.CartPush
@@ -56,6 +60,8 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroup
 import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
+import io.github.wellnoted.batchwise.core.shopping.FoodFamily
+import io.github.wellnoted.batchwise.core.shopping.FoodForm
 import io.github.wellnoted.batchwise.core.shopping.ShoppingList
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.server.auth.Access
@@ -210,7 +216,36 @@ data class PortionLine(
 data class PortionResult(val entryId: String, val personId: String, val result: SubmitResult, val portion: PortionView? = null)
 
 @Serializable
-data class UnmappedFood(val foodId: String, val name: String, val storeId: String, val recipes: Int)
+data class UnmappedFood(
+    val foodId: String,
+    val name: String,
+    /** The store the food is routed to today. */
+    val storeId: String,
+    /** Recipes using it: all recipes, or only those planned in from..to when a range was asked for. */
+    val recipes: Int,
+    /** Recipes using it that are planned in the next 14 days. */
+    val plannedRecipes: Int = 0,
+    /** False when a store was asked for and the food is routed somewhere else (it may still be bought there). */
+    val routedHere: Boolean = true,
+    /** raw, cooked, frozen, canned, dried or other: how the food is sold or prepared. */
+    val form: String? = null,
+    val family: String? = null,
+    /** A scanned product: a recipe wants the plain thing, so map a sibling instead. */
+    val brandLocked: Boolean = false,
+)
+
+/** The variants of one thing, as one line: map one product for the family when the household says so. */
+@Serializable
+data class UnmappedFamily(
+    val family: String,
+    val recipes: Int,
+    val plannedRecipes: Int,
+    /** Words to search a store for, from the most buyable member. */
+    val searchQuery: String,
+    /** The member a store sells (not cooked, not a scanned brand), or null when every member is cooked or brand-locked. */
+    val buyableFoodId: String? = null,
+    val members: List<UnmappedFood>,
+)
 
 /** A food offered as a match, with enough detail for an agent or a person to pick without another lookup. */
 @Serializable
@@ -917,23 +952,120 @@ class BatchWiseService(
      * are skipped, because they're never bought. Pass a date range to only
      * count recipes planned in it.
      */
-    fun unmappedFoods(from: IsoDate? = null, to: IsoDate? = null, limit: Int = 100): List<UnmappedFood> {
+    fun unmappedFoods(
+        from: IsoDate? = null, to: IsoDate? = null, limit: Int = 100,
+        store: String? = null, rankBy: String = "library", routedOnly: Boolean = false,
+    ): List<UnmappedFood> = unmappedRows(from, to, store, rankBy, routedOnly).map { it.food }.take(limit.coerceIn(1, 1000))
+
+    /**
+     * The same foods grouped by family (see [FoodFamily]): five soy sauces are one line with five members.
+     * [limit] counts families.
+     */
+    fun unmappedFamilies(
+        from: IsoDate? = null, to: IsoDate? = null, limit: Int = 100,
+        store: String? = null, rankBy: String = "library", routedOnly: Boolean = false,
+    ): List<UnmappedFamily> {
+        val rows = unmappedRows(from, to, store, rankBy, routedOnly)
+        val catalog = catalog()
+        return rows.groupBy { it.food.family ?: it.food.foodId }.map { (key, members) ->
+            val foods = members.mapNotNull { catalog.food(it.food.foodId) }
+            val buyable = FoodFamily.group(foods).firstOrNull()?.members?.firstOrNull()
+                ?.takeIf { FoodFamily.formOf(it) != FoodForm.COOKED && !FoodFamily.isBrandLocked(it) }
+            UnmappedFamily(
+                key, members.flatMap { it.recipeIds }.toSet().size, members.flatMap { it.plannedIds }.toSet().size,
+                (buyable ?: foods.firstOrNull())?.let(FoodFamily::searchQuery) ?: key, buyable?.id,
+                members.map { it.food }.sortedWith(compareBy({ it.form == "cooked" }, { it.brandLocked }, { it.form != "raw" }, { it.name.length })),
+            )
+        }.let { families ->
+            if (rankBy == "plan") families.sortedWith(compareByDescending<UnmappedFamily> { it.plannedRecipes }.thenByDescending { it.recipes }.thenBy { it.family })
+            else families.sortedWith(compareByDescending<UnmappedFamily> { it.recipes }.thenBy { it.family })
+        }.take(limit.coerceIn(1, 1000))
+    }
+
+    /** One food's search for suggest_products. [status] is ok, no_results, error or not_searched. */
+    class FoodSuggestions(
+        val foodId: String, val name: String, val query: String, val status: String,
+        val candidates: List<RankedProduct> = emptyList(), val message: String? = null,
+    )
+
+    /**
+     * Searches [storeId] once per food (at most [maxFoods] of them) and ranks the results with [rule].
+     * Read-only. A provider error is reported on that food and the pass goes on; a rate limit (429) or
+     * three failures in a row stop it, and the foods not reached say so, so a caller can retry just those.
+     */
+    suspend fun suggestProducts(
+        foodIds: List<String>, storeId: String, rule: ProductRule, perFood: Int, maxFoods: Int, searchLimit: Int = 15,
+    ): List<FoodSuggestions> {
+        val provider = priceProvider(storeId)
+        val catalog = catalog()
+        var stop: String? = null
+        var failures = 0
+        return foodIds.distinct().mapIndexed { i, id ->
+            val food = catalog.food(id)
+            val name = food?.name ?: id
+            val query = food?.let(FoodFamily::searchQuery) ?: name
+            when {
+                food == null -> FoodSuggestions(id, name, query, "error", message = "no food '$id'")
+                stop != null -> FoodSuggestions(id, name, query, "not_searched", message = stop)
+                i >= maxFoods -> FoodSuggestions(id, name, query, "not_searched", message = "over the limit of $maxFoods foods per call; ask again for the rest")
+                else -> try {
+                    val ranked = ProductRanking.rank(provider.search(query, searchLimit), rule).take(perFood)
+                    failures = 0
+                    if (ranked.isEmpty()) FoodSuggestions(id, name, query, "no_results", message = "nothing matched '$query' with this rule; try search_products with another query")
+                    else FoodSuggestions(id, name, query, "ok", ranked)
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    failures++
+                    val limited = (e as? PriceProviderException)?.status == 429 || e.message?.contains("429") == true
+                    if (limited) stop = "the store's search is rate-limited; retry these later"
+                    else if (failures >= 3) stop = "stopped after 3 searches failed in a row (${e.message?.take(120)})"
+                    FoodSuggestions(id, name, query, "error", message = e.message?.take(200) ?: e::class.simpleName)
+                }
+            }
+        }
+    }
+
+    private class UnmappedRow(val food: UnmappedFood, val recipeIds: Set<String>, val plannedIds: Set<String>)
+
+    /**
+     * [store] null: each food at the store it is routed to. A store id: every food that is bought at all
+     * (not at home) and has no product at that store; [routedOnly] limits it to foods routed there.
+     * [rankBy] "plan" puts foods in the next two weeks of planned meals first; "library" counts all recipes.
+     */
+    private fun unmappedRows(from: IsoDate?, to: IsoDate?, store: String?, rankBy: String, routedOnly: Boolean): List<UnmappedRow> {
         val s = snapshot
         val h = s.data.household
-        val recipeIds = if (from != null) plan(from, to ?: from).mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.toSet() else null
-        val recipes = s.library.recipes.filter { recipeIds == null || it.id in recipeIds }
         val home = ShoppingListBuilder.HOME_STORE
+        if (rankBy != "plan" && rankBy != "library") throw IllegalArgumentException("rank is plan or library")
+        if (store != null) {
+            require(store != home) { "'home' foods are never bought, so there is nothing to map" }
+            require(h.knownStores().any { it.id == store }) { "no store '$store'; list_stores shows the household's stores" }
+        }
+        fun usedBy(ids: Set<String>?) = s.library.recipes.filter { ids == null || it.id in ids }
+            .flatMap { r -> r.ingredients.mapNotNull { it.foodId }.distinct().map { it to r.id } }
+            .groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
+        fun planned(f: IsoDate, t: IsoDate) = plan(f, t).mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.toSet()
+        val used = usedBy(if (from != null) planned(from, to ?: from) else null)
+        val today = today()
+        val soon = usedBy(planned(today, java.time.LocalDate.parse(today).plusDays(14).toString()))
         val homeFoods = h.products.filter { it.storeId == home }.map { it.foodId }.toSet()
         val catalog = catalog(s)
-        return recipes.flatMap { r -> r.ingredients.mapNotNull { it.foodId }.distinct().map { it to r.id } }
-            .groupBy({ it.first }, { it.second })
-            .mapNotNull { (foodId, rs) ->
-                val store = h.routing.byFood[foodId] ?: if (foodId in homeFoods) home else h.routing.defaultStoreId
-                if (store == home || h.products.any { it.foodId == foodId && it.storeId == store }) return@mapNotNull null
-                UnmappedFood(foodId, catalog.food(foodId)?.name ?: foodId, store, rs.distinct().size)
-            }
-            .sortedWith(compareByDescending<UnmappedFood> { it.recipes }.thenBy { it.name })
-            .take(limit.coerceIn(1, 1000))
+        val rows = used.mapNotNull { (foodId, rs) ->
+            val routed = h.routing.byFood[foodId] ?: if (foodId in homeFoods) home else h.routing.defaultStoreId
+            val target = store ?: routed
+            if (routed == home || h.products.any { it.foodId == foodId && it.storeId == target }) return@mapNotNull null
+            if (routedOnly && routed != target) return@mapNotNull null
+            val food = catalog.food(foodId)
+            UnmappedRow(
+                UnmappedFood(
+                    foodId, food?.name ?: foodId, routed, rs.size, soon[foodId].orEmpty().size, routed == target,
+                    food?.let { FoodFamily.formOf(it).name.lowercase() }, food?.let(FoodFamily::keyOf), food?.let(FoodFamily::isBrandLocked) ?: false,
+                ),
+                rs, soon[foodId].orEmpty(),
+            )
+        }
+        return if (rankBy == "plan") rows.sortedWith(compareByDescending<UnmappedRow> { it.food.plannedRecipes }.thenByDescending { it.food.recipes }.thenBy { it.food.name })
+        else rows.sortedWith(compareByDescending<UnmappedRow> { it.food.recipes }.thenBy { it.food.name })
     }
 
     // ---- Ingredient matching ----

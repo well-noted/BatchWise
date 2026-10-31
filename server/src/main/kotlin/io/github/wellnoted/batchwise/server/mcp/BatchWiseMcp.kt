@@ -128,7 +128,10 @@ import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.server.PlanPreview
 import io.github.wellnoted.batchwise.server.MatchReport
 import io.github.wellnoted.batchwise.server.NotFoundException
+import io.github.wellnoted.batchwise.server.UnmappedFamily
 import io.github.wellnoted.batchwise.server.UnmappedFood
+import io.github.wellnoted.batchwise.core.cart.ProductRule
+import io.github.wellnoted.batchwise.core.cart.RankedProduct
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import kotlin.math.roundToLong
 import io.github.wellnoted.batchwise.server.DishView
@@ -262,7 +265,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Every inventory item has a store category (get_inventory: category, categoryLabel, categoryEmoji, categorySource), worked out from its name, food and kind. The built-in eighteen are the defaults and list_categories shows the household's current list with item counts. When one is wrong, move it with set_item_category (item_id or item_ids for containers, food_id or food_ids for every container of a food, plus a category id or name, or clear=true to go back to the automatic one); many at once is one write. Add a category of the household's own with add_category (e.g. 'Baby'), and rename, re-emoji, hide or reorder any category with rename_category; remove_category removes one the household made and sends its items back to their automatic category or to move_items_to. Built-in categories can't be removed, only hidden. Only when the user asks or has corrected you.
 - An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks. map_product(s) with image_url (from search_products) gives a food without a picture the product image automatically; fill_inventory_photos (dry_run first) finds items still without one. Items with no picture show a category icon in the app.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
-- To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
+- To set up shopping, work through list_unmapped_foods(store), then suggest_products (a batch search that ranks neutrally unless the user gave a selection rule), and save the chosen products in bulk with map_products; use search_products for a single odd item. Prefer one map_products call over many map_product calls.
 - Walmart and Kroger can both be on. A food is mapped per store (map_product with store_id). walmart_cart_links covers the Walmart part of the list; kroger_cart adds the Kroger part to the user's Kroger cart (dry_run first; status not_connected means the user connects Kroger in the app).
 """
 
@@ -2409,7 +2412,7 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "map_products",
-                "Map many foods to products at once, as one change. With a propose-only token that's a single approval instead of one per food. Each item takes the same fields as map_product.",
+                "Map many foods to products at once, as one change (the last step of list_unmapped_foods -> suggest_products -> map_products; suggest_products returns ready-made items). With a propose-only token that's a single approval instead of one per food. Each item takes the same fields as map_product.",
                 Domain.LISTS, Access.PROPOSE, readOnly = false,
                 schema = {
                     putJsonObject("items") {
@@ -2429,17 +2432,140 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "list_unmapped_foods",
-                "Foods that recipes use but that have no product at the store they'd be bought from, most-used first. Work through these with search_products and map_products. Pass from/to to count only recipes planned in that range.",
+                "Foods that recipes use but that have no product at the store they'd be bought from. The efficient mapping workflow is: list_unmapped_foods(store) -> suggest_products -> map_products (one change set). " +
+                    "Without from/to the list is ranked by the household's planned meals (next 14 days: plannedRecipes), then by recipes in the whole library; pass rank=library to rank by the library only, or from/to to count only recipes planned in that range. " +
+                    "store=walmart|kroger|<store id> asks 'what is unmapped at this store?' for every food that is bought at all (not at home) and has no product there, including foods routed to another store (routedHere=false); routed_only=true keeps just the foods routed there. Without store, each food is checked at the store it is routed to today. " +
+                    "Each food carries its family (the same thing in other forms or brands), its form (raw, cooked, canned, ...) and brandLocked (a scanned brand). A cooked or brand-locked food is not what a store sells: map its buyable sibling instead. " +
+                    "include_variants=true returns {families:[{family, recipes, plannedRecipes, searchQuery, buyableFoodId, members}]}: five soy sauces are one line. Map one product for a whole family only when the household says so (map_products takes one item per food id, so repeat the product for each member).",
                 Domain.LISTS, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
+                    prop("store", "string", "walmart, kroger or another store id from list_stores: what is unmapped at that store (default: each food at the store it is routed to)")
                     prop("from", "string", "yyyy-MM-dd (optional)"); prop("to", "string", "yyyy-MM-dd (optional)")
-                    prop("limit", "integer", "Max results (default 100)")
+                    prop("rank", "string", "plan (default when from/to are not passed): planned meals first; library: by recipes in the whole library")
+                    prop("routed_only", "boolean", "With store: only foods routed to that store (default false)")
+                    prop("include_variants", "boolean", "Group variants of the same thing into families (default false)")
+                    prop("limit", "integer", "Max foods, or families with include_variants (default 100)")
                 },
             ) { a ->
-                ApiJson.encodeToJsonElement(
-                    ListSerializer(UnmappedFood.serializer()),
-                    service.unmappedFoods(a.strOrNull("from"), a.strOrNull("to"), a.int("limit") ?: 100),
-                )
+                val rank = a.strOrNull("rank")?.lowercase() ?: if (a.strOrNull("from") != null) "library" else "plan"
+                val limit = a.int("limit") ?: 100
+                val store = a.strOrNull("store")
+                try {
+                    if (a.bool("include_variants") == true) {
+                        buildJsonObject {
+                            put("families", ApiJson.encodeToJsonElement(ListSerializer(UnmappedFamily.serializer()),
+                                service.unmappedFamilies(a.strOrNull("from"), a.strOrNull("to"), limit, store, rank, a.bool("routed_only") == true)))
+                        }
+                    } else {
+                        ApiJson.encodeToJsonElement(
+                            ListSerializer(UnmappedFood.serializer()),
+                            service.unmappedFoods(a.strOrNull("from"), a.strOrNull("to"), limit, store, rank, a.bool("routed_only") == true),
+                        )
+                    }
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "bad arguments")
+                }
+            },
+            ToolDef(
+                "suggest_products",
+                "Batch search that proposes store products for many foods at once, ready for map_products. Workflow: list_unmapped_foods(store, include_variants) -> suggest_products -> review -> map_products. " +
+                    "Pass food_ids, or omit them to take the foods unmapped at the store (plan-ranked, up to max_foods; one_per_family=true takes just the buyable member of each family). " +
+                    "Each food is searched once at the store (the same search as search_products) and returns its top per_food candidates with size, price, unit price, imageUrl, inStock and 'why' (the reasons it ranked there), plus map_item: exactly the object for map_products items. ready_items has the first mappable candidate of each food. " +
+                    "Ranking is neutral by default: the store's search relevance, with out-of-stock products moved down. The selection rule is the household's, never yours: pass prefer only when the user told you a rule (for example 'store brand, else cheapest per unit'). " +
+                    "prefer examples: {\"brand\":\"store\"} (store brand first, if any); {\"sort\":\"unit_price\"}; {\"brand\":\"store\",\"sort\":\"unit_price\"}; {\"max_package\":{\"amount\":32,\"unit\":\"oz\"}} or \"32 oz\"; {\"min_package\":\"2 lb\"}; {\"in_stock\":true}; {\"brand\":\"Heinz\"}. " +
+                    "Unit prices of different kinds (weight, volume, count) are never compared; products without a unit price rank last. A cooked or scanned-brand food is searched by its plain name. " +
+                    "At most max_foods foods are searched per call (default 15, max 40). If the store errors or rate-limits, foods already searched keep their results, the failing food has status error and the rest are not_searched: call again with just those. " +
+                    "Dry run by default. apply=true (needs a prefer rule, and propose access to lists) maps each food's first mappable candidate as one change set. Check candidates against the household's wishes first: size, spoilage and the plan matter as much as price.",
+                Domain.LISTS, Access.READ, readOnly = false,
+                schema = {
+                    putJsonObject("food_ids") { put("type", "array"); put("description", "Foods to find products for (ids from list_unmapped_foods). Omit to use the foods unmapped at the store"); putJsonObject("items") { put("type", "string") } }
+                    prop("store", "string", "walmart, kroger or another store with a search (default: the household's primary enabled store)")
+                    putJsonObject("prefer") { put("type", "object"); put("description", "The caller's selection rule, optional: {brand?: 'store' or a brand name, sort?: 'unit_price', max_package?: {amount, unit} or '32 oz', min_package?, in_stock?: true}. Omitted = neutral ranking") }
+                    prop("per_food", "integer", "Candidates per food (default 3, max 8)")
+                    prop("max_foods", "integer", "Most foods to search in this call (default 15, max 40)")
+                    prop("one_per_family", "boolean", "When choosing foods automatically: only the buyable member of each family (default false)")
+                    prop("from", "string", "With automatic food choice: count only recipes planned from this date (yyyy-MM-dd)"); prop("to", "string", "... to this date")
+                    prop("rank", "string", "With automatic food choice: plan (default) or library")
+                    prop("routed_only", "boolean", "With automatic food choice: only foods routed to the store")
+                    prop("apply", "boolean", "Map the first mappable candidate of each food as one change set (needs prefer; default false = dry run)")
+                    prop("units", "string", "us (default) or metric: the units used in size and unit price text")
+                    prop("fetch_image", "boolean", "With apply: set false to skip fetching pictures (default true)")
+                },
+                needsFoods = true,
+            ) { a ->
+                val storeId = a.strOrNull("store") ?: a.strOrNull("store_id") ?: io.github.wellnoted.batchwise.core.cart.CartRouting.primarySearchStore(service.snapshot.data.household)
+                val rule = preferRule(a.obj("prefer"))
+                val apply = a.bool("apply") == true
+                if (apply && rule.isNeutral) throw ToolInputException("apply needs a prefer rule from the user; without one, review the candidates and call map_products")
+                if (apply && !p.can(Domain.LISTS, Access.PROPOSE)) throw ToolInputException("this token cannot change the shopping setup; leave apply off and pass ready_items to map_products")
+                val maxFoods = (a.int("max_foods") ?: 15).coerceIn(1, 40)
+                val perFood = (a.int("per_food") ?: 3).coerceIn(1, 8)
+                val notes = mutableListOf<String>()
+                val explicit = a.strings("food_ids")
+                val ids = if (explicit.isNotEmpty()) explicit else try {
+                    val rank = a.strOrNull("rank")?.lowercase() ?: if (a.strOrNull("from") != null) "library" else "plan"
+                    val routedOnly = a.bool("routed_only") == true
+                    val picked = if (a.bool("one_per_family") == true) {
+                        val families = service.unmappedFamilies(a.strOrNull("from"), a.strOrNull("to"), 1000, storeId, rank, routedOnly)
+                        families.filter { it.buyableFoodId == null }.takeIf { it.isNotEmpty() }?.let { skipped ->
+                            notes += "${skipped.size} families have only cooked or scanned-brand members and were left out: ${skipped.take(10).joinToString { it.family }}"
+                        }
+                        families.mapNotNull { it.buyableFoodId }
+                    } else service.unmappedFoods(a.strOrNull("from"), a.strOrNull("to"), 1000, storeId, rank, routedOnly).map { it.foodId }
+                    if (picked.size > maxFoods) notes += "${picked.size - maxFoods} more unmapped foods are not in this call; run it again after mapping these"
+                    picked.take(maxFoods)
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "bad arguments")
+                }
+                val system = if (a.strOrNull("units")?.lowercase() == "metric") UnitSystem.METRIC else UnitSystem.US
+                val today = service.today()
+                val results = service.suggestProducts(ids, storeId, rule, perFood, maxFoods)
+                fun mapItem(foodId: String, c: RankedProduct) = c.quote.packageQuantity?.takeIf { c.quote.sku.isNotBlank() }?.let { q ->
+                    buildJsonObject {
+                        put("food_id", foodId); put("store_id", storeId); put("product", c.quote.sku); put("name", c.quote.name)
+                        put("package_amount", q.amount); put("package_unit", q.unit.name)
+                        c.quote.priceCents?.let { put("price_cents", it) }
+                        c.quote.imageUrl?.let { put("image_url", it) }
+                    }
+                }
+                val chosen = results.mapNotNull { r -> r.candidates.firstOrNull { mapItem(r.foodId, it) != null }?.let { r.foodId to it } }
+                val applied = if (apply && chosen.isNotEmpty()) {
+                    val products = chosen.map { (foodId, c) ->
+                        Product(foodId, storeId, c.quote.name, c.quote.packageQuantity!!, sku = c.quote.sku, priceCents = c.quote.priceCents, imageUrl = c.quote.imageUrl?.takeIf { it.startsWith("https://") })
+                    }
+                    mapWithPictures("Map ${products.size} foods to $storeId products", products, a.bool("fetch_image") != false)
+                } else null
+                buildJsonObject {
+                    put("store", storeId)
+                    putJsonObject("rule") {
+                        put("neutral", rule.isNeutral)
+                        put("note", if (rule.isNeutral) "no selection rule: search relevance, out-of-stock moved down" else "the caller's rule, not a household default")
+                    }
+                    put("searched", results.count { it.status != "not_searched" })
+                    put("partial", results.any { it.status == "error" || it.status == "not_searched" })
+                    putJsonArray("notes") { notes.forEach { add(JsonPrimitive(it)) } }
+                    putJsonArray("results") {
+                        results.forEach { r ->
+                            addJsonObject {
+                                put("food_id", r.foodId); put("name", r.name); put("query", r.query); put("status", r.status)
+                                r.message?.let { put("message", it) }
+                                putJsonArray("candidates") {
+                                    r.candidates.forEachIndexed { i, c ->
+                                        add(buildJsonObject {
+                                            put("rank", i + 1)
+                                            ProductSearchView.productJson(ProductCandidate(c.quote, today, "live"), system, today).forEach { (k, v) -> put(k, v) }
+                                            putJsonArray("why") { c.reasons.forEach { add(JsonPrimitive(it)) } }
+                                            val item = mapItem(r.foodId, c)
+                                            if (item != null) put("map_item", item) else put("map_item_note", "no recognised size or sku, so it can't be mapped from here")
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    putJsonArray("ready_items") { chosen.forEach { (f, c) -> mapItem(f, c)?.let { add(it) } } }
+                    if (apply) put("applied", applied ?: buildJsonObject { put("status", "nothing to map") }) else put("dry_run", true)
+                }
             },
             ToolDef(
                 "list_stores", "The household's stores, the default store, and which foods are always bought at each. 'home' holds things the household grows or always has.",
@@ -2535,6 +2661,30 @@ object BatchWiseMcp {
         prop("price_cents", "integer", "Shelf price in cents, e.g. from search_products")
         prop("image_url", "string", "The product's imageUrl from search_products. Kept on the product, and fetched once as the food's picture unless the food already has one")
         prop("fetch_image", "boolean", "Set false to keep image_url as a reference without fetching a picture (default true)")
+    }
+
+    /** The caller's suggest_products rule. Absent or empty = neutral. */
+    private fun preferRule(o: JsonObject?): ProductRule {
+        if (o == null) return ProductRule()
+        fun size(k: String): Quantity? {
+            val v = o[k] ?: return null
+            if (v is JsonPrimitive) return io.github.wellnoted.batchwise.core.cart.PackageSize.parse(v.contentOrNull) ?: throw ToolInputException("$k: couldn't read a size from '${v.contentOrNull}' (try '32 oz')")
+            val obj = v as? JsonObject ?: throw ToolInputException("$k is {amount, unit} or text like '32 oz'")
+            val u = (obj["unit"] as? JsonPrimitive)?.contentOrNull ?: throw ToolInputException("$k.unit is required")
+            val unit = MeasureUnit.parse(u) ?: runCatching { MeasureUnit.valueOf(u.uppercase()) }.getOrNull() ?: throw ToolInputException("$k: unknown unit '$u'")
+            val amount = (obj["amount"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 } ?: throw ToolInputException("$k.amount must be a positive number")
+            return Quantity(amount, unit)
+        }
+        (o.keys - setOf("brand", "sort", "max_package", "min_package", "in_stock")).firstOrNull()
+            ?.let { throw ToolInputException("unknown prefer field '$it'; use brand, sort, max_package, min_package or in_stock") }
+        val sort = (o["sort"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+        if (sort != null && sort != "unit_price" && sort != "relevance") throw ToolInputException("prefer.sort is unit_price or relevance")
+        return ProductRule(
+            brand = (o["brand"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("any", true) },
+            sort = sort?.takeIf { it == "unit_price" },
+            maxPackage = size("max_package"), minPackage = size("min_package"),
+            inStock = (o["in_stock"] as? JsonPrimitive)?.booleanOrNull == true,
+        )
     }
 
     private fun productFrom(a: Args): Product {

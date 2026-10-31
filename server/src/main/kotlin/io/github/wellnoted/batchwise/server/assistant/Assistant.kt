@@ -415,6 +415,7 @@ class AssistantService(
             "build_shopping_list" to "Built the shopping list",
             "search_foods" to "Searched foods",
             "search_products" to "Searched products",
+            "suggest_products" to "Suggested products",
         )
     }
 }
