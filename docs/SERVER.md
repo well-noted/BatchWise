@@ -45,6 +45,10 @@ BATCHWISE_DATA_DIR=./data server/build/install/batchwise-server/bin/batchwise-se
 | `BATCHWISE_WALMART_KEY_VERSION` | *(none)* | The key version Walmart.io shows for your uploaded public key |
 | `BATCHWISE_WALMART_PRIVATE_KEY` | *(none)* | Path to the matching private key (PEM) |
 | `BATCHWISE_WALMART_PUBLISHER_ID` | *(none)* | Optional Impact publisher id, only needed for referral fees |
+| `KROGER_CLIENT_ID` | *(none)* | Client id of your Kroger developer app. Kroger search is on when this and the secret are set |
+| `KROGER_CLIENT_SECRET` | *(none)* | Client secret of the same app. Never logged or sent to phones |
+| `KROGER_REDIRECT_URI` | `BATCHWISE_PUBLIC_URL` + `/api/kroger/callback` | The redirect URI registered with the Kroger app. Needed only to connect an account for the cart |
+| `KROGER_API_BASE` | `https://api.kroger.com` | Only for testing against a stub |
 | `BATCHWISE_MAX_IMAGE_BYTES` | `8388608` (8 MiB) | Largest recipe photo the server stores (see [Recipe photos](#recipe-photos)) |
 | `BATCHWISE_ASSISTANT_CLAUDE` | *(none)* | Path to the `claude` (Claude Code) executable, which turns on phone chat with Claude Code |
 | `BATCHWISE_ASSISTANT_CODEX` | *(none)* | Path to the `codex` executable, which turns on phone chat with Codex |
@@ -123,6 +127,40 @@ The request signing follows Walmart's published scheme. It has been tested
 against a stub that verifies the signature, but not yet against Walmart
 itself. If the first real search fails with a 401, check the consumer id and
 key version first.
+
+## Kroger search and cart (optional)
+
+Kroger is a second store next to Walmart. Both can be on at once (Settings >
+Stores in the app); each store's shopping-list group sends to its own cart.
+
+1. **Register an app** at developer.kroger.com. Request the `product.compact`
+   scope for search and `cart.basic:write` for the cart, and register the
+   redirect URI `https://<your server>/api/kroger/callback` (it must match
+   `KROGER_REDIRECT_URI` exactly and be reachable from the phone's browser).
+2. **Set the environment** (the Compose file or TrueNAS app config):
+   ```yaml
+   KROGER_CLIENT_ID: "…"
+   KROGER_CLIENT_SECRET: "…"
+   KROGER_REDIRECT_URI: "https://nas.tail1234.ts.net/api/kroger/callback"
+   ```
+   On start the server logs `Kroger: on`; the secret is never logged.
+3. **In the app**, Settings > Stores: turn Kroger on, find your store by ZIP
+   code, and tap Connect Kroger. That opens Kroger's sign-in page; after you
+   approve, Kroger returns to the server's callback and the account is
+   connected. The sign-in (access and refresh tokens) is saved in
+   `kroger.json` in the data directory and refreshed automatically. Disconnect
+   removes the tokens.
+
+Search uses client credentials, so it needs no sign-in, but prices and stock
+only come back for the Kroger store picked in the app. The cart needs the
+signed-in account. A list sent to Kroger before connecting shows a Connect
+Kroger button instead of failing.
+
+This was written from Kroger's public API documentation and has been tested
+against a stub, not against Kroger itself. Unverified until the first real
+call: whether `filter.productId` accepts a comma-separated list, whether
+`PUT /v1/cart/add` wants a `modality` per item, how weight-priced items report
+price, and whether Kroger accepts a plain-http redirect URI.
 
 ## Assistant bridge: chat from the phone (optional)
 
@@ -417,7 +455,8 @@ The server lists only the tools a token's scopes allow.
 | `build_shopping_list` | Any date range, past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list, with `lines` (sku, quantity in packages, `quantity_uncertain` when the count is a guess) and optional `quantities` overrides. Long lists are split into several links, with a note giving totals |
-| `search_products` | Search Walmart (when configured) with size, price, unit price normalized per oz, lb, fl oz or count (`units`: us or metric), in-stock, store-brand flag, when the price was recorded and a `stale` flag (older than 14 days); `sort=unit_price`, `group_sizes` (every size of a product line together, best value marked) and `food_id` (adds prices the household recorded for that food) |
+| `kroger_cart` | Add the Kroger part of the list to the connected Kroger cart (`dry_run` first). `status` is `added`, `dry_run`, `nothing_new`, `not_connected` (with `authorize_url`) or `kroger_off`; `lines` as for `walmart_cart_links` |
+| `search_products` | Search Walmart or Kroger (`store`; default the household's primary enabled store, normally Walmart; when configured) with size, price, unit price normalized per oz, lb, fl oz or count (`units`: us or metric), in-stock, store-brand flag, when the price was recorded and a `stale` flag (older than 14 days); `sort=unit_price`, `group_sizes` (every size of a product line together, best value marked) and `food_id` (adds prices the household recorded for that food) |
 | `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
 | `list_unmapped_foods` | Foods recipes use that have no product yet, most-used first |
 | `get_foods`, `mark_not_food`, `set_food_details` | Check what food ids are before using them (`confirm_ingredient_matches` also takes `dry_run`); take non-foods like "garnish of choice" out of the match queue (foil, parchment and skewers are recognised already); fix any food's aisle, category, role or unit weights, USDA foods included |
@@ -447,7 +486,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Processes | `GET /processes?all=` · `GET /processes/attention?within=` · `GET /processes/templates` · `POST /processes` (the `start_process` body) · `POST /processes/{id}/log {"type": "check", "taste": "tart", "ph": 3.2, "next_in_days": 2}` · `POST /processes/{id}/advance {"stage": "Second ferment", "amount": 6}` · `POST /processes/{id}/finish {"location": "fridge"}` · `POST /processes/{id}/discard {"reason": "mould"}` |
 | Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
 | Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
-| Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` |
+| Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
 | Lists | `GET /lists/extras` · `POST /lists/extras` (array of items) · `DELETE /lists/extras/{id}` |

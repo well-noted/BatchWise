@@ -26,6 +26,8 @@ data class Config(
     val serverName: String,
     /** Walmart.io affiliate credentials. All three are needed for product search; without them it's off. */
     val walmart: WalmartIoConfig? = null,
+    /** Kroger Public API app credentials. Both the id and the secret are needed; without them Kroger is off. */
+    val kroger: KrogerConfig? = null,
     /** Local agent CLIs the phone can chat with. Both are off unless a path is set. */
     val assistant: AssistantConfig = AssistantConfig(),
     /** The largest recipe photo the server will store. */
@@ -57,6 +59,7 @@ data class Config(
             publicUrl = env["BATCHWISE_PUBLIC_URL"]?.takeIf { it.isNotBlank() }?.trimEnd('/'),
             serverName = env["BATCHWISE_NAME"]?.takeIf { it.isNotBlank() } ?: "BatchWise",
             walmart = WalmartIoConfig.fromEnv(env),
+            kroger = KrogerConfig.fromEnv(env),
             assistant = AssistantConfig.fromEnv(env),
             maxImageBytes = env["BATCHWISE_MAX_IMAGE_BYTES"]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_MAX_IMAGE_BYTES,
             barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
@@ -86,6 +89,38 @@ data class WalmartIoConfig(
                 id.trim(), version.trim(), Paths.get(key.trim()),
                 env["BATCHWISE_WALMART_PUBLISHER_ID"]?.takeIf { it.isNotBlank() },
                 env["BATCHWISE_WALMART_API_BASE"]?.takeIf { it.isNotBlank() } ?: io.github.wellnoted.batchwise.core.cart.WalmartIoItems.API_BASE,
+            )
+        }
+    }
+}
+
+/**
+ * A Kroger developer app (developer.kroger.com). The secret never leaves this class:
+ * [toString] hides it and nothing logs it.
+ */
+data class KrogerConfig(
+    val clientId: String,
+    val clientSecret: String,
+    /**
+     * The OAuth redirect URI registered with the Kroger app, e.g.
+     * `https://nas.tail1234.ts.net/api/kroger/callback`. Needed only for connecting an
+     * account (adding to a cart). Defaults to `BATCHWISE_PUBLIC_URL` + `/api/kroger/callback`.
+     */
+    val redirectUri: String? = null,
+    /** Overridable for testing against a stub. */
+    val apiBase: String = io.github.wellnoted.batchwise.core.cart.KrogerApi.API_BASE,
+) {
+    override fun toString() = "KrogerConfig(clientId=$clientId, redirectUri=$redirectUri)"
+
+    companion object {
+        fun fromEnv(env: Map<String, String>): KrogerConfig? {
+            val id = env["KROGER_CLIENT_ID"]?.takeIf { it.isNotBlank() } ?: return null
+            val secret = env["KROGER_CLIENT_SECRET"]?.takeIf { it.isNotBlank() } ?: return null
+            val redirect = env["KROGER_REDIRECT_URI"]?.takeIf { it.isNotBlank() }?.trim()
+                ?: env["BATCHWISE_PUBLIC_URL"]?.takeIf { it.isNotBlank() }?.trim()?.trimEnd('/')?.plus("/api/kroger/callback")
+            return KrogerConfig(
+                id.trim(), secret.trim(), redirect,
+                env["KROGER_API_BASE"]?.takeIf { it.isNotBlank() }?.trim() ?: io.github.wellnoted.batchwise.core.cart.KrogerApi.API_BASE,
             )
         }
     }

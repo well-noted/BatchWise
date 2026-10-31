@@ -8,6 +8,7 @@ import io.github.wellnoted.batchwise.server.foods.ChainedLookup
 import io.github.wellnoted.batchwise.server.foods.OpenFoodFactsLookup
 import io.github.wellnoted.batchwise.server.foods.UpcItemDbLookup
 import io.github.wellnoted.batchwise.server.foods.UsdaDatabase
+import io.github.wellnoted.batchwise.server.prices.KrogerService
 import io.github.wellnoted.batchwise.server.prices.WalmartIoProvider
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
@@ -45,6 +46,8 @@ Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PO
              BATCHWISE_NAME (shown on the phone when pairing; default BatchWise),
              BATCHWISE_WALMART_CONSUMER_ID, BATCHWISE_WALMART_KEY_VERSION, BATCHWISE_WALMART_PRIVATE_KEY
              (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search,
+             KROGER_CLIENT_ID, KROGER_CLIENT_SECRET and KROGER_REDIRECT_URI (default <public url>/api/kroger/callback):
+             Kroger product search and cart (register an app at developer.kroger.com),
              BATCHWISE_ASSISTANT_CLAUDE / BATCHWISE_ASSISTANT_CODEX (paths to the CLIs): phone chat with a local agent
 """
 
@@ -85,9 +88,15 @@ private fun serve(config: Config) {
             }
         } ?: println("Walmart.io product search: off (set BATCHWISE_WALMART_CONSUMER_ID, _KEY_VERSION and _PRIVATE_KEY to enable)")
     }
+    val kroger = config.kroger?.let { k ->
+        KrogerService(k, KrogerService.stateFileIn(config.dataDir)).also {
+            println("Kroger: on (client ${k.clientId}; " + (if (k.redirectUri != null) "account sign-in redirect ${k.redirectUri}" else "no KROGER_REDIRECT_URI, so adding to a cart can't be connected") + ")")
+        }
+    } ?: run { println("Kroger: off (set KROGER_CLIENT_ID and KROGER_CLIENT_SECRET to enable)"); null }
+    val allProviders = if (kroger != null) providers + ("kroger" to kroger) else providers
     val lookups = if (config.barcodeLookups) ChainedLookup(listOf(OpenFoodFactsLookup(), UpcItemDbLookup())) else null
     println("Barcode lookups: " + if (lookups != null) "Open Food Facts, then UPCitemdb" else "off")
-    val service = BatchWiseService(store, usda, providers, foodsDbPath = config.foodsDb, products = lookups)
+    val service = BatchWiseService(store, usda, allProviders, foodsDbPath = config.foodsDb, products = lookups, kroger = kroger)
     kotlinx.coroutines.runBlocking { service.migrateInventory() }?.let { println("Inventory: ${it.changes.size} items brought up to date (undoable: ${it.id})") }
     val fetcher = PageFetcher(allowPrivate = config.allowPrivateFetch)
     if (store.tokens.isEmpty() && config.adminToken == null) {

@@ -252,6 +252,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
+- Walmart and Kroger can both be on. A food is mapped per store (map_product with store_id). walmart_cart_links covers the Walmart part of the list; kroger_cart adds the Kroger part to the user's Kroger cart (dry_run first; status not_connected means the user connects Kroger in the app).
 """
 
 /** Thrown for bad tool arguments. Becomes an error result, not a protocol failure. */
@@ -2141,8 +2142,49 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
+                "kroger_cart",
+                "Adds the Kroger part of the shopping list to the user's Kroger cart, the Kroger counterpart of walmart_cart_links (which is unchanged). Unlike Walmart there is no link: the server adds the items itself, as the user signed in to Kroger, so call with dry_run=true first and show `lines` (sku = UPC, name, quantity in packages, quantity_uncertain with a reason when 1 was sent as a guess) before sending for real. Quantities work like walmart_cart_links: amount still needed after inventory / package size, rounded up; fix uncertain lines with map_product (store_id kroger, package_amount and package_unit) or pass `quantities`. Items without a mapped Kroger product are `unmapped`. `status` is added, dry_run, nothing_new (everything was already sent), not_connected (the user must connect Kroger in the app under Settings > Stores; authorize_url opens the sign-in page) or kroger_off (the household has Kroger turned off). Kroger adds to the cart, so keep only_new on when re-sending.",
+                Domain.LISTS, Access.READ, readOnly = false,
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    putJsonObject("quantities") {
+                        put("type", "object"); put("description", "Override packages per line: {food_id or item name: number of packages}. 0 leaves the line out.")
+                        putJsonObject("additionalProperties") { put("type", "integer") }
+                    }
+                    prop("only_new", "boolean", "Leave out quantities already sent for this date range (default true)")
+                    prop("dry_run", "boolean", "Show what would be added without touching the cart (default false)")
+                    prop("mark_pushed", "boolean", "Record what was sent (default true)")
+                },
+                required = listOf("from"),
+            ) { a ->
+                service.requireRead(p, Domain.PLAN)
+                val from = a.str("from")
+                val overrides = a.obj("quantities")?.mapValues { (k, v) ->
+                    (v as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it >= 0 && it == Math.floor(it) }?.toInt()
+                        ?: throw ToolInputException("quantities.$k must be a whole number of packages")
+                }.orEmpty()
+                val dryRun = a.bool("dry_run") == true
+                // Filling a real cart is an outside effect: a token below direct access may only preview it.
+                if (!dryRun && !p.can(Domain.LISTS, Access.DIRECT)) throw ToolInputException("this token may only preview the Kroger cart (dry_run=true); sending it needs direct access to lists")
+                val r = service.krogerCart(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, record = a.bool("mark_pushed") != false, dryRun = dryRun, overrides = overrides)
+                buildJsonObject {
+                    put("status", r.status)
+                    putJsonArray("lines") {
+                        r.lines.forEach { l ->
+                            addJsonObject {
+                                put("sku", l.sku); put("name", l.name); put("quantity", l.quantity)
+                                l.uncertain?.let { put("quantity_uncertain", it) }
+                            }
+                        }
+                    }
+                    putJsonArray("unmapped") { r.unmapped.forEach { add(JsonPrimitive(it)) } }
+                    putJsonArray("notes") { r.notes.forEach { add(JsonPrimitive(it)) } }
+                    r.authorizeUrl?.let { put("authorize_url", it) }
+                }
+            },
+            ToolDef(
                 "search_products",
-                "Search a store's catalog for products. Each result has the package size (size.amount, size.unit, size.text), price (priceCents), unit price normalized so sizes of the same item compare directly (unitPrice: valueCents per oz for weight, with perLbCents, per fl oz for volume, per count for countable; text is in the chosen units), inStock, whether it's the store brand, priceRecordedAt (yyyy-MM-dd) and stale (true when the price is more than 14 days old). " +
+                "Search a store's catalog (walmart or kroger) for products; pass store, otherwise the household's primary enabled store is used. Kroger results have the same shape, with sku = the product UPC, and carry prices and stock only for the Kroger store chosen in the app's Settings > Stores. Each result has the package size (size.amount, size.unit, size.text), price (priceCents), unit price normalized so sizes of the same item compare directly (unitPrice: valueCents per oz for weight, with perLbCents, per fl oz for volume, per count for countable; text is in the chosen units), inStock, whether it's the store brand, priceRecordedAt (yyyy-MM-dd) and stale (true when the price is more than 14 days old). " +
                     "When unitPrice is null the size wasn't recognised: don't guess, and never compare unit prices of different kinds (weight vs volume vs count). " +
                     "sort=unit_price puts the cheapest per unit first; group_sizes=true returns {groups:[{line, bestValueSku, sizes}]} with every size of a product line together, cheapest unit price first, and bestValue on the best in-stock size. " +
                     "Cheapest per unit is not always the right buy: pick the cheapest size the household will use before it spoils (check get_inventory, the plan and shelf life), skip out-of-stock sizes, and re-check stale prices. " +
@@ -2150,8 +2192,9 @@ object BatchWiseMcp {
                 Domain.LISTS, Access.READ, readOnly = true,
                 schema = {
                     prop("query", "string", "What to search for, e.g. 'large eggs' or 'long grain white rice'")
-                    prop("store_id", "string", "Store id (default walmart)")
-                    prop("limit", "integer", "Max results (default 10, max 25)")
+                    prop("store", "string", "walmart or kroger (default: the household's primary enabled store, normally walmart). store_id means the same")
+                    prop("store_id", "string", "Same as store")
+                    prop("limit", "integer", "Max results (default 10, max 25; Kroger allows 50)")
                     prop("sort", "string", "relevance (default) or unit_price (cheapest per oz / fl oz / count first; sizes without a unit price last)")
                     prop("group_sizes", "boolean", "Group all sizes of the same product line together (default false)")
                     prop("units", "string", "us (default) or metric: the units used in the size and unit price text")
@@ -2159,7 +2202,8 @@ object BatchWiseMcp {
                 },
                 required = listOf("query"),
             ) { a ->
-                val storeId = a.strOrNull("store_id") ?: "walmart"
+                val named = a.strOrNull("store") ?: a.strOrNull("store_id")
+                val storeId = named ?: io.github.wellnoted.batchwise.core.cart.CartRouting.primarySearchStore(service.snapshot.data.household)
                 val foodId = a.strOrNull("food_id")
                 val today = service.today()
                 val live = try {
@@ -2169,7 +2213,7 @@ object BatchWiseMcp {
                     emptyList() // no store search, but recorded prices can still answer
                 }
                 val recorded = foodId?.let { f ->
-                    service.snapshot.data.household.products.filter { it.foodId == f && (a.strOrNull("store_id") == null || it.storeId == storeId) }.map {
+                    service.snapshot.data.household.products.filter { it.foodId == f && (named == null || it.storeId == storeId) }.map {
                         ProductCandidate(
                             ProductQuote(it.sku ?: it.name, it.name, it.priceCents, packageQuantity = it.packageQuantity),
                             it.priceSeen.orEmpty(), "recorded",
@@ -2308,8 +2352,8 @@ object BatchWiseMcp {
 
     private fun JsonObjectBuilder.productSchema() {
         prop("food_id", "string", "Food id (from a recipe ingredient's foodId)")
-        prop("store_id", "string", "Store id (default walmart). 'home' means always on hand, never bought")
-        prop("product", "string", "A walmart.com product URL or item id, or another store's SKU. Not needed for 'home'")
+        prop("store_id", "string", "Store id (default walmart): walmart, kroger, or another store. A food can be mapped at several stores. 'home' means always on hand, never bought")
+        prop("product", "string", "A walmart.com product URL or item id; for store_id kroger the product's UPC (the sku from search_products) or a kroger.com product link; or another store's SKU. Not needed for 'home'")
         prop("name", "string", "Product name as sold")
         prop("package_amount", "number", "Package size amount, e.g. 2.5")
         prop("package_unit", "string", "Package size unit, e.g. LB, OZ, FL_OZ, G, ITEM")
@@ -2323,7 +2367,11 @@ object BatchWiseMcp {
             return Product(foodId, store, a.strOrNull("name") ?: "Always on hand", Quantity(1.0, MeasureUnit.ITEM))
         }
         val raw = a.str("product")
-        val sku = if (store == "walmart") WalmartLinkCart.itemIdFrom(raw) ?: throw ToolInputException("couldn't find a Walmart item id in '$raw'") else raw
+        val sku = when (store) {
+            "walmart" -> WalmartLinkCart.itemIdFrom(raw) ?: throw ToolInputException("couldn't find a Walmart item id in '$raw'")
+            "kroger" -> io.github.wellnoted.batchwise.core.cart.KrogerApi.upcFrom(raw) ?: throw ToolInputException("couldn't find a Kroger UPC in '$raw' (use the sku from search_products)")
+            else -> raw
+        }
         val unit = a.str("package_unit").let { MeasureUnit.parse(it) ?: runCatching { MeasureUnit.valueOf(it.uppercase()) }.getOrNull() }
             ?: throw ToolInputException("unknown package_unit '${a.str("package_unit")}'")
         val amount = a.num("package_amount")?.takeIf { it > 0 } ?: throw ToolInputException("package_amount must be a positive number")

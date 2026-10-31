@@ -21,7 +21,7 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.time.Clock
 import java.util.Base64
 
-class PriceProviderException(message: String) : RuntimeException(message)
+class PriceProviderException(message: String, val status: Int? = null) : RuntimeException(message)
 
 /**
  * Product search and prices from the Walmart.io affiliate API, signed with the
