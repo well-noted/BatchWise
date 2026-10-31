@@ -300,7 +300,7 @@ class ImagesTest {
         service.submit(principal, "Photo", listOf(Change.SetRecipeImage("soup", sha)))
 
         val body = json.parseToJsonElement(get("/api/sync/photos") { bearerAuth(device) }.bodyAsText()).jsonObject
-        assertEquals(setOf("seq", "recipeImages"), body.keys)
+        assertEquals(setOf("seq", "recipeImages", "inventoryImages"), body.keys)
         assertEquals(sha, body["recipeImages"]!!.jsonObject["soup"]!!.jsonPrimitive.content)
         assertEquals(2, body["seq"]!!.jsonPrimitive.content.toInt())
         assertEquals(HttpStatusCode.Unauthorized, get("/api/sync/photos").status)
