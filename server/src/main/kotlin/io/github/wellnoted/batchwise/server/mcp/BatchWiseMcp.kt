@@ -111,6 +111,7 @@ import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.server.PortionResult
 import io.github.wellnoted.batchwise.server.BatchWiseService
+import io.github.wellnoted.batchwise.server.swapIngredient
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.server.PlanPreview
@@ -1219,6 +1220,41 @@ object BatchWiseMcp {
                         put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatches(p, pairs)))
                     }
                 }
+            },
+            ToolDef(
+                "swap_ingredient",
+                "Replace one food with another across many recipes in one call (whole wheat spaghetti → Banza chickpea spaghetti). Every ingredient line that uses the old food, including lines already linked to it, is relinked to the new food so nutrition and portions come from the new food, and the line keeps its amount and unit. " +
+                    "Unlinked lines with the old name are linked too. With rename_text (default true) the line name, the recipe title and any mention in the steps take the new name (steps never get amounts). " +
+                    "dry_run defaults to TRUE: it saves nothing and lists every recipe, line and text edit it would make, plus everything it skips and why (two lines for the old food, a name that is part of another thing like 'spaghetti sauce', an amount the new food can't use such as cups without a density, a recipe that already has the new food). " +
+                    "For anything beyond a recipe or two, show the dry run to the user, then call again with dry_run=false: all changes go in as ONE change set, applied or proposed (go by result.status; a proposal waits for a person to approve it in the app). " +
+                    "Scope is exactly one of all, recipe_ids or search. exclude leaves recipes alone by id, and by text: a pattern in a recipe's title skips that recipe, in an ingredient line's name skips that line only (for example 'lasagna').",
+                Domain.RECIPES, Access.PROPOSE, readOnly = false, needsFoods = true,
+                schema = {
+                    prop("old_food", "string", "The food to replace: a food id, or its exact name (an inexact name is refused with candidates; find ids with search_foods)")
+                    prop("new_food", "string", "The food to use instead: a food id or exact name")
+                    prop("all", "boolean", "Scope: every recipe")
+                    stringArray("recipe_ids", "Scope: just these recipes (a recipe that doesn't use the old food is listed as skipped)")
+                    prop("search", "string", "Scope: recipes matching this search, as in search_recipes")
+                    stringArray("exclude_recipe_ids", "Recipes to leave alone")
+                    stringArray("exclude_text", "Case-insensitive patterns: found in a recipe title the recipe is skipped; found in an ingredient line's name only that line is skipped. Mentions of them in steps are never rewritten")
+                    prop("new_name", "string", "How recipes should write the new food (default: the new food's name; set it when that name is a long database name)")
+                    prop("rename_text", "boolean", "Rename the lines and rewrite the title and steps to the new name (default true); false only relinks")
+                    prop("dry_run", "boolean", "Default true: only report. Pass false to apply or propose")
+                },
+                required = listOf("old_food", "new_food"),
+            ) { a ->
+                val scopes = listOfNotNull(
+                    if (a.bool("all") == true) io.github.wellnoted.batchwise.server.SwapScope.All else null,
+                    a.strings("recipe_ids").takeIf { it.isNotEmpty() }?.let { io.github.wellnoted.batchwise.server.SwapScope.Ids(it) },
+                    a.strOrNull("search")?.let { io.github.wellnoted.batchwise.server.SwapScope.Search(it) },
+                )
+                val scope = scopes.singleOrNull() ?: throw ToolInputException("give exactly one scope: all=true, recipe_ids, or search")
+                val report = service.swapIngredient(
+                    p, a.str("old_food"), a.str("new_food"), scope,
+                    io.github.wellnoted.batchwise.core.recipe.SwapExclusions(a.strings("exclude_recipe_ids").toSet(), a.strings("exclude_text")),
+                    a.strOrNull("new_name"), a.bool("rename_text") != false, a.bool("dry_run") != false,
+                )
+                ApiJson.encodeToJsonElement(io.github.wellnoted.batchwise.server.SwapReport.serializer(), report)
             },
             ToolDef(
                 "mark_not_food",
