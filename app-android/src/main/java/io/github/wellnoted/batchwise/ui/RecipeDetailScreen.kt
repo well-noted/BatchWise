@@ -196,7 +196,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val viewed = entry ?: planned.firstOrNull { it.date == date && it.occasionId == occasionId }
     val week = if (drink) emptyList() else if (planned.isNotEmpty()) {
         io.github.wellnoted.batchwise.core.household.RecipeWeek.of(
-            planned, household.members().map { it.id }, viewed, fresh, calc, batchCalc, portionable,
+            planned, io.github.wellnoted.batchwise.core.household.RecipeWeek.eating(household.members().map { it.id }, planned), viewed, fresh, calc, batchCalc, portionable,
         ).map { w ->
             // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
             val servings = w.entries.sumOf { e -> e.attendees.first { it.personId == w.personId }.servings }
@@ -483,6 +483,16 @@ fun RecipeDetailScreen(
                     )
                 }
 
+                // Guests on this week's meals eat it too, so they're listed like everyone. Who they are is set on the Day screen: read-only here.
+                if (!m.isDrink) m.week.filter { w -> members.none { it.id == w.personId } }.forEach { w ->
+                    DaysRow(m.avatar(w.personId), m.monday, w.days, null)
+                    val kcal = w.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
+                    Text(
+                        "${m.household.person(w.personId)?.name ?: "A guest"} (guest) eats ${kcal?.let { "$it cal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}",
+                        Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 OutlinedButton(onClick = { weighing = true }, Modifier.align(Alignment.CenterHorizontally)) {
                     Icon(Icons.Outlined.Scale, null); Box(Modifier.size(8.dp)); Text("Portion a cooked batch")
                 }
@@ -511,7 +521,7 @@ fun RecipeDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
                         AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
-                        Text("  ${withPortions.size} ${if (withPortions.size == 1) "person" else "people"} · $days day${if (days == 1) "" else "s"}" + (withPortions.firstNotNullOfOrNull { it.shownDate }?.takeIf { fresh }?.let { " (${Dates.day(Dates.parse(it))})" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+                        Text("  ${io.github.wellnoted.batchwise.core.household.RecipeWeek.headcount(withPortions.size, withPortions.count { w -> members.none { it.id == w.personId } })} · $days day${if (days == 1) "" else "s"}" + (withPortions.firstNotNullOfOrNull { it.shownDate }?.takeIf { fresh }?.let { " (${Dates.day(Dates.parse(it))})" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     }
                     if (fresh && m.week.any { it.days.size > 1 }) Text(
                         "Made fresh, so these are one day's amounts. Make it again each day it's planned.",
@@ -687,7 +697,7 @@ private fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 
 /** An avatar and the week's seven days, filled where this person eats the recipe. Tapping a day toggles it. */
 @Composable
-private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>, onToggle: (LocalDate) -> Unit) {
+private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>, onToggle: ((LocalDate) -> Unit)?) {
     val primary = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Avatar(avatar, 40)
@@ -696,7 +706,7 @@ private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>, onTog
             val day = monday.plusDays(d)
             val on = day.toString() in days
             Box(
-                Modifier.size(34.dp).clip(CircleShape).clickable { onToggle(day) }.then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
+                Modifier.size(34.dp).clip(CircleShape).then(if (onToggle != null) Modifier.clickable { onToggle(day) } else Modifier).then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)

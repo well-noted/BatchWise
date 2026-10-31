@@ -34,6 +34,17 @@ object RecipeWeek {
         portions.map { WeekPortions(it.attendee.personId, emptyList(), emptyList(), listOf(it)) }
 
     /**
+     * The household [members], then anyone else on [planned]'s meals (guests) in the order they appear, so a
+     * guest's portion is cooked, bought and shown like anyone's.
+     */
+    fun eating(members: List<String>, planned: List<PlanEntry>): List<String> =
+        (members + planned.flatMap { e -> e.attendees.map { it.personId } }).distinct()
+
+    /** "1 person", "4 people (2 guests)": how many the quantities are for. */
+    fun headcount(total: Int, guests: Int): String =
+        "$total ${if (total == 1) "person" else "people"}" + if (guests > 0) " ($guests ${if (guests == 1) "guest" else "guests"})" else ""
+
+    /**
      * [planned] is this recipe's meals for the week. [viewed] is the meal the
      * screen was opened on, if any.
      *
