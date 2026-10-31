@@ -30,6 +30,7 @@ batchwise-server [command]
                                          all=propose. --admin is for the household's own devices.
   token list                             List tokens (never shows the secrets)
   token revoke ID                        Revoke a token
+  health                                 Ask the server on this machine's BATCHWISE_PORT if it is up (exit 0 if so). For container health checks.
   pair [--url URL] [--minutes N] [--person NAME|ID] [--invert] [--ascii] [--svg FILE]
                                          Show a QR code that pairs a phone with this server. It works once and
                                          expires after N minutes (default 10). URL is how phones reach the server
@@ -49,9 +50,14 @@ Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PO
 """
 
 fun main(args: Array<String>) {
-    val config = Config.fromEnv()
+    val config = try {
+        Config.fromEnv()
+    } catch (e: IllegalArgumentException) {
+        System.err.println(e.message); exitProcess(2)
+    }
     when (args.firstOrNull() ?: "serve") {
         "serve" -> serve(config)
+        "health" -> exitProcess(if (healthy(config)) 0 else 1)
         "token" -> runBlocking { tokenCommand(config, args.drop(1)) }
         "pair" -> runBlocking { pairCommand(config, args.drop(1)) }
         "-h", "--help", "help" -> println(USAGE.trim())
@@ -102,7 +108,7 @@ private fun serve(config: Config) {
         else "Assistant bridge: " + (assistant?.describe() ?: "off"),
     )
     launchers.forEach { println("  $it") }
-    embeddedServer(
+    val server = embeddedServer(
         CIO,
         configure = {
             connector { port = config.port; host = config.host }
@@ -111,8 +117,23 @@ private fun serve(config: Config) {
         },
     ) {
         batchWiseModule(service, config, fetcher, assistant)
-    }.start(wait = true)
+    }
+    // SIGTERM (docker stop, TrueNAS) lets in-flight requests finish. Every change is written to disk before it is
+    // answered, so there is nothing else to flush.
+    Runtime.getRuntime().addShutdownHook(Thread({
+        println("Shutting down: finishing requests in flight")
+        server.stop(gracePeriodMillis = 1_000, timeoutMillis = 15_000)
+        println("Stopped")
+    }, "shutdown"))
+    server.start(wait = true)
 }
+
+/** True when the server on this machine answers `/health` with 200. */
+private fun healthy(config: Config): Boolean = runCatching {
+    val c = java.net.URI("http://127.0.0.1:${config.port}/health").toURL().openConnection() as java.net.HttpURLConnection
+    c.connectTimeout = 3_000; c.readTimeout = 3_000
+    c.responseCode == 200
+}.getOrDefault(false)
 
 private suspend fun tokenCommand(config: Config, args: List<String>) {
     val store = FileStore(config.dataDir)

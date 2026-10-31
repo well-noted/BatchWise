@@ -44,10 +44,20 @@ data class Config(
     companion object {
         const val DEFAULT_MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
+        const val DEFAULT_PORT = 8484
+
+        /** The port from `BATCHWISE_PORT`, or the default when it's unset or blank. A bad value fails with a clear message. */
+        fun parsePort(raw: String?): Int {
+            val text = raw?.trim().orEmpty()
+            if (text.isEmpty()) return DEFAULT_PORT
+            return text.toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: throw IllegalArgumentException("BATCHWISE_PORT must be a number from 1 to 65535, not '$text'")
+        }
+
         fun fromEnv(env: Map<String, String> = System.getenv()) = Config(
             dataDir = Paths.get(env["BATCHWISE_DATA_DIR"] ?: "data"),
             host = env["BATCHWISE_HOST"] ?: "0.0.0.0",
-            port = env["BATCHWISE_PORT"]?.toInt() ?: 8484,
+            port = parsePort(env["BATCHWISE_PORT"]),
             allowedHosts = listOf("localhost", "127.0.0.1", "[::1]") +
                 env["BATCHWISE_ALLOWED_HOSTS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
             adminToken = env["BATCHWISE_ADMIN_TOKEN"]?.takeIf { it.isNotBlank() },

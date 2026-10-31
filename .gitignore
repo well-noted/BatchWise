@@ -43,3 +43,6 @@ handoffs/
 
 # Kotlin daemon logs
 .kotlin/
+
+# Launcher releases and logs (scripts/batchwise-server.ps1)
+server-run/
