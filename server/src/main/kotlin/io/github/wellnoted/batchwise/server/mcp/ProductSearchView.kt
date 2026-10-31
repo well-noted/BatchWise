@@ -38,6 +38,10 @@ object ProductSearchView {
         }
     }
 
+    /** One product in the search_products shape. */
+    fun productJson(c: ProductCandidate, system: UnitSystem, today: String): kotlinx.serialization.json.JsonObject =
+        buildJsonObject { product(c, system, today, bestValue = null) }
+
     private fun JsonObjectBuilder.product(c: ProductCandidate, system: UnitSystem, today: String, bestValue: Boolean?) {
         val q = c.quote
         put("sku", q.sku); put("name", q.name)

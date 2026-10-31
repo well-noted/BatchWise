@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
+import io.github.wellnoted.batchwise.core.shopping.FoodFamily
 import io.github.wellnoted.batchwise.core.units.Quantity
 
 /**
@@ -97,6 +98,10 @@ class IngredientMatcher(
         if (food.source?.dataType == "foundation") s += 0.3
         s -= 0.04 * ft.size
         if (Regex("[A-Z]{3,}").containsMatchIn(food.name)) s -= 0.8 // brand names are upper-case in USDA
+        // A store sells the raw thing: "cooked, grilled" only fits a line that says so, and a scanned brand never fits a generic line.
+        if (fset.any { FoodFamily.isCookedWord(it) && it !in all }) s -= COOKED_PENALTY
+        if (fset.any { FoodFamily.isCookedWord(it) && it in all }) s += COOKED_ASKED_BONUS
+        if (FoodFamily.isBrandLocked(food)) s -= BRAND_LOCKED_PENALTY
         // Category sense checks, for the two misses seen in imported recipe data:
         val category = food.category.orEmpty().lowercase()
         val wantsMeat = all.any { it in MEAT_WORDS }
@@ -114,6 +119,10 @@ class IngredientMatcher(
     companion object {
         /** Remembered in place of a food id for names that aren't food. */
         const val NOT_FOOD = "none"
+
+        private const val COOKED_PENALTY = 0.9
+        private const val COOKED_ASKED_BONUS = 0.6
+        private const val BRAND_LOCKED_PENALTY = 0.8
 
         private val NON_FOOD = Regex(
             """\b(foil|parchment|wax paper|plastic wrap|cling (film|wrap)|paper towels?|toothpicks?|skewers?|(kitchen |cooking )?twine|""" +
