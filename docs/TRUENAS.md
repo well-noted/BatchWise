@@ -42,6 +42,7 @@ Environment variables (all optional; the defaults suit a container):
 | `BATCHWISE_PORT` | `8484` | change only with the port mapping |
 | `BATCHWISE_ALLOWED_HOSTS` | *(none)* | the names phones use, e.g. `nas.local,nas.tail1234.ts.net` (`*` turns the check off) |
 | `BATCHWISE_PUBLIC_URL` | *(none)* | how phones reach it, e.g. `http://nas.local:8484`; goes into pairing QR codes |
+| `BATCHWISE_OAUTH_BASE_URL` | *(none)* | the public Funnel origin for OAuth sign-in (Gemini app, claude.ai), e.g. `https://batchwise.tailfdd689.ts.net`; see [SERVER.md](SERVER.md#sign-in-with-oauth-gemini-app-claudeai) |
 | `BATCHWISE_NAME` | `BatchWise` | shown on the phone when pairing |
 | `BATCHWISE_ADMIN_TOKEN` | *(none)* | optional bootstrap admin token; prefer pairing |
 | `BATCHWISE_FOODS_DB` | `/data/foods.sqlite` | only if the USDA database is elsewhere |
