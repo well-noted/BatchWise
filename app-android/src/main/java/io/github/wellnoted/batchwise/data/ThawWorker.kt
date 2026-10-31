@@ -53,6 +53,14 @@ class ThawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 notify(BATCH_CHANNEL, "Ferments and starters", BATCH_NOTIFICATION_ID, "Needs attention", due.joinToString { it.name }, lines.joinToString("\n"))
             }
         }
+        if (hour in BATCH_FROM_HOUR until UNTIL_HOUR) runCatching {
+            // Prep to start today or overdue (soaking beans for a meal): the same panel, the same permission and the same channel as ferments.
+            val due = PrepWarnings.items(c.store, c.catalog).filter { it.startBy.take(10) <= today.toString() }
+            val lines = due.map { p -> (if (p.soak) "Soak " else "Cook ") + p.beanLabel + " for " + p.forRecipeTitle + ", by " + p.startBy.takeLast(5) }
+            remind(c.store, META_PREP_TOLD, today.toString(), due.map { "${it.beanType}:${it.mealDate}:${it.occasionId}" }) {
+                notify(BATCH_CHANNEL, "Ferments and starters", PREP_NOTIFICATION_ID, "Start this today", due.joinToString { it.beanLabel }, lines.joinToString("\n"))
+            }
+        }
         Result.success()
     }
 
@@ -84,6 +92,8 @@ class ThawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val BATCH_CHANNEL = "batches"
         private const val NOTIFICATION_ID = 2
         private const val BATCH_NOTIFICATION_ID = 3
+        private const val PREP_NOTIFICATION_ID = 4
+        private const val META_PREP_TOLD = "prep_told"
         private const val BATCH_FROM_HOUR = 9
         private const val META_BATCHES_TOLD = "batches_told"
         private const val FROM_HOUR = 16

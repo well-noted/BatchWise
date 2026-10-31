@@ -834,7 +834,9 @@ sealed interface Change {
         override fun apply(s: Snapshot) = s.editItem(id) { item ->
             val p = item.process ?: return@editItem item
             if (!p.active) return@editItem item
-            val useBy = expires ?: p.keepDays?.let { IsoDates.plusDays(on, it) }
+            // Keeping days are for the fridge; a batch finished into the freezer is estimated from its food instead.
+            val place = location ?: p.finishLocation ?: item.location
+            val useBy = expires ?: p.keepDays?.takeIf { place != StorageLocation.FREEZER || p.finishLocation == StorageLocation.FREEZER }?.let { IsoDates.plusDays(on, it) }
             item.copy(
                 name = itemName?.trim()?.ifEmpty { null } ?: item.name,
                 foodId = foodId ?: item.foodId,
@@ -974,6 +976,16 @@ sealed interface Change {
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(autoApprove = on)))
         override fun keys(before: Snapshot) = setOf("auto-approve")
         override fun inverse(before: Snapshot) = listOf(SetAutoApprove(before.data.household.autoApprove))
+    }
+
+    /** Whether the household prefers cooking dried beans to buying canned ([Household.homemadeBeans]). */
+    @Serializable @SerialName("set_homemade_beans")
+    data class SetHomemadeBeans(val on: Boolean) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = if (on) "Prefer homemade beans to canned" else "Stop preferring homemade beans"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(homemadeBeans = on)))
+        override fun keys(before: Snapshot) = setOf("homemade-beans")
+        override fun inverse(before: Snapshot) = listOf(SetHomemadeBeans(before.data.household.homemadeBeans))
     }
 
     @Serializable @SerialName("upsert_product")

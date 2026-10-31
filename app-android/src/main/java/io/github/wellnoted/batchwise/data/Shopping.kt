@@ -5,7 +5,9 @@ import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.inventory.HomemadeBeans
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
 import io.github.wellnoted.batchwise.core.units.Dimension
 import kotlin.math.ceil
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
@@ -152,10 +154,11 @@ class RangeList(
             val inventory = store.inventory()
             val matches = store.confirmedMatches()
             val demands = calc.demands(used, problems) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
+            val beans = HomemadeBeans.split(demands, household.homemadeBeans, catalog, UpcomingPrep.stock(inventory, matches, catalog))
             val list = ShoppingListBuilder(catalog).build(
-                demands, household.routing,
+                beans.demands, household.routing,
                 inventory = InventoryStock.of(inventory, catalog, matches), products = household.products,
-            )
+            ).copy(homeCooked = beans.lines)
             // The builder lists on-hand staples by name only; give them their food and what to use from home.
             val onHand = list.onHand.toSet()
             val homeProducts = household.products.filter { it.storeId == Stores.HOME }.associateBy { it.foodId }

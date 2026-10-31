@@ -23,7 +23,9 @@ import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.inventory.BatchShare
 import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.inventory.InventoryMigration
+import io.github.wellnoted.batchwise.core.inventory.HomemadeBeans
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
+import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
 import io.github.wellnoted.batchwise.core.planning.PlanPantry
 import io.github.wellnoted.batchwise.core.planning.PlannedLeftover
@@ -1337,9 +1339,11 @@ class BatchWiseService(
             InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches)
         val catalog = catalog(s)
         val stock = InventoryStock.of(s.data.inventory, catalog, s.data.ingredientMatches)
+        // Households that cook their own beans don't buy canned ones a batch can cover; the lines stay on the list as covered.
+        val beans = HomemadeBeans.split(demands, s.data.household.homemadeBeans, catalog, UpcomingPrep.stock(s.data.inventory, s.data.ingredientMatches, catalog))
         val list = ShoppingListBuilder(catalog).build(
-            demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
-        )
+            beans.demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
+        ).copy(homeCooked = beans.lines)
         val cooked = planned.size - entries.size
         val notes = if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()
         return PlanShoppingList(list, problems, notes)

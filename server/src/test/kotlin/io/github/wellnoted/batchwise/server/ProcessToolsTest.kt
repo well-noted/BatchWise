@@ -54,7 +54,7 @@ class ProcessToolsTest {
     fun aKombuchaBatchThroughTheTools() {
         val h = seeded()
         h.run { call, _, _ ->
-            assertEquals(listOf("kombucha", "sauerkraut", "sourdough-starter"), call("process_templates", "{}").json.jsonArray.map { it.jsonObject.str("template") })
+            assertEquals(listOf("kombucha", "sauerkraut", "sourdough-starter", "cook-dried-beans"), call("process_templates", "{}").json.jsonArray.map { it.jsonObject.str("template") })
 
             // Started eight days ago: it should have been tasted yesterday.
             val started = call("start_process", """{"template":"kombucha","name":"Ginger kombucha","amount":1,"vessel":"3 L jar","started":"2026-10-17"}""")
@@ -126,7 +126,7 @@ class ProcessToolsTest {
             assertTrue(post("/api/processes/$sauceId/discard", "").contains("applied"))
             assertTrue(h.service.snapshot.data.inventory.none { it.id == sauceId })
             assertEquals(1, Json.parseToJsonElement(get("/api/processes")).jsonArray.size)
-            assertEquals(3, Json.parseToJsonElement(get("/api/processes/templates")).jsonArray.size)
+            assertEquals(4, Json.parseToJsonElement(get("/api/processes/templates")).jsonArray.size)
 
             // Starting from the recipe is one change: undo takes the batch away and puts the cabbage back.
             val audit = started["result"]!!.jsonObject.str("auditId")!!

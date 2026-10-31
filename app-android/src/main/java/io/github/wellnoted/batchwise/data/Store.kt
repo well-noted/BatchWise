@@ -264,7 +264,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
-            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetTimeZone, is Change.SetAutoApprove,
+            is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetTimeZone, is Change.SetAutoApprove, is Change.SetHomemadeBeans,
             is Change.UpsertStorageArea, is Change.DeleteStorageArea, is Change.SetStorageAreas -> Unit
             is Change.SetRecipeImage -> imageIds += c.recipeId
             is Change.SetInventoryImage -> inventoryImageKeys += c.key

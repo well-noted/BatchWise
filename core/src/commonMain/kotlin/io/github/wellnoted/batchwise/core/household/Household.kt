@@ -314,6 +314,13 @@ data class Household(
      * Null until set: the server then uses its own zone, else UTC. Stored dates are never reinterpreted.
      */
     val timeZone: String? = null,
+    /**
+     * The household would rather cook dried beans than buy canned. Off means no prompts at all. On, a planned
+     * recipe that needs beans with none cooked at home produces an upcoming prep item
+     * ([io.github.wellnoted.batchwise.core.inventory.UpcomingPrep]), and shopping lists don't add canned beans
+     * that a home-cooked batch can cover ([io.github.wellnoted.batchwise.core.inventory.HomemadeBeans]).
+     */
+    val homemadeBeans: Boolean = false,
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 
