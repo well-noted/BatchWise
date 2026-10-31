@@ -821,6 +821,20 @@ reads as no photos. The change is in the `RECIPES` domain, so agents need
 `recipes=propose` or better, and everything works through the normal submit,
 proposal, audit, undo and sync paths.
 
+### Inventory pictures: `set_inventory_image` and `set_inventory_photo`
+
+```json
+{ "kind": "set_inventory_image", "itemId": "rice1", "sha256": "9f86d081…0a08" }
+{ "kind": "set_inventory_image", "foodId": "usda:2", "sha256": null }
+```
+
+Exactly one of `itemId` and `foodId` (a food's picture shows on every container of it; an item's own
+wins). It lives in `HouseholdData.inventoryImages` (`item:<id>` / `food:<id>` to hash), uses the same
+image store, `/api/images` routes and `GET /api/sync/photos` (`inventoryImages`), and is in the
+`INVENTORY` domain. The MCP tool `set_inventory_photo` takes `item_id` or `food_id` plus `url` or
+`image_base64` (same type and size limits as recipe photos), or `clear: true`. `get_inventory` items carry
+`hasPhoto`, and with one `photoSha256`, `photoUrl` and `photoScope` (`item` or `food`). Not in `/mcp/mobile`.
+
 **Why a change of its own, and not `Recipe.imageRef`.** `imageRef` already means
 something else: where an import found the picture (`images/recipe_10.jpg` from
 another app's export, or a web page's image URL). It is part of the recipe, so

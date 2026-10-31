@@ -137,11 +137,14 @@ object Kitchen {
     }
 
     /** [productPhoto] is a scanned pack's saved photo by barcode ([ProductPhotos]). */
-    fun load(store: Store, catalog: FoodCatalog, today: IsoDate, productPhoto: (String) -> String? = { null }): View {
+    fun load(store: Store, catalog: FoodCatalog, today: IsoDate, imagesDir: java.io.File? = null, productPhoto: (String) -> String? = { null }): View {
         val h = store.household()
         val photos = store.summaries().filter { it.imagePath != null }.associate { it.title.lowercase() to it.imagePath }
+        // A picture someone gave this item (or its food) through the agent comes first, once its file is on this phone.
+        val given = if (imagesDir == null) emptyMap() else store.inventoryPhotoPointers()
         val image = { item: InventoryItem ->
-            item.recipeId?.let(store::imagePath) ?: item.barcode?.let(productPhoto) ?: photos[item.name.lowercase()]
+            io.github.wellnoted.batchwise.core.state.InventoryImages.hashFor(given, item)?.let { PhotoSync.inventoryFile(imagesDir!!, it)?.path }
+                ?: item.recipeId?.let(store::imagePath) ?: item.barcode?.let(productPhoto) ?: photos[item.name.lowercase()]
         }
         return build(store.inventory(), catalog, store::recipe, h, today, ThisPhone.personId(store, h), showEveryone(store), image)
     }

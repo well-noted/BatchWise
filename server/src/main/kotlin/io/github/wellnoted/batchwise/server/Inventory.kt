@@ -38,6 +38,7 @@ import io.github.wellnoted.batchwise.core.recipe.RecipeGroups
 import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Domain
+import io.github.wellnoted.batchwise.core.state.InventoryImages
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
@@ -158,6 +159,18 @@ fun BatchWiseService.plannedShares(item: InventoryItem, s: Snapshot = snapshot, 
     }
 }
 
+/**
+ * `hasPhoto`, and when there is one `photoSha256`, `photoUrl` (GET it with the household token) and `photoScope`
+ * ("item" for its own picture, "food" for the one every container of that food shares).
+ */
+internal fun photoFields(item: InventoryItem, s: Snapshot): Map<String, JsonElement> {
+    val sha = InventoryImages.hashFor(s.data.inventoryImages, item) ?: return mapOf("hasPhoto" to JsonPrimitive(false))
+    return mapOf(
+        "hasPhoto" to JsonPrimitive(true), "photoSha256" to JsonPrimitive(sha), "photoUrl" to JsonPrimitive("/api/images/$sha"),
+        "photoScope" to JsonPrimitive(InventoryImages.scopeFor(s.data.inventoryImages, item)),
+    )
+}
+
 /** The item's own fields plus its [ItemStatus], flat, the way agents read it best. A cooked batch also carries `batchLeft` and `plannedShares`. */
 fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
     val area = StorageAreas.areaOf(s.data.household, item)
@@ -166,7 +179,8 @@ fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today
         ApiJson.encodeToJsonElement(InventoryItem.serializer(), item).jsonObject + ("areaId" to JsonPrimitive(area.id)) +
             ("area" to buildJsonObject { put("id", area.id); put("name", area.name) }),
     )
-    val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject
+    val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject +
+        photoFields(item, s)
     // Portions stored together: `together` lists them (whose, grams); these add what's in the container now.
     val together = buildMap<String, JsonElement> {
         if (item.together == null) return@buildMap

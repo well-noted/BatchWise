@@ -95,8 +95,51 @@ object PhotoSync {
             if (current != null && current != file.path && isServerFile(current)) deleteIfUnused(store, current)
             downloaded++
         }
+
+        // Inventory pictures are only files: a row looks its photo up by hash ([inventoryFile]), so a
+        // picture is "applied" once its file is here. Nothing about recipes depends on them.
+        val inventoryShas = store.inventoryPhotoPointers().values.toSet()
+        for (sha in inventoryShas) {
+            if (inventoryFile(imagesDir, sha) != null) continue
+            val bytes = try {
+                fetch(sha)
+            } catch (e: SyncHttpException) {
+                fail(e.message ?: "HTTP ${e.code}")
+                continue
+            } catch (e: IOException) {
+                fail(e.message ?: "couldn't reach the server")
+                break
+            }
+            val ext = extensionOf(bytes)
+            if (ext == null || sha256(bytes) != sha) {
+                fail("the server sent something that isn't the photo ${sha.take(8)}")
+                continue
+            }
+            imagesDir.mkdirs()
+            val file = File(imagesDir, "server-$sha.$ext")
+            val tmp = File(imagesDir, "${file.name}.part")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(file)) throw IOException("couldn't save ${file.name}")
+                downloaded++
+            } catch (e: IOException) {
+                tmp.delete()
+                fail(e.message ?: "couldn't save the photo")
+            }
+        }
+        // A server photo no recipe and no inventory item points at any more is just taking space.
+        val keep = wanted.values.toSet() + inventoryShas
+        val inUse = store.summaries().mapNotNullTo(hashSetOf()) { it.imagePath }
+        imagesDir.listFiles { f -> f.isFile && f.name.startsWith("server-") && !f.name.endsWith(".part") }?.forEach { f ->
+            val sha = f.name.removePrefix("server-").substringBefore('.')
+            if (sha !in keep && f.path !in inUse) f.delete()
+        }
         return Result(downloaded, removed, failed, reason)
     }
+
+    /** The downloaded file of the server photo [sha256], or null when this phone doesn't have it yet. */
+    fun inventoryFile(imagesDir: File, sha256: String): File? =
+        imagesDir.listFiles { f -> f.isFile && f.name.startsWith("server-$sha256.") && !f.name.endsWith(".part") }?.firstOrNull()
 
     /**
      * Makes this phone's photo pointers match [serverImages] (recipe id to SHA-256, what the
@@ -104,8 +147,12 @@ object PhotoSync {
      * to have delivered them, e.g. a phone that moved past those events in a build that ignored
      * them. Nothing but photo pointers and server-named photo files changes.
      */
-    fun reconcile(store: Store, imagesDir: File, serverImages: Map<String, String>, fetch: (String) -> ByteArray): Result {
+    fun reconcile(
+        store: Store, imagesDir: File, serverImages: Map<String, String>, fetch: (String) -> ByteArray,
+        inventoryImages: Map<String, String> = emptyMap(),
+    ): Result {
         store.setPhotoPointers(serverImages)
+        store.setInventoryPhotoPointers(inventoryImages)
         return run(store, imagesDir, fetch)
     }
 

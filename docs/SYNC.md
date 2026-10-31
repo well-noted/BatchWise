@@ -74,6 +74,16 @@ one that ran a build that ignored it) never sees that event again. It checks
 with `GET /api/sync/photos`, which returns `{ seq, recipeImages }`, the same map
 as the snapshot's without the household, and downloads what differs.
 
+## Inventory photos
+
+`data.inventoryImages` maps `item:<inventory id>` or `food:<food id>` to a photo's
+SHA-256 (an item's own picture wins over its food's), and `set_inventory_image`
+changes in the feed move it. The bytes use the same `/api/images` store and the same
+`GET /api/sync/photos` check, which also returns `inventoryImages`. The field is left
+out of the snapshot while empty and defaults to empty when absent, so older apps and
+older servers keep working: an older app skips the unknown change kind (it reports "from a
+newer version") and shows no picture.
+
 ## Conflicts
 
 A batch conflicts when an event **after `baseSeq`, from another device or

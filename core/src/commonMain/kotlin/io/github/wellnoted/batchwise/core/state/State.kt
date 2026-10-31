@@ -37,6 +37,12 @@ data class HouseholdData(
      * in the server's image store and each phone's cache, never in the snapshot.
      */
     val recipeImages: Map<String, String> = emptyMap(),
+    /**
+     * Inventory picture key (see [InventoryImages]) → SHA-256 of its photo, same store and phone
+     * cache as [recipeImages]. Left out of the JSON when there are none, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val inventoryImages: Map<String, String> = emptyMap(),
     /** Drinks on the plan, each its own card on its day (see [PlannedDrink]). Left out of the JSON when there are none. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val drinks: List<PlannedDrink> = emptyList(),
