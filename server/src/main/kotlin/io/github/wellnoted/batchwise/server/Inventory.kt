@@ -74,7 +74,7 @@ data class ItemStatus(
     val daysLeft: Int?,
     /** False only for a date a person gave or that was printed on the pack. */
     val estimated: Boolean,
-    /** "given", "estimate", "opened", where it's kept ("fridge", "freezer", "pantry"), or "unknown". */
+    /** "given", "estimate", "opened", where it's kept ("fridge", "freezer", "pantry"), "keeps" (it doesn't spoil: no date), or "unknown". */
     val basis: String,
     /** The kind of food its keeping time comes from, e.g. "leafy greens". */
     val kind: String,
@@ -84,7 +84,7 @@ data class ItemStatus(
     val foodName: String? = null,
     /** For leftovers, the recipe's title. */
     val recipeTitle: String? = null,
-    /** It would keep longer frozen, and it's not frozen yet. */
+    /** It would keep longer frozen, freezing suits it, and it's not frozen yet. */
     val canFreeze: Boolean = false,
 )
 
@@ -106,10 +106,11 @@ fun BatchWiseService.itemStatus(item: InventoryItem, s: Snapshot = snapshot, tod
     val recipe = item.recipeId?.let { id -> s.library.recipes.firstOrNull { it.id == id } }
     val u = ShelfLife.useBy(item, food, recipe)
     val days = u.daysLeft(today)
-    val freezes = item.location != StorageLocation.FREEZER && ShelfLife.keepDays(u.category, food, recipe).freezer != null &&
+    // Only where freezing is a good idea: not eggs in shell, flour, sour cream, raw mushrooms and the like.
+    val freezes = item.location != StorageLocation.FREEZER && u.category.freezesWell && ShelfLife.keepDays(u.category, food, recipe).freezer != null &&
         (recipe == null || recipe.storage.freezable)
     return ItemStatus(
-        u.date, days, u.estimated, u.basis, u.category.label, if (item.inProgress) "in_progress" else freshness(days), u.hint, food?.name, recipe?.title,
+        u.date, days, u.estimated, u.basis, u.category.label, if (item.inProgress) "in_progress" else if (u.basis == "keeps") "ok" else freshness(days), u.hint, food?.name, recipe?.title,
         freezes && !item.processActive,
     )
 }
