@@ -360,8 +360,14 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
     private suspend fun call(principal: Principal, request: CallToolRequest): CallToolResult {
         val t = byName[request.params.name]?.takeIf { it.visibleTo(principal) }?.def
             ?: return CallToolResult(content = listOf(TextContent("Tool ${request.params.name} not found")), isError = true)
+        val arguments = request.arguments ?: JsonObject(emptyMap())
+        fun failed(e: Throwable): CallToolResult {
+            LOG.error("Tool {} failed ({})", t.name, ToolErrors.argSummary(arguments), e)
+            return CallToolResult(content = listOf(TextContent(ToolErrors.text(e, validation = e is ToolInputException))), isError = true)
+        }
         return try {
-            val out = t.handler(Caller(principal), Args(request.arguments ?: JsonObject(emptyMap())))
+            BatchWiseMcp.testHook?.invoke(t.name)
+            val out = t.handler(Caller(principal), Args(arguments))
             val warning = if (t.needsFoods) service.foodDatabaseWarning else null
             CallToolResult(
                 content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
@@ -370,11 +376,15 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            CallToolResult(content = listOf(TextContent("Error: ${e.message ?: e::class.simpleName}")), isError = true)
+            failed(e)
+        } catch (e: LinkageError) {
+            failed(e)
         }
     }
 
     companion object {
+        private val LOG = org.slf4j.LoggerFactory.getLogger("io.github.wellnoted.batchwise.server.mcp.Tools")
+
         private val SERVER_INFO = Implementation(name = "batchwise", version = "0.1.0")
         private val SERVER_OPTIONS = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false)))
 
@@ -396,6 +406,9 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
 }
 
 object BatchWiseMcp {
+    /** Tests set this to make a named tool throw before its handler runs. */
+    @Volatile internal var testHook: ((tool: String) -> Unit)? = null
+
     /**
      * What `/mcp/mobile` serves: inventory, meal planning, recipe search and the
      * shopping list. Phone assistants pay for every tool schema on every turn, and
