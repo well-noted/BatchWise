@@ -127,7 +127,11 @@ class WalmartLinkCart(private val config: WalmartLinkConfig = WalmartLinkConfig(
         val urls = merged.chunked(config.maxItemsPerLink).map { chunk ->
             BASE_URL + "?items=" + chunk.joinToString(",") { "${it.sku}$sep${it.quantity}" }
         }
-        return CartHandoff.OpenUrls(urls, unmapped, merged, listOf(UNAVAILABLE_NOTE, ADDITIVE_NOTE))
+        val split = if (urls.size > 1) {
+            val sizes = merged.chunked(config.maxItemsPerLink).mapIndexed { i, c -> "link ${i + 1}: ${c.size} products, ${c.sumOf { it.quantity }} units" }
+            listOf("This list is sent as ${urls.size} links (we cap each at ${config.maxItemsPerLink} products; that's our own cap, not a documented Walmart limit). Open all ${urls.size}: ${sizes.joinToString("; ")}. In total ${merged.size} products, ${merged.sumOf { it.quantity }} units.")
+        } else emptyList()
+        return CartHandoff.OpenUrls(urls, unmapped, merged, split + listOf(UNAVAILABLE_NOTE, ADDITIVE_NOTE))
     }
 
     companion object {

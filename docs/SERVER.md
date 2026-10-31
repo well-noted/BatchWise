@@ -415,7 +415,7 @@ The server lists only the tools a token's scopes allow.
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
 | `build_shopping_list` | Any date range, past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
-| `walmart_cart_links` | Add-to-cart links for the Walmart part of the list |
+| `walmart_cart_links` | Add-to-cart links for the Walmart part of the list, with `lines` (sku, quantity in packages, `quantity_uncertain` when the count is a guess) and optional `quantities` overrides. Long lists are split into several links, with a note giving totals |
 | `search_products` | Search Walmart (when configured) with price, size, unit price and store-brand flag, by relevance or cheapest per unit |
 | `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
 | `list_unmapped_foods` | Foods recipes use that have no product yet, most-used first |

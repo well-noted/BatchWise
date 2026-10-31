@@ -115,3 +115,15 @@ class CartQuantitiesTest {
         assertTrue(WalmartLinkCart().linesFor(list.items, mapOf("chicken" to 0)).first.isEmpty())
     }
 }
+
+class CartSplitNoteTest {
+    @Test
+    fun longListsSayTheyAreSplitWithTotals() {
+        val lines = (1..5).map { CartLine("10000$it", 2, "Item $it") }
+        val h = WalmartLinkCart(WalmartLinkConfig(maxItemsPerLink = 3)).handoff(lines) as CartHandoff.OpenUrls
+        assertEquals(2, h.urls.size)
+        val note = h.notes.first()
+        assertTrue("2 links" in note && "5 products, 10 units" in note && "link 1: 3 products, 6 units" in note, note)
+        assertTrue(h.urls.all { "|2" in it })
+    }
+}
