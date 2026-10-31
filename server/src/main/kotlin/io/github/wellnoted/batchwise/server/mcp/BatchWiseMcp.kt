@@ -1,6 +1,8 @@
 package io.github.wellnoted.batchwise.server.mcp
 
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
+import io.github.wellnoted.batchwise.core.cart.ProductQuote
+import io.github.wellnoted.batchwise.core.units.UnitSystem
 import io.github.wellnoted.batchwise.core.cart.WalmartLinkCart
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.InventoryItem
@@ -2030,34 +2032,42 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "search_products",
-                "Search a store's catalog for products, with price, package size, unit price and whether it's the store brand (Great Value, Marketside, …). Use it to pick products for map_product or map_products, e.g. by the rule 'store brand when available, otherwise cheapest per unit'.",
+                "Search a store's catalog for products. Each result has the package size (size.amount, size.unit, size.text), price (priceCents), unit price normalized so sizes of the same item compare directly (unitPrice: valueCents per oz for weight, with perLbCents, per fl oz for volume, per count for countable; text is in the chosen units), inStock, whether it's the store brand, priceRecordedAt (yyyy-MM-dd) and stale (true when the price is more than 14 days old). " +
+                    "When unitPrice is null the size wasn't recognised: don't guess, and never compare unit prices of different kinds (weight vs volume vs count). " +
+                    "sort=unit_price puts the cheapest per unit first; group_sizes=true returns {groups:[{line, bestValueSku, sizes}]} with every size of a product line together, cheapest unit price first, and bestValue on the best in-stock size. " +
+                    "Cheapest per unit is not always the right buy: pick the cheapest size the household will use before it spoils (check get_inventory, the plan and shelf life), skip out-of-stock sizes, and re-check stale prices. " +
+                    "Pass food_id to include prices the household already recorded for that food (source recorded) next to live results. Use it to pick products for map_product or map_products, e.g. 'store brand when available, otherwise cheapest per unit'.",
                 Domain.LISTS, Access.READ, readOnly = true,
                 schema = {
                     prop("query", "string", "What to search for, e.g. 'large eggs' or 'long grain white rice'")
                     prop("store_id", "string", "Store id (default walmart)")
                     prop("limit", "integer", "Max results (default 10, max 25)")
-                    prop("sort", "string", "relevance (default) or unit_price (cheapest per oz / fl oz / count first)")
+                    prop("sort", "string", "relevance (default) or unit_price (cheapest per oz / fl oz / count first; sizes without a unit price last)")
+                    prop("group_sizes", "boolean", "Group all sizes of the same product line together (default false)")
+                    prop("units", "string", "us (default) or metric: the units used in the size and unit price text")
+                    prop("food_id", "string", "Also list the prices recorded for this food (record_prices, map_product), with when they were recorded")
                 },
                 required = listOf("query"),
             ) { a ->
-                val provider = service.priceProvider(a.strOrNull("store_id") ?: "walmart")
-                var quotes = provider.search(a.str("query"), a.int("limit") ?: 10)
-                if (a.strOrNull("sort") == "unit_price") quotes = quotes.sortedWith(compareBy(nullsLast()) { it.unitPriceCents })
-                buildJsonArray {
-                    quotes.forEach { q ->
-                        addJsonObject {
-                            put("sku", q.sku); put("name", q.name)
-                            q.brand?.let { put("brand", it) }
-                            put("storeBrand", q.storeBrand)
-                            q.priceCents?.let { put("priceCents", it) }
-                            q.unitPriceCents?.let { put("unitPriceCents", (it * 100).roundToLong() / 100.0) }
-                            q.unitPriceUnit?.let { put("unitPriceUnit", it.label) }
-                            q.packageQuantity?.let { put("packageAmount", it.amount); put("packageUnit", it.unit.name) }
-                            q.available?.let { put("available", it) }
-                            q.url?.let { put("url", it) }
-                        }
-                    }
+                val storeId = a.strOrNull("store_id") ?: "walmart"
+                val foodId = a.strOrNull("food_id")
+                val today = service.today()
+                val live = try {
+                    service.priceProvider(storeId).search(a.str("query"), a.int("limit") ?: 10).map { ProductCandidate(it, today, "live") }
+                } catch (e: NotFoundException) {
+                    if (foodId == null) throw e
+                    emptyList() // no store search, but recorded prices can still answer
                 }
+                val recorded = foodId?.let { f ->
+                    service.snapshot.data.household.products.filter { it.foodId == f && (a.strOrNull("store_id") == null || it.storeId == storeId) }.map {
+                        ProductCandidate(
+                            ProductQuote(it.sku ?: it.name, it.name, it.priceCents, packageQuantity = it.packageQuantity),
+                            it.priceSeen.orEmpty(), "recorded",
+                        )
+                    }
+                }.orEmpty()
+                val system = if (a.strOrNull("units")?.lowercase() == "metric") UnitSystem.METRIC else UnitSystem.US
+                ProductSearchView.render(live + recorded, a.strOrNull("sort") == "unit_price", a.bool("group_sizes") == true, system, today)
             },
             ToolDef(
                 "map_product",
