@@ -517,7 +517,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (r.lines.isNotEmpty()) {
                         Text("Sending:", fontWeight = FontWeight.SemiBold)
-                        r.lines.forEach { Text("• ${it.quantity} × ${it.name}") }
+                        r.lines.forEach { Text("• ${it.quantity} × ${it.name}" + if (it.uncertain != null) " (check the amount: ${it.uncertain})" else "") }
                     }
                     if (r.urls.size > 1) Text("Walmart takes ${r.urls.size} links for this list. Opened ${r.opened} of ${r.urls.size}.")
                     if (r.unmapped.isNotEmpty()) Text("Not mapped to a Walmart product: " + r.unmapped.joinToString(), style = MaterialTheme.typography.bodySmall)

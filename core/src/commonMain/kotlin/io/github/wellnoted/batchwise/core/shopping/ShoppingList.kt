@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.shopping
 
+import io.github.wellnoted.batchwise.core.cart.PackageCount
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -129,6 +130,8 @@ data class ListItem(
     val notes: List<String> = emptyList(),
     /** What's at home that didn't cover it: "1 opened at home", "running low at home", or some that goes off first. */
     val atHome: List<String> = emptyList(),
+    /** Why [packages] couldn't be worked out for a mapped product (carts then send 1 and flag the line). */
+    val packagesUncertain: String? = null,
 )
 
 data class ShoppingList(
@@ -214,7 +217,9 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
                     covered += name
                     return@forEach
                 }
-                items += ListItem(key, name, first.foodId, storeId, section, null, Quantity(left, unit), sources = sources, notes = notes, atHome = stockNotes)
+                val product = first.foodId?.let { fid -> products.firstOrNull { it.foodId == fid && it.storeId == storeId } }
+                val count = product?.let { PackageCount.of(Quantity(left, unit), it.packageQuantity, food) }
+                items += ListItem(key, name, first.foodId, storeId, section, null, Quantity(left, unit), product, count?.packages, sources, notes = notes, atHome = stockNotes, packagesUncertain = count?.uncertain)
                 return@forEach
             }
 
@@ -239,12 +244,11 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
             val needed = unit?.let { u -> food.amountIn(need, u)?.let { Quantity(it, u) } } ?: Quantity(need, MeasureUnit.G)
 
             val product = products.firstOrNull { it.foodId == food.id && it.storeId == storeId }
-            val packages = product?.let { p ->
-                food.grams(p.packageQuantity)?.takeIf { it > 0 }?.let { pkg -> ceil(need / pkg - 1e-9).toInt() }
-                    ?: p.packageQuantity.takeIf { it.unit.dimension == Dimension.COUNT && unit == it.unit }
-                        ?.let { pq -> ceil(needed.amount / pq.amount - 1e-9).toInt() }
+            val count = product?.let { p ->
+                PackageCount.of(needed, p.packageQuantity, food).takeIf { it.packages != null }
+                    ?: PackageCount.of(Quantity(need, MeasureUnit.G), p.packageQuantity, food)
             }
-            items += ListItem(key, name, food.id, storeId, section, need, needed, product, packages, sources, pantryCheck = check, notes = notes, atHome = atHome)
+            items += ListItem(key, name, food.id, storeId, section, need, needed, product, count?.packages, sources, pantryCheck = check, notes = notes, atHome = atHome, packagesUncertain = count?.uncertain)
         }
         return ShoppingList(items, covered, onHand)
     }

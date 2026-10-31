@@ -2008,10 +2008,14 @@ object BatchWiseMcp {
                 ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.recordPrices(p, seen, null))
             },
             ToolDef(
-                "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",
+                "walmart_cart_links", "Add-to-cart links for the Walmart part of the shopping list. Opening a link adds the items to the user's Walmart cart, each link item as ID|QUANTITY where QUANTITY is the number of packages: the list amount still needed after inventory divided by the mapped product's package size, rounded up (a multipack's size is its total count). `lines` shows each item's sku and quantity. A line with `quantity_uncertain` could not be worked out (package size unknown or in units that can't be compared with the recipe amount), so it was sent as 1: fix the product's size with map_product, or pass `quantities`. Items without a mapped Walmart product are listed as unmapped; use map_product for them.",
                 Domain.LISTS, Access.READ, readOnly = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    putJsonObject("quantities") {
+                        put("type", "object"); put("description", "Override packages per line: {food_id or item name: number of packages}. 0 leaves the line out.")
+                        putJsonObject("additionalProperties") { put("type", "integer") }
+                    }
                     prop("only_new", "boolean", "Leave out quantities already sent for this date range (default true). Walmart adds to the existing cart, so re-sending doubles items.")
                     prop("mark_pushed", "boolean", "Record these links as sent (default true)")
                 },
@@ -2019,9 +2023,21 @@ object BatchWiseMcp {
             ) { a ->
                 service.requireRead(p, Domain.PLAN)
                 val from = a.str("from")
-                when (val h = service.walmartLinks(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, markPushed = a.bool("mark_pushed") != false)) {
+                val overrides = a.obj("quantities")?.mapValues { (k, v) ->
+                    (v as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it >= 0 && it == Math.floor(it) }?.toInt()
+                        ?: throw ToolInputException("quantities.$k must be a whole number of packages")
+                }.orEmpty()
+                when (val h = service.walmartLinks(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, markPushed = a.bool("mark_pushed") != false, overrides = overrides)) {
                     is CartHandoff.OpenUrls -> buildJsonObject {
                         putJsonArray("urls") { h.urls.forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("lines") {
+                            h.lines.forEach { l ->
+                                addJsonObject {
+                                    put("sku", l.sku); put("name", l.name); put("quantity", l.quantity)
+                                    l.uncertain?.let { put("quantity_uncertain", it) }
+                                }
+                            }
+                        }
                         putJsonArray("unmapped") { h.unmapped.forEach { add(JsonPrimitive(it)) } }
                         putJsonArray("notes") { h.notes.forEach { add(JsonPrimitive(it)) } }
                     }

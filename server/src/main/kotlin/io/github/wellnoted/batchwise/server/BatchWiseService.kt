@@ -1334,12 +1334,13 @@ class BatchWiseService(
     suspend fun walmartLinks(
         principal: Principal, from: IsoDate, to: IsoDate,
         onlyNew: Boolean = true, markPushed: Boolean = true, config: WalmartLinkConfig = WalmartLinkConfig(),
+        overrides: Map<String, Int> = emptyMap(),
     ): CartHandoff {
         val cart = WalmartLinkCart(config)
         val listKey = "$from..$to"
         val walmartStores = snapshot.data.household.stores.filter { it.cartProviderId == cart.id }.map { it.id }.toSet()
         val items = shoppingList(from, to).list.items.filter { it.storeId in walmartStores }
-        val (wanted, unmapped) = cart.linesFor(items)
+        val (wanted, unmapped) = cart.linesFor(items, overrides)
         val previous = snapshot.data.cartPushes.firstOrNull { it.providerId == cart.id && it.listKey == listKey }
         val (lines, alreadyOver) = if (onlyNew) CartPushes.delta(wanted, previous) else wanted to emptyList()
         val handoff = cart.handoff(lines, unmapped)
