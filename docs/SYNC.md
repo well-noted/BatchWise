@@ -84,6 +84,18 @@ out of the snapshot while empty and defaults to empty when absent, so older apps
 older servers keep working: an older app skips the unknown change kind (it reports "from a
 newer version") and shows no picture.
 
+## Store categories
+
+`data.itemCategories` maps `item:<inventory id>` or `food:<food id>` to a store category id
+(`PRODUCE`, `MEAT`, `ALCOHOL`, `ASIAN` and so on; an item's own setting wins over its food's), and
+`set_item_category` changes in the feed (`{"kind":"set_item_category","itemId":"i1","category":"ASIAN"}`,
+`category: null` clears) move it. Only corrections are stored: everything else is worked out on
+the spot from the name, the food and the shelf-life kind by `StoreCategories.of`, on the phone and the
+server alike. The field is left out of the snapshot while empty and defaults to empty when absent, so older
+apps and older servers keep working: an older app skips the unknown change kind (it reports "from a newer
+version") and shows the category it works out itself. On the phone the map lives in the `meta` table under
+`item-category:`.
+
 ## Conflicts
 
 A batch conflicts when an event **after `baseSeq`, from another device or

@@ -39,6 +39,8 @@ import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.Domain
 import io.github.wellnoted.batchwise.core.state.InventoryImages
+import io.github.wellnoted.batchwise.core.inventory.StoreCategories
+import io.github.wellnoted.batchwise.core.inventory.StoreCategory
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
@@ -171,6 +173,16 @@ internal fun photoFields(item: InventoryItem, s: Snapshot): Map<String, JsonElem
     )
 }
 
+/**
+ * `category` (a [StoreCategory] id), `categoryLabel` and `categorySource` ("override", "food", "kind", "name" or "default":
+ * which rule decided it, see [StoreCategories]) for a kitchen filter and aisle grouping.
+ */
+internal fun BatchWiseService.categoryFields(item: InventoryItem, s: Snapshot): Map<String, JsonElement> {
+    val food = InventoryStock.foodIdOf(item, s.data.ingredientMatches)?.let(catalog(s)::food)
+    val r = StoreCategories.classify(item, food, ShelfLife.categoryFor(item, food).name, overrides = s.data.itemCategories)
+    return mapOf("category" to JsonPrimitive(r.category.id), "categoryLabel" to JsonPrimitive(r.category.label), "categorySource" to JsonPrimitive(r.source))
+}
+
 /** The item's own fields plus its [ItemStatus], flat, the way agents read it best. A cooked batch also carries `batchLeft` and `plannedShares`. */
 fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today: IsoDate = today()): JsonObject {
     val area = StorageAreas.areaOf(s.data.household, item)
@@ -180,7 +192,7 @@ fun BatchWiseService.itemJson(item: InventoryItem, s: Snapshot = snapshot, today
             ("area" to buildJsonObject { put("id", area.id); put("name", area.name) }),
     )
     val status = ApiJson.encodeToJsonElement(ItemStatus.serializer(), itemStatus(item, s, today)).jsonObject +
-        photoFields(item, s)
+        photoFields(item, s) + categoryFields(item, s)
     // Portions stored together: `together` lists them (whose, grams); these add what's in the container now.
     val together = buildMap<String, JsonElement> {
         if (item.together == null) return@buildMap

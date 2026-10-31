@@ -24,6 +24,8 @@ import io.github.wellnoted.batchwise.core.inventory.ProcessLogKind
 import io.github.wellnoted.batchwise.core.inventory.ProcessNext
 import io.github.wellnoted.batchwise.core.inventory.ProcessStep
 import io.github.wellnoted.batchwise.core.inventory.Processes
+import io.github.wellnoted.batchwise.core.inventory.StoreCategories
+import io.github.wellnoted.batchwise.core.inventory.StoreCategory
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.DrinkPairing
@@ -138,6 +140,31 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("inventory-image:$key")
         override fun inverse(before: Snapshot) = listOf(SetInventoryImage(itemId, foodId, before.data.inventoryImages[key]))
+    }
+
+    /**
+     * Sets the store category of an inventory item, or of every item of a food, or clears it when
+     * [category] is null (a [io.github.wellnoted.batchwise.core.inventory.StoreCategory] id). Name exactly one of [itemId] and
+     * [foodId]; an item's own setting wins over its food's. An older app doesn't know this kind of change
+     * and skips it, so it just shows the category worked out from the name and the food.
+     */
+    @Serializable @SerialName("set_item_category")
+    data class SetItemCategory(val itemId: String? = null, val foodId: String? = null, val category: String?) : Change {
+        init {
+            require((itemId == null) != (foodId == null)) { "name an item or a food, not both and not neither" }
+            require(category == null || StoreCategory.fromId(category) != null) { "unknown category: $category" }
+        }
+        val key: String get() = if (itemId != null) StoreCategories.itemKey(itemId) else StoreCategories.foodKey(foodId!!)
+        override val domain get() = Domain.INVENTORY
+        override fun describe() = (if (itemId != null) "inventory item $itemId" else "food $foodId").let {
+            if (category == null) "Clear the category of $it" else "Set the category of $it to ${StoreCategory.fromId(category)!!.label}"
+        }
+        override fun apply(s: Snapshot): Snapshot {
+            val map = if (category == null) s.data.itemCategories - key else s.data.itemCategories + (key to StoreCategory.fromId(category)!!.id)
+            return s.copy(data = s.data.copy(itemCategories = map))
+        }
+        override fun keys(before: Snapshot) = setOf("item-category:$key")
+        override fun inverse(before: Snapshot) = listOf(SetItemCategory(itemId, foodId, before.data.itemCategories[key]))
     }
 
     /**

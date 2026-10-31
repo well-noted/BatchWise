@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.core.food
 
 import io.github.wellnoted.batchwise.core.food.FoodTrait.*
+import io.github.wellnoted.batchwise.core.inventory.StoreCategories
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.units.Dimension
@@ -71,33 +72,11 @@ object UsdaFoods {
 
     /**
      * The store aisle for a USDA food, so shopping lists group the way a store
-     * does. Mostly from the category, with name exceptions where USDA files
-     * something away from where it's sold (coconut milk is a "nut product").
+     * does: the label of its [StoreCategory], worked out by [StoreCategories] from the
+     * name and USDA group (tofu is deli, wine is alcohol, coconut milk is canned).
      */
-    fun sectionFor(name: String, category: String?): String? {
-        val n = name.lowercase()
-        when {
-            "coconut milk" in n || "coconut cream" in n -> return "International"
-            "tofu" in n || "tempeh" in n -> return "Produce"
-            Regex("""\b(almond|soy|oat|rice|cashew)\s+(milk|beverage)""").containsMatchIn(n) || "milk substitute" in n -> return "Dairy & eggs"
-        }
-        val c = category?.lowercase() ?: return null
-        return when {
-            "vegetable" in c || "fruit" in c -> "Produce"
-            "poultry" in c || "beef" in c || "pork" in c || "lamb" in c || "sausages" in c || "game" in c -> "Meat"
-            "finfish" in c || "shellfish" in c -> "Seafood"
-            "dairy" in c -> "Dairy & eggs"
-            "baked" in c -> "Bakery"
-            "cereal grains" in c || "breakfast cereals" in c -> "Grains, pasta & cereal"
-            "spices" in c -> "Spices"
-            "fats and oils" in c || "soups, sauces" in c -> "Oils & condiments"
-            "nut and seed" in c -> "Nuts & seeds"
-            "legume" in c -> "Canned & dry goods"
-            "beverages" in c -> "Beverages"
-            "sweets" in c || "snacks" in c -> "Snacks & sweets"
-            else -> null
-        }
-    }
+    fun sectionFor(name: String, category: String?): String =
+        StoreCategories.of(name = name, food = Food(id = "", name = name, per100g = Nutrients(), category = category)).label
 
     private fun unitForKey(key: String): MeasureUnit? =
         MeasureUnit.entries.firstOrNull { it.key == key.lowercase() } ?: MeasureUnit.parse(key)

@@ -43,6 +43,13 @@ data class HouseholdData(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val inventoryImages: Map<String, String> = emptyMap(),
+    /**
+     * A person's correction of an item's or food's store category: `item:<id>` / `food:<id>` (see
+     * [io.github.wellnoted.batchwise.core.inventory.StoreCategories]) to a [io.github.wellnoted.batchwise.core.inventory.StoreCategory] id.
+     * Left out of the JSON when there are none, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val itemCategories: Map<String, String> = emptyMap(),
     /** Drinks on the plan, each its own card on its day (see [PlannedDrink]). Left out of the JSON when there are none. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val drinks: List<PlannedDrink> = emptyList(),

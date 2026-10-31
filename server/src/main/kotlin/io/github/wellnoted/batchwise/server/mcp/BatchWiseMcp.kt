@@ -78,6 +78,7 @@ import io.github.wellnoted.batchwise.server.processTemplates
 import io.github.wellnoted.batchwise.server.startProcess
 import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
 import io.github.wellnoted.batchwise.core.inventory.ProcessStatus
+import io.github.wellnoted.batchwise.core.inventory.StoreCategory
 import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.server.web.parseLevel
 import io.github.wellnoted.batchwise.server.web.parseLocation
@@ -251,6 +252,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - A recipe's photo is set with set_recipe_photo from the URL of an image file (not a web page). Only when the user asks, or when you imported the recipe and its page names a photo.
+- Every inventory item has a category (get_inventory: category, categoryLabel, categorySource), worked out from its name, food and kind; list_categories gives the ids. When it is wrong, fix it with set_item_category (item_id for one container, food_id for every container of that food; clear=true goes back to the automatic one), only when the user asks or has corrected you.
 - An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
@@ -983,6 +985,51 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
+                "list_categories",
+                "The store categories an inventory item or shopping aisle can have, in display order: id (what set_item_category takes), label and emoji.",
+                Domain.INVENTORY, Access.READ, readOnly = true,
+                schema = {},
+            ) {
+                buildJsonObject {
+                    putJsonArray("categories") {
+                        StoreCategory.entries.forEachIndexed { i, c ->
+                            add(buildJsonObject { put("id", c.id); put("label", c.label); put("emoji", c.emoji); put("order", i + 1) })
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "set_item_category",
+                "Correct which store category an inventory item belongs in (get_inventory shows category and categorySource; list_categories gives the ids). " +
+                    "Name item_id to change one container, or food_id to change every container of that food (an item's own setting wins). clear=true removes the correction so the automatic category applies again. " +
+                    "Only when the user asks or has corrected you; a wrong category is usually better fixed here than by renaming the item.",
+                Domain.INVENTORY, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("item_id", "string", "The inventory item to categorise (get_inventory)")
+                    prop("food_id", "string", "Instead of item_id: a food, so all its containers share the category")
+                    prop("category", "string", "A category id from list_categories, e.g. ASIAN or ALCOHOL")
+                    prop("clear", "boolean", "Remove the correction instead of setting one")
+                },
+            ) { a ->
+                val itemId = a.strOrNull("item_id")
+                val foodId = a.strOrNull("food_id")
+                if ((itemId == null) == (foodId == null)) throw ToolInputException("give item_id or food_id, not both")
+                val target = if (itemId != null) service.inventoryItem(itemId).name else (service.catalog().food(foodId!!)?.name ?: foodId)
+                val clear = a.bool("clear") == true
+                val id = a.strOrNull("category")
+                if (clear == (id != null)) throw ToolInputException("give a category, or clear=true to remove the correction")
+                val category = id?.let { StoreCategory.fromId(it) ?: throw ToolInputException("unknown category '$it'; use one of: ${StoreCategory.entries.joinToString { c -> c.id }}") }
+                buildJsonObject {
+                    itemId?.let { put("itemId", it) }
+                    foodId?.let { put("foodId", it) }
+                    category?.let { put("category", it.id) }
+                    put(
+                        "result",
+                        submit(if (category == null) "Clear the category of $target" else "Put $target in ${category.label}", Change.SetItemCategory(itemId, foodId, category?.id)),
+                    )
+                }
+            },
+            ToolDef(
                 "set_recipe_pairings",
                 "Save the drinks with alcohol that go with a recipe (wine, beer, cider, spirits, cocktails; not tea, coffee or soft drinks), so the app shows them on it without asking again. " +
                     "Replaces its drinks, or with add=true adds to them (a name already there is skipped). Give each one serving_ml, abv and kcal for one drink. " +
@@ -1639,7 +1686,8 @@ object BatchWiseMcp {
             ToolDef(
                 "get_inventory",
                 "What's in the fridge, freezer and pantry, leftovers included, soonest to use first. Each item has its count and level (in_stock, opened, low, out), the storage area it's in (area: id and name; location is that area's type) and an estimated useBy with daysLeft, " +
-                    "freshness (past, soon, ok, unknown), basis (given, estimate, opened, or where it's kept), kind (the food type the estimate comes from) and canFreeze. Filter by area to see one freezer.",
+                    "freshness (past, soon, ok, unknown), basis (given, estimate, opened, or where it's kept), kind (the food type the estimate comes from) and canFreeze. " +
+                    "category (an id from list_categories, e.g. DAIRY_EGGS, with categoryLabel) and categorySource (override, food, kind, name or default) say what shelf of a shop it is; fix a wrong one with set_item_category. Filter by area to see one freezer.",
                 Domain.INVENTORY, Access.READ, readOnly = true,
                 schema = {
                     prop("location", "string", "fridge, freezer, pantry or other (a type: every area of it)")
