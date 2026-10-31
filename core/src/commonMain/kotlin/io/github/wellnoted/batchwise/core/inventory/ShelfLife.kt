@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
+import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -238,11 +239,13 @@ object ShelfLife {
         val since = item.since ?: return UseBy(null, true, "unknown", category, hint)
         var date = IsoDates.plusDays(since, keep)
         var basis = item.location.name.lowercase()
-        val opened = item.opened
+        // Opened or nearly gone with no opened date: assume it was opened when it went in.
+        val assumed = item.opened == null && item.level != StockLevel.IN_STOCK && item.level != StockLevel.OUT
+        val opened = item.opened ?: if (assumed) since else null
         if (opened != null && item.location != StorageLocation.FREEZER) {
             days.opened?.let { o ->
                 val cap = IsoDates.plusDays(opened, o)
-                if (cap < date) { date = cap; basis = "opened" }
+                if (cap < date) { date = cap; basis = if (assumed) "opened (date assumed from when it was stored)" else "opened" }
             }
         }
         return UseBy(date, true, basis, category, hint)

@@ -309,6 +309,11 @@ data class Household(
      * (see [StorageAreas.list]), and the first change to the list writes them out together with the new one.
      */
     val storageAreas: List<StorageArea> = emptyList(),
+    /**
+     * The household's IANA time zone ("America/Phoenix"), which decides what "today" is for dates the server stamps.
+     * Null until set: the server then uses its own zone, else UTC. Stored dates are never reinterpreted.
+     */
+    val timeZone: String? = null,
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 

@@ -93,7 +93,7 @@ private fun serve(config: Config) {
     }
     val lookups = if (config.barcodeLookups) ChainedLookup(listOf(OpenFoodFactsLookup(), UpcItemDbLookup())) else null
     println("Barcode lookups: " + if (lookups != null) "Open Food Facts, then UPCitemdb" else "off")
-    val service = BatchWiseService(store, usda, providers, foodsDbPath = config.foodsDb, products = lookups)
+    val service = BatchWiseService(store, usda, providers, serverZone = java.time.ZoneId.systemDefault(), foodsDbPath = config.foodsDb, products = lookups)
     kotlinx.coroutines.runBlocking { service.migrateInventory() }?.let { println("Inventory: ${it.changes.size} items brought up to date (undoable: ${it.id})") }
     val fetcher = PageFetcher(allowPrivate = config.allowPrivateFetch)
     if (store.tokens.isEmpty() && config.adminToken == null) {
