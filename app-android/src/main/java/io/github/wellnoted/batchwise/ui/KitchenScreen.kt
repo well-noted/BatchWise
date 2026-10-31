@@ -441,7 +441,7 @@ private fun batchLeftGrams(item: InventoryItem): Double? {
 /** "use today", "2 days past", "use by Thu"; the basis is left to the sheet. */
 internal fun Kitchen.Row.useByText(): String {
     if (item.inProgress) return "in progress"
-    val d = daysLeft ?: return if (useBy.basis == "ongoing") "kept going" else "use-by unknown"
+    val d = daysLeft ?: return when (useBy.basis) { "ongoing" -> "kept going"; "keeps" -> "keeps"; else -> "use-by unknown" }
     return when {
         d < -1 -> "${-d} days past use-by"
         d == -1 -> "a day past use-by"
@@ -613,6 +613,19 @@ private val io.github.wellnoted.batchwise.core.inventory.ShelfCategory.emoji: St
     io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BEVERAGES -> "🧃"
     io.github.wellnoted.batchwise.core.inventory.ShelfCategory.FROZEN -> "🧊"
     io.github.wellnoted.batchwise.core.inventory.ShelfCategory.LEFTOVERS -> "🍱"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.FERMENTED_PICKLED -> "🥒"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BAKING_AGENTS -> "🧁"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.FLOUR_MEAL -> "🌾"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.PLANT_MILK -> "🥛"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.CULTURED_DAIRY -> "🥣"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.MUSHROOMS -> "🍄"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.ROOT_FRIDGE -> "🥕"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.ALCOHOL_SPIRITS -> "🥃"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.WINE -> "🍷"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.WINE_BOX -> "🍷"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.BEER_CIDER -> "🍺"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.SODA_WATER -> "🥤"
+    io.github.wellnoted.batchwise.core.inventory.ShelfCategory.SUGAR_HONEY -> "🍯"
     io.github.wellnoted.batchwise.core.inventory.ShelfCategory.OTHER -> "🍽"
 }
 
@@ -685,6 +698,7 @@ private fun basisText(r: Kitchen.Row): String = when (r.useBy.basis) {
     "estimate" -> "someone's estimate"
     "opened" -> "estimated from when it was opened"
     "fridge", "freezer", "pantry" -> "estimated for ${r.useBy.category.label.lowercase()} in the ${r.useBy.basis}"
+    "keeps" -> "it doesn't spoil when kept sealed"
     "unknown" -> "no date known"
     else -> r.useBy.basis
 }

@@ -154,7 +154,7 @@ object ThawPlan {
             ShelfCategory.LEFTOVERS, ShelfCategory.COOKED ->
                 if ((grams ?: 0.0) > 1500) ThawTime(24, "a large cooked batch") else ThawTime(12, "a cooked portion")
             ShelfCategory.BREAD -> ThawTime(3, "bread", StorageLocation.PANTRY)
-            ShelfCategory.MILK, ShelfCategory.YOGURT, ShelfCategory.SOFT_CHEESE, ShelfCategory.HARD_CHEESE, ShelfCategory.BUTTER -> ThawTime(24, "dairy")
+            ShelfCategory.MILK, ShelfCategory.YOGURT, ShelfCategory.CULTURED_DAIRY, ShelfCategory.SOFT_CHEESE, ShelfCategory.HARD_CHEESE, ShelfCategory.BUTTER -> ThawTime(24, "dairy")
             ShelfCategory.EGGS, ShelfCategory.TOFU -> ThawTime(12, category.label)
             ShelfCategory.CONDIMENTS -> ThawTime(24, "stock and sauces")
             ShelfCategory.OTHER -> ThawTime(24, "food")
