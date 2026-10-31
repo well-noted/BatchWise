@@ -78,6 +78,10 @@ import io.github.wellnoted.batchwise.agent.ChatItem
 import io.github.wellnoted.batchwise.agent.ModelInfo
 import io.github.wellnoted.batchwise.agent.Part
 import io.github.wellnoted.batchwise.agent.ProviderKind
+import io.github.wellnoted.batchwise.voice.VoiceEngines
+import io.github.wellnoted.batchwise.voice.VoiceKeys
+import io.github.wellnoted.batchwise.voice.VoicePrefs
+import io.github.wellnoted.batchwise.voice.VoiceVendor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -544,7 +548,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
     }
 }
 
-/** The mic on recipes and prep sessions: send on a pause, and read replies aloud. Saved as soon as they're switched. */
+/** The mic on recipes and prep sessions. Saved as soon as they're switched. */
 @Composable
 private fun VoiceSettings() {
     val c = appContainer()
@@ -552,12 +556,62 @@ private fun VoiceSettings() {
     val s = c.agent.settings
     var autoSend by remember { mutableStateOf<Boolean?>(null) }
     var readAloud by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { autoSend = s.voiceAutoSend; readAloud = s.voiceReadAloud } }
+    var prefs by remember { mutableStateOf<VoicePrefs?>(null) }
+    var advanced by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { autoSend = s.voiceAutoSend; readAloud = s.voiceReadAloud; prefs = VoicePrefs.load(c.store) } }
+    fun change(next: VoicePrefs) { prefs = next; scope.launch(Dispatchers.IO) { VoicePrefs.save(c.store, next) } }
     Text("Speaking to the assistant", style = MaterialTheme.typography.titleMedium)
-    Text("The mic on a recipe or prep session. It knows what's on the screen, so \"use peppers instead of broccoli\" works.",
+    Text("Hold the mic on a recipe or prep session, say what to change, and let go. It knows what's on the screen, so \"use peppers instead of broccoli\" works.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    SwitchRow("Send when I stop talking", "Otherwise, check the words and tap Send.", autoSend) { v -> autoSend = v; scope.launch(Dispatchers.IO) { s.voiceAutoSend = v } }
+    SwitchRow("Use the old tap-to-open voice sheet", "Tap the mic to open a sheet instead of holding it.", prefs?.oldSheet) { v -> prefs?.let { change(it.copy(oldSheet = v)) } }
+    SwitchRow("Send when I stop talking", "In the voice sheet. Otherwise, check the words and tap Send.", autoSend) { v -> autoSend = v; scope.launch(Dispatchers.IO) { s.voiceAutoSend = v } }
     SwitchRow("Read replies aloud", "For when your hands are busy.", readAloud) { v -> readAloud = v; scope.launch(Dispatchers.IO) { s.voiceReadAloud = v } }
+    TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide voice engines" else "Voice engines (advanced)") }
+    if (advanced) prefs?.let { p -> VoiceEngineSettings(p, ::change) }
+}
+
+/** Cloud voice choices. Nothing is sent anywhere unless a cloud engine is chosen and its key is saved. */
+@Composable
+private fun VoiceEngineSettings(p: VoicePrefs, change: (VoicePrefs) -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val keys = remember { VoiceKeys(c.store, c.agent.settings) }
+    val cloud = VoiceVendor.entries.filter { it.speechToText }
+    var saved by remember { mutableStateOf(cloud.associateWith { false }) }
+    var typed by remember { mutableStateOf(cloud.associateWith { "" }) }
+    LaunchedEffect(Unit) { saved = withContext(Dispatchers.IO) { cloud.associateWith { keys.hasOwn(it) } } }
+    val note = remember(p, saved) { VoiceEngines.resolve(p, { v -> saved[v] == true || keys.has(v) }).notes }
+
+    @Composable
+    fun choice(title: String, current: VoiceVendor?, pick: (VoiceVendor?) -> Unit) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.FilterChip(current == null, { pick(null) }, { Text("Phone") })
+            cloud.forEach { v -> androidx.compose.material3.FilterChip(current == v, { pick(v) }, { Text(v.label) }) }
+        }
+    }
+    Text("The phone's own speech recognition and voice are used unless you pick another here. They need no key and keep your voice on the phone.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    choice("Understand my voice with", p.stt) { change(p.copy(stt = it)) }
+    choice("Read replies with", p.tts) { change(p.copy(tts = it)) }
+    SwitchRow("Realtime conversation", "Talk back and forth instead of one message at a time. Needs a key.", p.realtime) { change(p.copy(realtime = it)) }
+    cloud.forEach { v ->
+        androidx.compose.material3.OutlinedTextField(
+            typed.getValue(v), { typed = typed + (v to it) }, Modifier.fillMaxWidth(),
+            label = { Text("${v.label} key" + if (saved[v] == true) " (saved)" else "") },
+            singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            trailingIcon = {
+                TextButton(onClick = {
+                    val key = typed.getValue(v)
+                    scope.launch(Dispatchers.IO) { keys.set(v, key); saved = saved + (v to key.isNotBlank()) }
+                    typed = typed + (v to "")
+                }, enabled = typed.getValue(v).isNotBlank() || saved[v] == true) { Text(if (typed.getValue(v).isBlank()) "Remove" else "Save") }
+            },
+        )
+    }
+    Text("Anthropic has no speech models. It stays the text model behind the assistant, which you pick above.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    note.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
 }
 
 @Composable
