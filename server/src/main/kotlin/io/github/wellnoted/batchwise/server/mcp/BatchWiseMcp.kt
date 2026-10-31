@@ -42,6 +42,13 @@ import io.github.wellnoted.batchwise.server.inventoryItem
 import io.github.wellnoted.batchwise.server.AreaResult
 import io.github.wellnoted.batchwise.server.AreaView
 import io.github.wellnoted.batchwise.server.addArea
+import io.github.wellnoted.batchwise.server.CategoryResult
+import io.github.wellnoted.batchwise.server.CategoryView
+import io.github.wellnoted.batchwise.server.addCategory
+import io.github.wellnoted.batchwise.server.listCategories
+import io.github.wellnoted.batchwise.server.removeCategory
+import io.github.wellnoted.batchwise.server.setItemCategories
+import io.github.wellnoted.batchwise.server.updateCategory
 import io.github.wellnoted.batchwise.server.areaFor
 import io.github.wellnoted.batchwise.server.listAreas
 import io.github.wellnoted.batchwise.server.removeArea
@@ -78,7 +85,6 @@ import io.github.wellnoted.batchwise.server.processTemplates
 import io.github.wellnoted.batchwise.server.startProcess
 import io.github.wellnoted.batchwise.core.inventory.ProcessSpec
 import io.github.wellnoted.batchwise.core.inventory.ProcessStatus
-import io.github.wellnoted.batchwise.core.inventory.StoreCategory
 import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.server.web.parseLevel
 import io.github.wellnoted.batchwise.server.web.parseLocation
@@ -252,7 +258,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Things to buy that no recipe needs (coffee, toilet paper) go on the list with add_to_list. Use keep for regulars bought every trip.
 - Stores: use list_stores for store ids. Add a store with add_store only when the user asks for one.
 - A recipe's photo is set with set_recipe_photo from the URL of an image file (not a web page). Only when the user asks, or when you imported the recipe and its page names a photo.
-- Every inventory item has a category (get_inventory: category, categoryLabel, categorySource), worked out from its name, food and kind; list_categories gives the ids. When it is wrong, fix it with set_item_category (item_id for one container, food_id for every container of that food; clear=true goes back to the automatic one), only when the user asks or has corrected you.
+- Every inventory item has a store category (get_inventory: category, categoryLabel, categoryEmoji, categorySource), worked out from its name, food and kind. The built-in eighteen are the defaults and list_categories shows the household's current list with item counts. When one is wrong, move it with set_item_category (item_id or item_ids for containers, food_id or food_ids for every container of a food, plus a category id or name, or clear=true to go back to the automatic one); many at once is one write. Add a category of the household's own with add_category (e.g. 'Baby'), and rename, re-emoji, hide or reorder any category with rename_category; remove_category removes one the household made and sends its items back to their automatic category or to move_items_to. Built-in categories can't be removed, only hidden. Only when the user asks or has corrected you.
 - An inventory item's picture is set with set_inventory_photo (item_id for one container, food_id for all of that food; clear=true removes it); get_inventory shows hasPhoto and photoUrl. Only when the user asks.
 - Dislikes (get_household) are words that keep recipes out of generated plans. Change them with set_dislikes only when the user asks.
 - To set up shopping, work through list_unmapped_foods with search_products (when a store search is configured) and save choices in bulk with map_products. Prefer one map_products call over many map_product calls.
@@ -986,48 +992,66 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "list_categories",
-                "The store categories an inventory item or shopping aisle can have, in display order: id (what set_item_category takes), label and emoji.",
+                "The household's store categories in display order: id (what the other category tools take; or use the name), name, emoji, order, built_in, hidden and how many inventory items are in each. " +
+                    "The built-in eighteen (Produce, Meat, Dairy and eggs, Alcohol, Asian, Other ...) are the defaults; a household can rename them, add its own, reorder and hide them.",
                 Domain.INVENTORY, Access.READ, readOnly = true,
                 schema = {},
-            ) {
-                buildJsonObject {
-                    putJsonArray("categories") {
-                        StoreCategory.entries.forEachIndexed { i, c ->
-                            add(buildJsonObject { put("id", c.id); put("label", c.label); put("emoji", c.emoji); put("order", i + 1) })
-                        }
-                    }
-                }
-            },
+            ) { _ -> buildJsonObject { put("categories", ApiJson.encodeToJsonElement(ListSerializer(CategoryView.serializer()), service.listCategories())) } },
+            ToolDef(
+                "add_category",
+                "Add a store category of the household's own, e.g. 'Baby' or 'Pet'. Names are unique (ignoring case). It goes before Other unless you give a 1-based position. Then put things in it with set_item_category. Only when the user asks.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("name", "string", "e.g. 'Baby'")
+                    prop("emoji", "string", "One emoji for its chip and icon (default a label)")
+                    prop("position", "integer", "Where in the order, 1 is first (default: before Other)")
+                },
+                required = listOf("name"),
+            ) { a -> ApiJson.encodeToJsonElement(CategoryResult.serializer(), service.addCategory(p, a.str("name"), a.strOrNull("emoji"), a.int("position"))) },
+            ToolDef(
+                "rename_category",
+                "Change a store category (id or current name): give a new name, an emoji, hidden (true hides it while it is empty, false shows it) and/or a 1-based position to reorder it. Works on built-in categories too. " +
+                    "Its id and everything in it stay the same. Only when the user asks.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("category", "string", "Category id or current name")
+                    prop("name", "string", "The new name, unique among categories")
+                    prop("emoji", "string", "A new emoji")
+                    prop("hidden", "boolean", "Hide or show it")
+                    prop("position", "integer", "Move it to this place in the order, 1 is first")
+                },
+                required = listOf("category"),
+            ) { a -> ApiJson.encodeToJsonElement(CategoryResult.serializer(), service.updateCategory(p, a.str("category"), a.strOrNull("name"), a.strOrNull("emoji"), a.bool("hidden"), a.int("position"))) },
+            ToolDef(
+                "remove_category",
+                "Remove a category the household made (id or name). Nothing is deleted: what was put in it goes to move_items_to when you name one, else back to the category its rules give. " +
+                    "A built-in category can't be removed (rename_category hidden=true hides it). Only when the user asks.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("category", "string", "Category id or name"); prop("move_items_to", "string", "Category id or name that takes what was put in it (default: back to the automatic one)") },
+                required = listOf("category"),
+            ) { a -> ApiJson.encodeToJsonElement(CategoryResult.serializer(), service.removeCategory(p, a.str("category"), a.strOrNull("move_items_to"))) },
             ToolDef(
                 "set_item_category",
-                "Correct which store category an inventory item belongs in (get_inventory shows category and categorySource; list_categories gives the ids). " +
-                    "Name item_id to change one container, or food_id to change every container of that food (an item's own setting wins). clear=true removes the correction so the automatic category applies again. " +
-                    "Only when the user asks or has corrected you; a wrong category is usually better fixed here than by renaming the item.",
+                "Move inventory items between store categories (get_inventory shows category and categorySource; list_categories gives the ids and names). " +
+                    "Name item_id or item_ids to move those containers, or food_id or food_ids to move every container of those foods (an item's own setting wins over its food's). Give category (id or name, built-in or your own from add_category), " +
+                    "or clear=true to remove the correction so the automatic category applies again. Many at once is one write: use the lists for bulk moves. " +
+                    "Only when the user asks or has corrected you; a wrong category is better fixed here than by renaming the item.",
                 Domain.INVENTORY, Access.PROPOSE, readOnly = false,
                 schema = {
-                    prop("item_id", "string", "The inventory item to categorise (get_inventory)")
-                    prop("food_id", "string", "Instead of item_id: a food, so all its containers share the category")
-                    prop("category", "string", "A category id from list_categories, e.g. ASIAN or ALCOHOL")
+                    prop("item_id", "string", "One inventory item to move (get_inventory)")
+                    stringArray("item_ids", "Several inventory items to move together")
+                    prop("food_id", "string", "A food, so all its containers move")
+                    stringArray("food_ids", "Several foods to move together")
+                    prop("category", "string", "Category id or name from list_categories, e.g. ASIAN or 'Baby'")
                     prop("clear", "boolean", "Remove the correction instead of setting one")
                 },
             ) { a ->
-                val itemId = a.strOrNull("item_id")
-                val foodId = a.strOrNull("food_id")
-                if ((itemId == null) == (foodId == null)) throw ToolInputException("give item_id or food_id, not both")
-                val target = if (itemId != null) service.inventoryItem(itemId).name else (service.catalog().food(foodId!!)?.name ?: foodId)
                 val clear = a.bool("clear") == true
-                val id = a.strOrNull("category")
-                if (clear == (id != null)) throw ToolInputException("give a category, or clear=true to remove the correction")
-                val category = id?.let { StoreCategory.fromId(it) ?: throw ToolInputException("unknown category '$it'; use one of: ${StoreCategory.entries.joinToString { c -> c.id }}") }
-                buildJsonObject {
-                    itemId?.let { put("itemId", it) }
-                    foodId?.let { put("foodId", it) }
-                    category?.let { put("category", it.id) }
-                    put(
-                        "result",
-                        submit(if (category == null) "Clear the category of $target" else "Put $target in ${category.label}", Change.SetItemCategory(itemId, foodId, category?.id)),
-                    )
-                }
+                val category = a.strOrNull("category")
+                if (clear == (category != null)) throw ToolInputException("give a category, or clear=true to remove the correction")
+                val itemIds = listOfNotNull(a.strOrNull("item_id")) + a.strings("item_ids")
+                val foodIds = listOfNotNull(a.strOrNull("food_id")) + a.strings("food_ids")
+                ApiJson.encodeToJsonElement(CategoryResult.serializer(), service.setItemCategories(p, itemIds, foodIds, category))
             },
             ToolDef(
                 "set_recipe_pairings",

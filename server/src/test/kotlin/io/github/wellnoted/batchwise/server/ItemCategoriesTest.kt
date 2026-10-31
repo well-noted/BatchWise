@@ -106,7 +106,59 @@ class ItemCategoriesTest {
             assertTrue(client.tool("set_item_category", """{"item_id":"tofu1","category":"FANCY"}""").first, "an unknown category is refused")
             assertTrue(client.tool("set_item_category", """{"item_id":"tofu1"}""").first, "a category or clear is required")
             assertTrue(client.tool("set_item_category", """{"category":"ASIAN"}""").first, "a target is required")
-            assertTrue(client.tool("set_item_category", """{"item_id":"tofu1","food_id":"x","category":"ASIAN"}""").first, "one target only")
+        }
+    }
+
+    @Test
+    fun aHouseholdAddsRenamesMovesAndRemovesItsOwnCategories() {
+        val (dir, service) = setup()
+        testApplication {
+            application {
+                batchWiseModule(service, Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString())), PageFetcher(allowPrivate = true), assistant = null)
+            }
+            fun JsonObject.cats() = this["categories"]!!.jsonArray.map { it.jsonObject }
+
+            val added = client.tool("add_category", """{"name":"Baby","emoji":"🍼"}""")
+            assertTrue(!added.first && added.second.contains("applied"), added.second)
+            assertEquals("cat-baby", json.parseToJsonElement(added.second).jsonObject["category"]!!.jsonObject.str("id"))
+            val list = json.parseToJsonElement(client.tool("list_categories", "{}").second).jsonObject.cats()
+            assertEquals(19, list.size)
+            assertEquals("cat-baby", list[list.size - 2].str("id"), "before Other")
+            assertEquals("OTHER", list.last().str("id"))
+            assertTrue(client.tool("add_category", """{"name":"baby"}""").first, "names are unique ignoring case")
+
+            // Bulk move by name, in one write.
+            val moved = client.tool("set_item_category", """{"item_ids":["tofu1","mystery"],"category":"baby"}""")
+            assertTrue(!moved.first && moved.second.contains("applied"), moved.second)
+            assertEquals(2, json.parseToJsonElement(moved.second).jsonObject["moved_items"]!!.jsonPrimitive.content.toInt())
+            val inv = client.inventory()
+            assertEquals("cat-baby", inv["tofu1"]!!.str("category"))
+            assertEquals("Baby", inv["tofu1"]!!.str("categoryLabel"))
+            assertEquals("override", inv["mystery"]!!.str("categorySource"))
+            assertEquals("ALCOHOL", inv["gin1"]!!.str("category"))
+            assertEquals(2, json.parseToJsonElement(client.tool("list_categories", "{}").second).jsonObject.cats().first { it.str("id") == "cat-baby" }["items"]!!.jsonPrimitive.content.toInt())
+
+            // Rename a built-in, hide another, reorder.
+            assertTrue(client.tool("rename_category", """{"category":"alcohol","name":"Drinks cabinet","position":1}""").second.contains("applied"))
+            assertTrue(client.tool("rename_category", """{"category":"LATIN","hidden":true}""").second.contains("applied"))
+            val renamed = json.parseToJsonElement(client.tool("list_categories", "{}").second).jsonObject.cats()
+            assertEquals("ALCOHOL", renamed.first().str("id"))
+            assertEquals("Drinks cabinet", renamed.first().str("name"))
+            assertEquals("Drinks cabinet", client.inventory()["gin1"]!!.str("categoryLabel"))
+            assertEquals(true, renamed.first { it.str("id") == "LATIN" }["hidden"]!!.jsonPrimitive.content.toBoolean())
+            assertTrue(client.tool("rename_category", """{"category":"baby"}""").first, "something to change is required")
+
+            // A built-in can't be removed; one the household made goes, and its items go home.
+            val builtIn = client.tool("remove_category", """{"category":"ASIAN"}""")
+            assertTrue(builtIn.first && builtIn.second.contains("built in"), builtIn.second)
+            val removed = client.tool("remove_category", """{"category":"Baby"}""")
+            assertTrue(!removed.first && removed.second.contains("applied"), removed.second)
+            val after = client.inventory()
+            assertEquals("DELI", after["tofu1"]!!.str("category"))
+            assertEquals("OTHER", after["mystery"]!!.str("category"))
+            assertEquals(3, after.size, "no item was deleted")
+            assertTrue(service.snapshot.data.itemCategories.isEmpty())
+            assertTrue(client.tool("set_item_category", """{"item_id":"tofu1","category":"Baby"}""").first, "a removed category is unknown")
         }
     }
 }

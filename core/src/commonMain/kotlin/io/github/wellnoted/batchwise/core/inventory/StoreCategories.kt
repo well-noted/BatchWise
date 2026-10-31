@@ -37,8 +37,14 @@ enum class StoreCategory(val label: String, val emoji: String) {
     }
 }
 
-/** A category and how it was reached: `override`, `food`, `kind`, `name` or `default`. */
-data class StoreCategoryResult(val category: StoreCategory, val source: String)
+/**
+ * A category and how it was reached: `override`, `food`, `kind`, `name` or `default`. When a person put the item in a
+ * category the household made, [customId] names it and [category] is where the rules alone would have put it.
+ */
+data class StoreCategoryResult(val category: StoreCategory, val source: String, val customId: String? = null) {
+    /** The id to show: a household-made category's when a person put the item there, else the built-in's. */
+    val id: String get() = customId ?: category.id
+}
 
 /**
  * The single place that says which [StoreCategory] something is. Pure and table driven.
@@ -61,7 +67,13 @@ object StoreCategories {
 
     /** Which override applies to [item]: its own, else its food's. Null when none. */
     fun overrideFor(overrides: Map<String, String>, item: InventoryItem?, foodId: String? = item?.foodId): StoreCategory? =
-        item?.let { StoreCategory.fromId(overrides[itemKey(it.id)]) } ?: foodId?.let { StoreCategory.fromId(overrides[foodKey(it)]) }
+        overrideIdFor(overrides, item, foodId, emptySet())?.let { StoreCategory.fromId(it) }
+
+    /** As [overrideFor], also accepting the household-made category ids in [customIds]; returns the canonical id. */
+    fun overrideIdFor(overrides: Map<String, String>, item: InventoryItem?, foodId: String?, customIds: Set<String>): String? {
+        fun valid(raw: String?): String? = raw?.let { StoreCategory.fromId(it)?.id ?: it.takeIf { c -> c in customIds } }
+        return item?.let { valid(overrides[itemKey(it.id)]) } ?: foodId?.let { valid(overrides[foodKey(it)]) }
+    }
 
     fun of(
         item: InventoryItem? = null,
@@ -80,8 +92,14 @@ object StoreCategories {
         name: String? = null,
         overrides: Map<String, String> = emptyMap(),
         asianStore: Boolean = false,
+        customIds: Set<String> = emptySet(),
     ): StoreCategoryResult {
-        overrideFor(overrides, item, item?.foodId ?: food?.id)?.let { return StoreCategoryResult(it, "override") }
+        val byRules = byRules(item, food, kindId, name, asianStore)
+        val chosen = overrideIdFor(overrides, item, item?.foodId ?: food?.id, customIds) ?: return byRules
+        return StoreCategory.fromId(chosen)?.let { StoreCategoryResult(it, "override") } ?: StoreCategoryResult(byRules.category, "override", chosen)
+    }
+
+    private fun byRules(item: InventoryItem?, food: Food?, kindId: String?, name: String?, asianStore: Boolean): StoreCategoryResult {
         val names = listOfNotNull(item?.name, name, food?.name).filter { it.isNotBlank() }.distinct()
         for (n in names) rule(NAME_RULES, n)?.let { return StoreCategoryResult(it, "name") }
         food?.storeSection?.let { fromSection(it) }?.let { return StoreCategoryResult(it, "food") }
@@ -133,12 +151,12 @@ object StoreCategories {
         put(StoreCategory.DELI, "CURED_MEAT", "TOFU", "COOKED", "SOUP_PREPARED", "LEFTOVERS")
         put(StoreCategory.BAKERY, "BREAD")
         put(StoreCategory.FROZEN, "FROZEN")
-        put(StoreCategory.PANTRY, "DRY_GOODS", "FLOUR_MEAL", "NUTS", "SWEETS")
+        put(StoreCategory.PANTRY, "DRY_GOODS", "FLOUR_MEAL", "NUTS", "SWEETS", "SUGAR_HONEY")
         put(StoreCategory.CANNED, "CANNED", "FERMENTED_PICKLED")
         put(StoreCategory.SPICES_BAKING, "SPICES", "BAKING_AGENTS")
         put(StoreCategory.OILS_CONDIMENTS, "OILS", "CONDIMENTS")
         put(StoreCategory.BEVERAGES, "BEVERAGES", "SODA_WATER")
-        put(StoreCategory.ALCOHOL, "WINE", "BEER_CIDER", "ALCOHOL_SPIRITS")
+        put(StoreCategory.ALCOHOL, "WINE", "WINE_BOX", "BEER_CIDER", "ALCOHOL_SPIRITS")
         put(StoreCategory.SNACKS, "SNACKS")
         // OTHER says nothing, so it is left out: the food's group and the name get their turn.
     }

@@ -444,8 +444,7 @@ The server lists only the tools a token's scopes allow.
 | `swap_plan_chunk` | Put another recipe on all the days of one applied chunk, as one change |
 | `prep_session` | Cook several planned recipes together: a merged gather list, prep grouped by food across recipes, one timeline that starts slow hands-free steps first, steps left for serving time, and each person's containers per batch. Recipes made fresh are left out, with a note ("Made fresh on the day: …"). |
 | `get_inventory` | Fridge, freezer and pantry, leftovers included, soonest to use first: count and level, estimated use-by, days left, freshness and where the estimate comes from, and the store `category` with its `categorySource`. See [Inventory](#inventory). |
-| `list_categories` | The store categories (id, label, emoji, order). |
-| `set_item_category` | Correct an item's (`item_id`) or every item of a food's (`food_id`) store category, or `clear`. See [Store categories](#store-categories-set_item_category-and-list_categories). |
+| `list_categories`, `add_category`, `rename_category`, `remove_category`, `set_item_category` | The household's store categories (built-in eighteen plus its own, reorderable and hideable), and moving items between them. See [Store categories](#store-categories-list_categories-add_category-rename_category-remove_category-set_item_category). |
 | `update_inventory` | Add or edit whole items, and remove items. Fields an edit leaves out keep their values; new items are dated today and linked to a food when the name clearly means one. |
 | `adjust_inventory`, `set_inventory_level`, `move_inventory`, `set_use_by`, `mark_inventory_checked` | Targeted edits: units used or added ("used 2 eggs"), opened / low / out / back in stock, freezing or thawing (all or some units), a printed or corrected use-by (or an agent's estimate), and "still have it". Each only touches what it says, so a proposal approved later never undoes someone else's edit. |
 | `add_purchase`, `lookup_barcode` | Put a shopping trip away in one change: each purchase joins an item that keeps or becomes a new one dated today, in the usual place for its kind. Barcodes find or create their food from Open Food Facts. |
@@ -872,30 +871,48 @@ reads as no photos. The change is in the `RECIPES` domain, so agents need
 `recipes=propose` or better, and everything works through the normal submit,
 proposal, audit, undo and sync paths.
 
-### Store categories: `set_item_category` and `list_categories`
+### Store categories: `list_categories`, `add_category`, `rename_category`, `remove_category`, `set_item_category`
 
-Every inventory item has a store category (the kitchen filter, the shopping aisles and the fallback icon
-share it). `get_inventory` items carry `category` (an id), `categoryLabel` and `categorySource`:
+Every inventory item has a store category (the kitchen filter, the shopping aisles and the fallback icon share it).
+`get_inventory` items carry `category` (an id), `categoryLabel`, `categoryEmoji` and `categorySource`:
 `override` (a person's correction), `name` (a rule on the item's or food's name for edge cases such as tofu,
 wine, yeast, kimchi, jarred foods), `food` (the food's hand-set aisle, or its USDA food group or scanned-product
 categories), `kind` (the shelf-life kind, mapped by id) or `default` (`OTHER`). The first that fires wins, in
-that order apart from `food` group, which comes after `kind`. `list_categories` returns
-`{ categories: [{ id, label, emoji, order }] }` in display order (PRODUCE, MEAT, SEAFOOD, DAIRY_EGGS, DELI, BAKERY,
-FROZEN, PANTRY, CANNED, SPICES_BAKING, OILS_CONDIMENTS, BEVERAGES, ALCOHOL, SNACKS, ASIAN, LATIN, HOUSEHOLD,
-OTHER). Ids are stored and never renamed.
+that order apart from the `food` group, which comes after `kind`. The classifier is
+`core/.../inventory/StoreCategories.kt`; every `ShelfCategory` id must map there (a test iterates all of them).
+
+**The list is the household's.** The built-in eighteen are the defaults, in display order: PRODUCE, MEAT, SEAFOOD,
+DAIRY_EGGS, DELI, BAKERY, FROZEN, PANTRY, CANNED, SPICES_BAKING, OILS_CONDIMENTS, BEVERAGES, ALCOHOL, SNACKS, ASIAN,
+LATIN, HOUSEHOLD, OTHER. Their ids are stored and never renamed. A household can add its own (`cat-<slug>`), and rename,
+re-emoji, reorder or hide any category, built-in ones included. A built-in category can't be removed; a hidden one is
+left out of chips and pickers while it is empty. `HouseholdData.household.storeCategories` is empty until the first
+change, which writes the whole list out (like storage areas); names are unique ignoring case; lookup takes an id or a name.
+
+| Tool | Meaning |
+|---|---|
+| `list_categories` | `{categories:[{id, name, label, emoji, order, built_in, hidden, items}]}` in display order |
+| `add_category(name, emoji?, position?)` | a category of the household's own; before Other unless `position` (1-based) is given |
+| `rename_category(category, name?, emoji?, hidden?, position?)` | change any of them on any category; at least one is required |
+| `remove_category(category, move_items_to?)` | removes one the household made; what was put in it goes to `move_items_to`, else back to its automatic category. Items are never deleted. Built-ins are refused |
+| `set_item_category(item_id? item_ids? food_id? food_ids?, category? clear?)` | moves containers, or every container of a food, into a category (id or name), or clears the correction. Many at once is one change set (at most 500) |
+
+All are normal propose/apply writes (`add_category`, `rename_category` and `remove_category` in the `HOUSEHOLD` domain,
+`set_item_category` in `INVENTORY`) and not in `/mcp/mobile`. Unknown categories are refused with the valid ones listed.
+A category that exists only as a pending proposal can't be named by other writes; the error says it is waiting for approval.
 
 ```json
-{ "kind": "set_item_category", "itemId": "inv-1", "category": "ASIAN" }
+{ "kind": "upsert_store_category", "category": { "id": "cat-baby", "name": "Baby", "emoji": "🍼", "hidden": false }, "position": 16 }
+{ "kind": "delete_store_category", "id": "cat-baby" }
+{ "kind": "set_store_categories", "categories": [] }
+{ "kind": "set_item_category", "itemId": "inv-1", "category": "cat-baby" }
 { "kind": "set_item_category", "foodId": "usda:2", "category": null }
 ```
 
-The MCP tool `set_item_category` takes `item_id` or `food_id` plus `category`, or `clear: true`, as a normal
-propose/apply write in the `INVENTORY` domain (not in `/mcp/mobile`). The map is
-`HouseholdData.itemCategories` (see [SYNC.md](SYNC.md#store-categories)). The classifier is
-`core/.../inventory/StoreCategories.kt`; `UsdaFoods.sectionFor`, which writes `Food.storeSection` for new USDA foods,
-delegates to it, so shopping aisles use the category's label ("Deli and prepared", "Alcohol"). Foods already saved
-keep the aisle they have; a hand-set aisle that maps to a category (`Produce`, `Dairy & eggs`, `International` as
-Asian and so on) still counts after the name rules.
+`set_store_categories` is the inverse of the other two (empty is the built-in eighteen). Overrides live in
+`HouseholdData.itemCategories` (`item:<id>` / `food:<id>` to a category id); see [SYNC.md](SYNC.md#store-categories).
+`UsdaFoods.sectionFor`, which writes `Food.storeSection` for new USDA foods, delegates to the classifier and always
+uses the built-in label ("Deli and prepared", "Alcohol"); foods already saved keep the aisle they have, and a hand-set
+aisle that maps to a category (`Produce`, `Dairy & eggs`, `International` as Asian) still counts after the name rules.
 
 ### Inventory pictures: `set_inventory_image` and `set_inventory_photo`
 
