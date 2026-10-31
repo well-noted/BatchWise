@@ -124,6 +124,10 @@ data class DetailArgs(
 /** One person's share of this recipe across the week. */
 private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList(), val shownDate: String? = null)
 
+private fun recipeOnScreen(m: DetailModel, args: DetailArgs) = io.github.wellnoted.batchwise.agent.OnScreen.Recipe(
+    m.recipe.id, m.recipe.title, m.versions[m.recipe.id], m.entry?.date ?: args.date, m.entry?.occasionId ?: args.occasionId, m.entry?.id,
+)
+
 private class DetailModel(
     val recipe: Recipe,
     val household: Household,
@@ -304,7 +308,12 @@ fun RecipeDetailScreen(
                 }
             }
         },
-        floating = { if (m != null) SpeakButton { speaking = true } },
+        floating = {
+            if (m != null) SpeakButton(
+                { recipeOnScreen(m, args) }, { speaking = true },
+                savedAction = { id, title -> if (id == m.recipe.id) null else "Show $title" to { onVersion(id) } },
+            )
+        },
     ) { pad ->
         if (m == null) return@ScreenScaffold Loading(Modifier.padding(pad))
         val members = m.household.members()
@@ -594,9 +603,7 @@ fun RecipeDetailScreen(
             }
         }
         if (speaking) VoiceSheet(
-            io.github.wellnoted.batchwise.agent.OnScreen.Recipe(
-                m.recipe.id, m.recipe.title, m.versions[m.recipe.id], m.entry?.date ?: args.date, m.entry?.occasionId ?: args.occasionId, m.entry?.id,
-            ),
+            recipeOnScreen(m, args),
             onDismiss = { speaking = false },
             onOpenChat = { speaking = false; onAsk("") },
             // A new version, or another recipe it saved: switch to it. An edit to this one shows here already.

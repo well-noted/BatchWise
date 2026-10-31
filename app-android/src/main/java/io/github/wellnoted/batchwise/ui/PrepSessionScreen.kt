@@ -87,6 +87,13 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     var cookNotes by remember { mutableStateOf(emptyList<String>()) }
     val c = appContainer()
     val scope = rememberCoroutineScope()
+    /** Recipes the assistant saved as versions of ones in this session join it. */
+    fun joinSaved(saved: List<String>) {
+        scope.launch {
+            val joining = withContext(Dispatchers.IO) { PrepSwaps.joining(saved, sessionIds) { id -> c.store.recipeIndex().groupOf(id)?.members?.map { it.id }.orEmpty() } }
+            if (joining.isNotEmpty()) sessionIds = sessionIds + joining
+        }
+    }
     val done = remember { mutableStateListOf<String>() }
     var portioning by rememberSaveable { mutableStateOf<String?>(null) }
     /** Speaking to the assistant: "" for the whole session, else the recipe card the mic was on. */
@@ -105,7 +112,15 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
         if (r != null && Cook.finishFlow(r.recipe, r.entries) == FinishFlow.EAT_OR_SAVE) eating = id else celebrating = id
     }
 
-    ScreenScaffold("Prep session", onBack, floating = { if (data != null) SpeakButton { speaking = "" } }) { pad ->
+    ScreenScaffold("Prep session", onBack, floating = {
+        data?.let { d ->
+            SpeakButton(
+                { prepOnScreen(d.session, from, to, null) }, { speaking = "" },
+                savedAction = { id, title -> "Open $title" to { onOpenRecipe(id) } },
+                onTurnDone = { saved -> joinSaved(saved) },
+            )
+        }
+    }) { pad ->
         val d = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val (s, household, units, avatars, portionedTitles) = d
         val color = s.recipes.mapIndexed { i, r -> r.recipe.id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
@@ -240,24 +255,10 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
 
         speaking?.let { focus ->
             VoiceSheet(
-                io.github.wellnoted.batchwise.agent.OnScreen.PrepSession(
-                    from, to,
-                    s.recipes.map { r ->
-                        io.github.wellnoted.batchwise.agent.OnScreen.SessionRecipe(
-                            r.recipe.id, r.recipe.title,
-                            r.entries.map { e -> io.github.wellnoted.batchwise.agent.OnScreen.SessionMeal(e.id, e.date, e.occasionId, e.attendees.map { it.personId }) },
-                        )
-                    },
-                    focus.ifEmpty { null },
-                ),
+                prepOnScreen(data!!.session, from, to, focus.ifEmpty { null }),
                 onDismiss = { speaking = null },
                 onOpenChat = { speaking = null; onOpenChat() },
-                onTurnDone = { saved ->
-                    scope.launch {
-                        val joining = withContext(Dispatchers.IO) { PrepSwaps.joining(saved, sessionIds) { id -> c.store.recipeIndex().groupOf(id)?.members?.map { it.id }.orEmpty() } }
-                        if (joining.isNotEmpty()) sessionIds = sessionIds + joining
-                    }
-                },
+                onTurnDone = { saved -> joinSaved(saved) },
                 savedAction = { id, title -> "Open $title" to { speaking = null; onOpenRecipe(id) } },
             )
         }
@@ -380,3 +381,15 @@ private data class SessionData(
     val portioned: List<String>,
     val thaw: List<ThawStep>,
 )
+
+private fun prepOnScreen(s: PrepSession, from: String, to: String, focus: String?) =
+    io.github.wellnoted.batchwise.agent.OnScreen.PrepSession(
+        from, to,
+        s.recipes.map { r ->
+            io.github.wellnoted.batchwise.agent.OnScreen.SessionRecipe(
+                r.recipe.id, r.recipe.title,
+                r.entries.map { e -> io.github.wellnoted.batchwise.agent.OnScreen.SessionMeal(e.id, e.date, e.occasionId, e.attendees.map { it.personId }) },
+            )
+        },
+        focus,
+    )

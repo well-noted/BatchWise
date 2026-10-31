@@ -11,34 +11,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.wellnoted.batchwise.voice.SpeechToText
 
 /**
  * Speech to text with Android's recognizer, preferring the on-device one (Android 12+) so
  * nothing leaves the phone when it can be helped. Words show in [heard] as they come;
  * [onFinal] gets the whole phrase once the person stops talking. Main thread only.
  */
-class SpeechInput(private val context: Context, private val onFinal: (String) -> Unit) {
-    var listening by mutableStateOf(false)
+class SpeechInput(private val context: Context, private val onFinal: (String) -> Unit) : SpeechToText {
+    override var listening by mutableStateOf(false)
         private set
     /** What's been heard so far in this go. */
-    var heard by mutableStateOf("")
+    override var heard by mutableStateOf("")
         private set
     /** Loudness, 0..1, for the listening ring. */
-    var level by mutableFloatStateOf(0f)
+    override var level by mutableFloatStateOf(0f)
         private set
     /** A plain sentence when something went wrong, cleared on the next start. */
-    var problem by mutableStateOf<String?>(null)
+    override var problem by mutableStateOf<String?>(null)
         private set
 
     private var recognizer: SpeechRecognizer? = null
     private var onDevice = false
     private var stopping = false
 
-    val available: Boolean get() = SpeechRecognizer.isRecognitionAvailable(context) || onDeviceAvailable()
+    override val available: Boolean get() = SpeechRecognizer.isRecognitionAvailable(context) || onDeviceAvailable()
 
     private fun onDeviceAvailable() = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
-    fun start() {
+    override fun start() {
         problem = null
         if (!available) { problem = NO_RECOGNIZER; return }
         if (listening) return
@@ -67,21 +68,21 @@ class SpeechInput(private val context: Context, private val onFinal: (String) ->
     }
 
     /** Stops listening; what's been heard so far still comes through [onFinal]. */
-    fun stop() {
+    override fun stop() {
         if (!listening) return
         stopping = true
         recognizer?.stopListening()
     }
 
     /** Stops without delivering anything, e.g. when the person starts typing. */
-    fun cancel() {
+    override fun cancel() {
         stopping = true
         recognizer?.cancel()
         listening = false
         level = 0f
     }
 
-    fun release() {
+    override fun release() {
         recognizer?.destroy()
         recognizer = null
         listening = false

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
@@ -32,7 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -62,18 +60,11 @@ import androidx.core.content.ContextCompat
 import io.github.wellnoted.batchwise.agent.AgentMode
 import io.github.wellnoted.batchwise.agent.ChatItem
 import io.github.wellnoted.batchwise.agent.OnScreen
+import io.github.wellnoted.batchwise.voice.VoiceFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** The big mic on a recipe or prep session: easy to hit with a knuckle. */
-@Composable
-fun SpeakButton(onClick: () -> Unit) {
-    LargeFloatingActionButton(onClick, Modifier.semantics { contentDescription = "Speak to the assistant" }) {
-        Icon(Icons.Outlined.Mic, null, Modifier.size(36.dp))
-    }
-}
 
 /**
  * Speak to the assistant about what's on screen, hands busy: it starts listening at once,
@@ -106,8 +97,9 @@ fun VoiceSheet(
     val settings by rememberQuery { agent.settings.voiceAutoSend to agent.settings.voiceReadAloud }
     val mode by rememberQuery { agent.settings.mode }
 
-    val tts = remember { mutableStateOf<TextToSpeech?>(null) }
-    DisposableEffect(Unit) { onDispose { tts.value?.shutdown() } }
+    val selection = remember { VoiceFactory.selection(c.store, agent.settings) }
+    val tts = remember { VoiceFactory.speechOutput(context, selection) }
+    DisposableEffect(Unit) { onDispose { tts.shutdown() } }
 
     fun send() {
         val msg = text.trim()
@@ -121,13 +113,13 @@ fun VoiceSheet(
             onTurnDone(ids)
             if (settings?.second == true) {
                 val reply = agent.items.value.drop(start ?: 0).filterIsInstance<ChatItem.Assistant>().joinToString("\n") { it.text }
-                speak(context, tts, ChatMarkdown.render(reply).text)
+                tts.speak(ChatMarkdown.render(reply).text)
             }
         }
     }
 
     val speech = remember {
-        SpeechInput(context) { heardText ->
+        VoiceFactory.speechToText(context, selection) { heardText ->
             text = heardText
             edited = false
         }
@@ -151,7 +143,7 @@ fun VoiceSheet(
     }
     fun listen() {
         start = null; text = ""; edited = false; countdown = 0
-        tts.value?.stop()
+        tts.stop()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) speech.start()
         else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
@@ -230,7 +222,7 @@ fun VoiceSheet(
 
 /** This turn's reply and changes. Lookups are counted rather than listed, so the changes stand out. */
 @Composable
-private fun TurnResult(items: List<ChatItem>, busy: Boolean, server: Boolean, ask: (String) -> Unit) {
+internal fun TurnResult(items: List<ChatItem>, busy: Boolean, server: Boolean, ask: (String) -> Unit) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -275,13 +267,4 @@ private fun TurnResult(items: List<ChatItem>, busy: Boolean, server: Boolean, as
             CircularProgressIndicator(Modifier.size(18.dp)); Text("Working…")
         }
     }
-}
-
-/** Reads a reply aloud, starting the phone's text-to-speech on first use. */
-private fun speak(context: android.content.Context, holder: androidx.compose.runtime.MutableState<TextToSpeech?>, text: String) {
-    if (text.isBlank()) return
-    holder.value?.let { it.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply"); return }
-    var engine: TextToSpeech? = null
-    engine = TextToSpeech(context) { status -> if (status == TextToSpeech.SUCCESS) engine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply") }
-    holder.value = engine
 }
