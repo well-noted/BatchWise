@@ -303,3 +303,22 @@ a.btn { align-self: flex-start; }
 .field textarea { padding: 10px 12px; border: 1px solid var(--outline); border-radius: var(--shape-xs); background: transparent; color: var(--on-surface); font: inherit; resize: vertical; }
 .dialog { max-width: 820px; }
 @media (max-width: 1100px) { .recipes-split, .recipe-cols { grid-template-columns: 1fr; } .recipe-list { position: static; max-height: none; } .recipe-head { flex-direction: column; } }
+
+/* ---- Kitchen: areas beside their items ---- */
+
+.tabs { margin-bottom: 16px; }
+.kitchen-split { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; align-items: start; }
+.area-list li { cursor: pointer; padding: 8px 10px; border-radius: var(--shape-s); border-bottom: none; }
+.area-list li:hover { background: var(--surface-container); }
+.area-list li.on { background: var(--secondary-container); color: var(--on-secondary-container); }
+.items li.item { gap: 10px; flex-wrap: wrap; }
+.items li.out { opacity: 0.55; }
+.items .thumb { width: 40px; height: 40px; }
+.thumb.emoji { display: flex; align-items: center; justify-content: center; font-size: 1.25rem; background: var(--surface-container); }
+.count { display: flex; align-items: center; gap: 2px; min-width: 7.5rem; justify-content: center; font-size: 0.9375rem; }
+.btn.step { padding: 0 10px; height: 32px; font-size: 1.1rem; }
+.useby { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 8.5rem; font-size: 0.8125rem; }
+.useby input { width: 8.5rem; }
+.useby.soon, .useby.today { color: var(--tertiary); }
+.useby.past { color: var(--error); }
+@media (max-width: 1100px) { .kitchen-split { grid-template-columns: 1fr; } }

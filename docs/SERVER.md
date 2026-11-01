@@ -538,6 +538,8 @@ neighbours in the day template. Times are the household's local time.
   bytes, stores them like `PUT /api/images/{sha256}`, and points the recipe at
   them in one audited change. `DELETE /api/recipes/{id}/photo` removes the
   pointer. Phones keep using `/api/images` and sync.
+- `POST`/`DELETE /api/inventory/{id}/photo` do the same for an inventory item's
+  own photo (`item:<id>`).
 
 ## Connect an agent
 

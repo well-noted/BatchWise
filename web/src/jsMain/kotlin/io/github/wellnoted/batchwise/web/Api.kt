@@ -68,6 +68,9 @@ private data class LoginRequest(val deviceName: String)
 private data class NewCode(val personId: String? = null)
 
 @Serializable
+private data class PurchasesBody(val items: List<io.github.wellnoted.batchwise.core.inventory.Purchase>)
+
+@Serializable
 private data class NewFeed(val name: String, val personId: String? = null)
 
 @Serializable
@@ -111,6 +114,29 @@ class BatchWiseApi(private val transport: Transport) {
 
     /** The plan from [from] to [to], with each person's portion and day totals. */
     suspend fun days(from: String, to: String): PlanDaysView = get("/api/days?from=$from&to=$to", PlanDaysView.serializer())
+
+    suspend fun areas(): List<AreaView> = get("/api/areas", ListSerializer(AreaView.serializer()))
+
+    /** The kitchen, soonest use-by first; [within] keeps what should be used within that many days. */
+    suspend fun inventory(within: Int?): List<KitchenItem> =
+        get("/api/inventory/view" + (within?.let { "?within=$it" } ?: ""), ListSerializer(KitchenItem.serializer()))
+
+    suspend fun cookable(): List<CookableView> = get("/api/cookable?limit=40", ListSerializer(CookableView.serializer()))
+
+    suspend fun processes(): List<ProcessView> = get("/api/processes", ListSerializer(ProcessView.serializer()))
+
+    suspend fun purchases(items: List<io.github.wellnoted.batchwise.core.inventory.Purchase>) {
+        send("POST", "/api/inventory/purchases", WebJson.encodeToString(PurchasesBody.serializer(), PurchasesBody(items)), JsonObject.serializer())
+    }
+
+    /** A write whose answer is a submit result the caller doesn't need. */
+    suspend fun post(path: String, body: String) {
+        send("POST", path, body, kotlinx.serialization.json.JsonElement.serializer())
+    }
+
+    suspend fun delete(path: String) {
+        send("DELETE", path, null, kotlinx.serialization.json.JsonElement.serializer())
+    }
 
     suspend fun removeRecipePhoto(id: String) {
         send("DELETE", "/api/recipes/${enc(id)}/photo", null, JsonObject.serializer())

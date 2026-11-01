@@ -519,17 +519,20 @@ fun Application.batchWiseModule(
             post("/recipes/{id}/photo") {
                 requireAdmin(call.principal)
                 val recipe = service.recipe(call.parameters["id"]!!)
-                val declared = ImageStore.kindOfMime(call.request.header(HttpHeaders.ContentType))
-                    ?: throw ImageRejected(415, "Content-Type must be image/jpeg, image/png or image/webp")
-                val max = images.maxBytes
-                if ((call.request.header(HttpHeaders.ContentLength)?.toLongOrNull() ?: 0L) > max) {
-                    throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
-                }
-                val bytes = call.receiveChannel().readRemaining(max + 1L).readByteArray()
-                if (bytes.size > max) throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
-                val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-                withContext(Dispatchers.IO) { images.put(sha, declared, bytes) }
+                val sha = call.receivePhoto(images)
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Set the photo of ${recipe.title}", listOf(Change.SetRecipeImage(recipe.id, sha))))
+            }
+            // An inventory item's photo from the browser, the same way: stored, then pointed at (item:<id>, so it's this item's own).
+            post("/inventory/{id}/photo") {
+                requireAdmin(call.principal)
+                val item = service.snapshot.data.inventory.firstOrNull { it.id == call.parameters["id"] } ?: throw NotFoundException("inventory item")
+                val sha = call.receivePhoto(images)
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Set the photo of ${item.name}", listOf(Change.SetInventoryImage(itemId = item.id, sha256 = sha))))
+            }
+            delete("/inventory/{id}/photo") {
+                requireAdmin(call.principal)
+                val item = service.snapshot.data.inventory.firstOrNull { it.id == call.parameters["id"] } ?: throw NotFoundException("inventory item")
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove the photo of ${item.name}", listOf(Change.SetInventoryImage(itemId = item.id, sha256 = null))))
             }
             delete("/recipes/{id}/photo") {
                 requireAdmin(call.principal)
@@ -999,6 +1002,22 @@ private fun missingImages(images: ImageStore, have: List<String>, max: Int): Ima
     require(have.size <= max) { "at most $max hashes at a time" }
     have.firstOrNull { !ImageHash.isValid(it) }?.let { throw IllegalArgumentException("'${it.take(80)}' is not a lowercase SHA-256 in hex") }
     return ImageMissing(images.missing(have))
+}
+
+/**
+ * Reads a photo upload (JPEG, PNG or WebP, as its Content-Type says), stores it and returns its SHA-256.
+ * The image store checks the bytes are what the header claims.
+ */
+private suspend fun ApplicationCall.receivePhoto(images: ImageStore): String {
+    val declared = ImageStore.kindOfMime(request.header(HttpHeaders.ContentType))
+        ?: throw ImageRejected(415, "Content-Type must be image/jpeg, image/png or image/webp")
+    val max = images.maxBytes
+    if ((request.header(HttpHeaders.ContentLength)?.toLongOrNull() ?: 0L) > max) throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
+    val bytes = receiveChannel().readRemaining(max + 1L).readByteArray()
+    if (bytes.size > max) throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
+    val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    withContext(Dispatchers.IO) { images.put(sha, declared, bytes) }
+    return sha
 }
 
 private fun requireAdmin(p: Principal) {

@@ -1,9 +1,36 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 3
-are built (see Progress below). Phase 4 (kitchen) is next.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 4
+are built (see Progress below). Phase 5 (shopping) is next.
 
 ## Progress
+
+**Phase 4: kitchen, done.**
+
+- **Kitchen:** storage areas (the household's own, with counts) beside their items.
+  Items are ordered soonest use-by first, with out-of-stock items last, and can be
+  filtered by name. Each item row has:
+  - **Count:** − and + by one of its own unit (a can, or a pound for an item kept by
+    weight).
+  - **Level:** in stock, opened, low or out.
+  - **Use-by:** the estimate coloured as on the phone, plus a date field for one read off
+    the pack.
+  - **Move or freeze** to another area. Its type decides fridge, freezer or pantry.
+  - **Photo:** the item's own (`POST /api/inventory/{id}/photo`).
+  - **Remove**, after a confirm.
+- **Use soon** (the next 5 days), **What can I cook** (the phone's "Ready now" and
+  "Missing one or two things", with drinks last), and **Batches** (stage, day,
+  ready or overdue, then on to the next stage, finish or discard).
+- **Put away a shop:** lines of how many, unit, what and where, with a blank
+  place meaning its usual place. They're saved as one change for the whole trip, as
+  on the phone, with use-by dates estimated.
+- **Add area:** name and type.
+- **Day:** a **Cooked** button on recipe meals (`record_cooking`). It takes what the
+  recipe used out of the kitchen and boxes later days' portions as leftovers.
+- Every edit is the server's targeted change (`adjust`, `level`, `move`, `expiry`),
+  so a phone and the browser changing the same item both count.
+- **Not in this phase:** starting a new batch (ferments) and weighing a batch,
+  which stay on the phone for now.
 
 **Phase 3: recipes, done.**
 

@@ -256,6 +256,9 @@ private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, 
                     Text(listOfNotNull(m.cookedOn?.let { "cooked $it" }, m.note, m.kcal?.let { "about ${kcal(it)} kcal each" }).joinToString(" · "))
                 }
             }
+            if (m.kind == "recipe" && m.cookedOn == null) {
+                Button(attrs = { classes("btn", "text"); attr("title", "Takes what it used out of the kitchen and boxes leftovers"); onClick { scope.launch { model.cooked(m.entryId) } } }) { Text("Cooked") }
+            }
             Button(attrs = { classes("btn", "text"); onClick { onMove() } }) { Text("Move") }
             if (confirmRemove) {
                 Button(attrs = { classes("btn", "danger"); onClick { scope.launch { model.remove(m.entryId) } } }) { Text("Remove") }

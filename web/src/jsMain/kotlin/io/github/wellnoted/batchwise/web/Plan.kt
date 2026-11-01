@@ -194,6 +194,12 @@ class PlanModel(private val api: BatchWiseApi, today: String) {
 
     suspend fun remove(entryId: String) = change("remove_meal", buildJsonObject { put("entry_id", entryId) })
 
+    /**
+     * Records that a planned meal was cooked: its ingredients come out of the kitchen and portions for
+     * later days are boxed as leftovers (frozen when they'd outlast the fridge), as on the phone.
+     */
+    suspend fun cooked(entryId: String) = change("record_cooking", buildJsonObject { strings("entry_ids", listOf(entryId)) })
+
     suspend fun eaten(entryId: String, personId: String, on: Boolean) =
         change("mark_eaten", buildJsonObject { put("entry_id", entryId); strings("people", listOf(personId)); put("eaten", on) })
 
