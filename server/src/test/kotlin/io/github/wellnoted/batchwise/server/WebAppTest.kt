@@ -120,6 +120,15 @@ class WebAppTest {
         val etag = script.headers[HttpHeaders.ETag]
         assertNotNull(etag)
         assertEquals(HttpStatusCode.NotModified, c.get("/app/batchwise-web.mjs") { header(HttpHeaders.IfNoneMatch, etag) }.status)
+        // A copy from an older build: its ETag differs, and its date (jar entries are all 1980) must not win.
+        val stale = c.get("/app/batchwise-web.mjs") {
+            header(HttpHeaders.IfNoneMatch, "\"0000\"")
+            header(HttpHeaders.IfModifiedSince, "Fri, 01 Feb 1980 07:00:00 GMT")
+        }
+        assertEquals(HttpStatusCode.OK, stale.status, "a rebuilt app must reach browsers that cached the last one")
+        // Missing files are missing; only extension-less paths are the app's pages.
+        assertEquals(HttpStatusCode.NotFound, c.get("/app/nothing-here.mjs").status)
+        assertEquals(HttpStatusCode.NotFound, c.get("/app/..%2Ftokens.json").status)
 
         val gz = c.get("/app/app.css") { header(HttpHeaders.AcceptEncoding, "gzip") }
         assertEquals("gzip", gz.headers[HttpHeaders.ContentEncoding])

@@ -64,6 +64,28 @@ Open a shell in the container (Apps → the app → Shell) and run:
 
 Scan the QR code in the app (Settings → Connect to server).
 
+## The web app
+
+The browser version of BatchWise is at **`https://batchwise.tailfdd689.ts.net:8443/app/`**
+(or just `https://batchwise.tailfdd689.ts.net:8443`, which redirects there). It's
+tailnet-only and runs from the container alone, with the PC off.
+
+**`serve.json` needs no change for it.** The 8443 handler already proxies `/` to
+`http://127.0.0.1:8484`, which includes `/app/` and the browser sign-in under
+`/api/web/`. Nothing for the web app needs a 443 handler, so Funnel still
+publishes only `/mcp` and the OAuth paths. `BATCHWISE_ALLOWED_HOSTS=batchwise.tailfdd689.ts.net`
+already covers the browser, because the check ignores the port.
+
+To sign a browser in, get a code in the container's shell:
+
+```sh
+/opt/batchwise/bin/batchwise-server pair --browser --person Thomas
+```
+
+Or approve the code shown under the sign-in page's QR with
+`/opt/batchwise/bin/batchwise-server pair --approve <code>`. See
+[SERVER.md](SERVER.md#the-web-app-browser).
+
 ## Moving a phone to the new server
 
 In the app: Settings → Connect to server, then pair again with a new QR code from

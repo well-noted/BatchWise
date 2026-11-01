@@ -1,6 +1,34 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phase 1 in progress.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phase 1 is
+built (see Progress below). Phase 2 is next.
+
+## Progress
+
+**Phase 1: serving and sign-in, done.**
+
+- `core` compiles for JavaScript as well (`js(IR)`). 538 JVM and 537 JS core
+  tests pass. Five spots needed changing: four JVM-only calls, plus a rosé match
+  whose `\b` behaves differently on JS.
+- The `:web` module (Kotlin/JS, Compose HTML) is built into the server jar by
+  `:server:processResources`, with a gzip copy of each file. No Node in the
+  build.
+- `/app/` is served by `AppFiles` (`server/web/AppFiles.kt`) with content-hash
+  ETags, gzip and the fallback to `index.html`. Ktor's `staticResources` was tried
+  first and dropped: jar entries all carry Gradle's 1980 date, and Ktor answered a
+  browser's `If-Modified-Since` with 304 on that date alone, so updates never
+  reached open browsers.
+- Browser sign-in: `pair --browser [--person]` codes, the QR sign-in
+  (`/api/web/login…`, with `pair --approve` standing in for the phone's scan),
+  "Sign in another browser", the `bw_session` cookie with the Host, Origin and CSRF
+  checks, `GET /api/web/me`, sign-out that revokes, and `GET /api/sync/head` for
+  live updates.
+- Screens: sign-in (QR and code side by side), the rail in the phone's order
+  with Material Symbols icons, and Home (today's meals, household, recipe count,
+  proposals waiting, sign in another browser). The other rail items say which
+  phase brings them.
+- Still to do outside this branch: the Android "Sign in a browser" scan action
+  that calls `POST /api/web/login/{id}/approve` (section 6).
 
 The goal is a full web client for the household, served by the BatchWise server
 itself at `/app/`, for use at a desk on the PC and laptop. It works the same way

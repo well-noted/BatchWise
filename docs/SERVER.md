@@ -342,8 +342,11 @@ app's own format and doesn't involve this endpoint.
 ## Tokens and permissions
 
 Every request needs `Authorization: Bearer <token>`. The exceptions are
-`GET /api/health` and the OAuth sign-in paths (see
-[Sign in with OAuth](#sign-in-with-oauth-gemini-app-claudeai)). Tokens are stored hashed, and each one is shown once.
+`GET /api/health`, the OAuth sign-in paths (see
+[Sign in with OAuth](#sign-in-with-oauth-gemini-app-claudeai)), the web app's
+files at `/app/`, and the browser sign-in requests (`POST /api/web/session`,
+`POST /api/web/login`, `GET /api/web/login/{id}`). A signed-in browser sends its
+device token in a cookie instead (see [The web app](#the-web-app-browser)). Tokens are stored hashed, and each one is shown once.
 
 ```sh
 # Docker: prefix with  docker compose exec batchwise /opt/batchwise/bin/batchwise-server
@@ -396,6 +399,102 @@ tailscale serve --bg 8484
 
 That publishes `https://<machine>.<tailnet>.ts.net` to your tailnet only.
 Put that host name in `BATCHWISE_ALLOWED_HOSTS` and restart.
+
+## The web app (browser)
+
+The server also serves BatchWise for a desktop browser, at `/app/`. It's a
+full client for the household that grows phase by phase (see
+[WEB_APP_PLAN.md](WEB_APP_PLAN.md)). It's built into the server jar, so there's
+nothing else to install or run. Opening the server's address (`/`) goes straight
+to it.
+
+**The web UI is for your tailnet and LAN only. Never publish it through
+Funnel.** Funnel's port 443 serves only `/mcp` and the OAuth paths (see
+[Publish the OAuth paths through Funnel](#publish-the-oauth-paths-through-funnel)),
+and nothing for the web app is added there.
+
+### Addresses
+
+| Where | Address | Notes |
+| --- | --- | --- |
+| On the PC itself | `http://localhost:8484/app/` | Works as it is |
+| PC, from the tailnet | `https://surface-studio.tailfdd689.ts.net:8443/app/` | Needs the tailnet-only serve on 8443, below |
+| PC, from the LAN | `http://192.168.86.31:8484/app/` | Add `192.168.86.31` to `BATCHWISE_ALLOWED_HOSTS` first. Plain http, so the sign-in page suggests the tailnet address |
+| NAS | `https://batchwise.tailfdd689.ts.net:8443/app/` | Its `serve.json` already proxies all of 8443 to the server, so nothing changes there |
+
+On the PC, serve the whole server on 8443 to the tailnet only, mirroring the NAS
+(checked against `tailscale serve --help` for CLI 1.104.4):
+
+```powershell
+tailscale serve --bg --https=8443 http://127.0.0.1:8484
+tailscale serve status
+tailscale funnel status
+```
+
+`serve status` should list `https://surface-studio.tailfdd689.ts.net:8443
+(tailnet only)` alongside the 443 paths marked Funnel on. `funnel status`
+should list only `/mcp` and the OAuth paths. From a device outside the tailnet,
+`https://surface-studio.tailfdd689.ts.net/app/` must answer 404.
+
+### Sign a browser in
+
+Each browser becomes its own household device, like a paired phone. It shows in
+`token list` and on the devices screen under a name such as "Edge on Windows",
+and can be revoked on its own. A browser signed in with a profile ("Signed in as
+Thomas") gets per-person features as they arrive. One signed in for the
+household gets the household's view.
+
+- **Scan the QR with a signed-in phone.** The sign-in page shows a QR code with
+  a short code under it. Scanning it with the BatchWise app approves the browser
+  as that phone's profile. *The scan action isn't in the Android app yet.* Until
+  it is, approve from the server with the code shown under the QR:
+
+  ```sh
+  batchwise-server pair --approve K7QD-9XMP                 # for the household
+  batchwise-server pair --approve K7QD-9XMP --person Thomas # as Thomas
+  ```
+
+- **Type a code.** Get one on the server and type it on the sign-in page:
+
+  ```sh
+  batchwise-server pair --browser                   # for the household
+  batchwise-server pair --browser --person Thomas   # as Thomas
+  ```
+
+  It works once and lasts 10 minutes (`--minutes N`, up to 60). A signed-in
+  browser can make one too: **Home > Sign in another browser**. A pasted
+  `batchwise://pair?…` link from `batchwise-server pair` also works.
+
+On Windows these are `batchwise-server.bat` in the current release's `bin`
+folder (see [SERVER_OPERATIONS.md](SERVER_OPERATIONS.md)). In the container
+they're `/opt/batchwise/bin/batchwise-server`. Either way they write to the data
+folder the running server reads, so nothing needs a restart.
+
+To sign out, use **Sign out** at the bottom of the rail. It revokes that browser's
+token, not just its cookie. `token revoke <id>` or removing the device from a
+phone does the same from elsewhere, and the browser drops to its sign-in page
+at its next request.
+
+### How the browser is kept safe
+
+- The device token lives in an `HttpOnly`, `SameSite=Strict` cookie
+  (`bw_session`), so page scripts never see it. It's marked `Secure` over https
+  (the 8443 tailnet address, recognised from `BATCHWISE_PUBLIC_URL` or
+  `BATCHWISE_OAUTH_BASE_URL`).
+- Requests that sign in by that cookie must come to a host in
+  `BATCHWISE_ALLOWED_HOSTS` (against DNS rebinding), from the same origin, and
+  with an `X-BatchWise-Csrf: 1` header on every write (against cross-site
+  forms). The cookie never works on `/mcp`.
+- Requests with an `Authorization: Bearer` token (the phones, Claude Code, Claude
+  Duet, Gemini CLI and the MCP connectors) are checked exactly as before.
+- `/app/` has a strict Content-Security-Policy: only the server's own scripts
+  and styles, no inline code, nothing from elsewhere.
+- Sign-in codes are short, stored hashed, single use, and throttled like pairing
+  codes. Only the browser that started a QR sign-in can collect it.
+
+The app checks the server every 5 seconds while its tab is visible
+(`GET /api/sync/head`), so changes made on a phone or by an assistant show up
+without a reload.
 
 ## Connect an agent
 

@@ -160,3 +160,21 @@ class WebClientTest {
         assertEquals("Browser", deviceName("curl/8"))
     }
 }
+
+class CancellationTest {
+    /** A server that never answers, like a request still in flight when its screen goes away. */
+    private class Hanging : Transport {
+        override suspend fun send(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult =
+            kotlinx.coroutines.awaitCancellation()
+    }
+
+    @Test
+    fun aCancelledLoadIsNotAnError() = runTest {
+        val session = SessionModel(BatchWiseApi(Hanging()), "x")
+        val job = launch { session.load() }
+        runCurrent()
+        job.cancel()
+        job.join()
+        assertEquals(Session.Loading, session.session, "leaving the screen mid-request must not show 'Can't reach the server'")
+    }
+}

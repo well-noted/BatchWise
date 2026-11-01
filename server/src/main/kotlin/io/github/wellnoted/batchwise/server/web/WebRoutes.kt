@@ -8,26 +8,21 @@ import io.github.wellnoted.batchwise.server.IssuedBrowser
 import io.github.wellnoted.batchwise.server.auth.Pairing
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.auth.QrText
-import io.ktor.http.CacheControl
 import io.ktor.http.ContentType
 import io.ktor.http.Cookie
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.withCharset
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.application.install
-import io.ktor.server.application.pluginOrNull
-import io.ktor.server.http.content.CompressedFileType
-import io.ktor.server.http.content.ETagProvider
-import io.ktor.server.http.content.staticResources
-import io.ktor.server.plugins.conditionalheaders.ConditionalHeaders
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
 import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondRedirect
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -136,24 +131,33 @@ object WebRoutes {
     }
 
     fun install(app: Application, service: BatchWiseService, config: Config, signIn: BrowserSignIn) {
-        if (app.pluginOrNull(ConditionalHeaders) == null) app.install(ConditionalHeaders)
+        val files = AppFiles()
         app.routing {
             // Open the server's address and land in the app, like any self-hosted web app.
             get("/") { call.respondRedirect("/app/") }
             get("/app") { call.respondRedirect("/app/") }
 
-            staticResources("/app", "web") {
-                default("index.html")
-                preCompressed(CompressedFileType.GZIP)
-                etag(ETagProvider.StrongSha256)
-                contentType { url -> if (url.path.endsWith(".mjs")) ContentType.Text.JavaScript.withCharset(Charsets.UTF_8) else null }
-                // File names carry no content hash, so the browser checks back each time; unchanged files are a 304.
-                cacheControl { listOf(CacheControl.NoCache(null)) }
-                modify { _, call ->
-                    call.response.header("Content-Security-Policy", CSP)
-                    call.response.header("X-Content-Type-Options", "nosniff")
-                    call.response.header("Referrer-Policy", "no-referrer")
-                    call.response.header("X-Frame-Options", "DENY")
+            get("/app/{path...}") {
+                val path = call.parameters.getAll("path").orEmpty().joinToString("/")
+                // Paths without a file extension are the app's own pages (/app/recipes/x): reloads and links land on index.html.
+                val file = files.get(path) ?: if ('.' !in path.substringAfterLast('/')) files.get("index.html") else null
+                if (file == null) return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+                call.response.header("Content-Security-Policy", CSP)
+                call.response.header("X-Content-Type-Options", "nosniff")
+                call.response.header("Referrer-Policy", "no-referrer")
+                call.response.header("X-Frame-Options", "DENY")
+                // File names carry no content hash, so the browser checks back each time; an unchanged file is a 304.
+                call.response.header(HttpHeaders.CacheControl, "no-cache")
+                call.response.header(HttpHeaders.ETag, file.etag)
+                call.response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
+                val wanted = call.request.header(HttpHeaders.IfNoneMatch)?.split(',')?.map { it.trim().removePrefix("W/") }.orEmpty()
+                if (file.etag in wanted || "*" in wanted) return@get call.respond(HttpStatusCode.NotModified)
+                val gzip = file.gzip?.takeIf { call.request.header(HttpHeaders.AcceptEncoding)?.contains("gzip") == true }
+                if (gzip != null) {
+                    call.response.header(HttpHeaders.ContentEncoding, "gzip")
+                    call.respondBytes(gzip, file.type)
+                } else {
+                    call.respondBytes(file.bytes, file.type)
                 }
             }
 

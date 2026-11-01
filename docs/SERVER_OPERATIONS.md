@@ -51,6 +51,39 @@ Add `-DryRun` to any of them to print what it would do without doing it.
 Windows has no SIGTERM, so `stop` ends the process tree. The server writes every
 change to disk before it answers, so a stop never loses an acknowledged change.
 
+## The web app
+
+`build` also builds the browser app (the `:web` module) into the server jar, so
+there's still one command. The first build after pulling it takes a minute or
+two longer while Gradle fetches the Kotlin/JS libraries. No Node.js is needed to
+build. After `restart`, open `http://localhost:8484/app/` (or the tailnet
+address on port 8443, see [SERVER.md](SERVER.md#the-web-app-browser)). Browsers
+that have the app open pick up the new version at their next reload.
+
+Sign a browser in with a code from the current release:
+
+```powershell
+$rel = Get-Content C:\Users\tetuo\BatchWise\server-test\server-run\current.txt
+$env:BATCHWISE_DATA_DIR = 'C:\Users\tetuo\BatchWise\server-test\data'
+& "C:\Users\tetuo\BatchWise\server-test\server-run\releases\$rel\bin\batchwise-server.bat" pair --browser --person Thomas
+```
+
+Running the web app's own tests (`.\gradlew.bat :web:jsNodeTest`) downloads
+Node.js into Gradle's cache the first time. Only the tests need it.
+
+**Use one server home.** The launcher keeps its releases and `server.pid` in its
+server home (`-ServerHome`, `BATCHWISE_SERVER_HOME`, or `server-run` next to the
+repo). A `restart` from a different home can't see the running server, so the new
+one fails to start with "Address already in use" while the old one keeps
+answering. Set `BATCHWISE_SERVER_HOME` once for your user, along with the other
+settings, so every PowerShell window agrees:
+
+```powershell
+[Environment]::SetEnvironmentVariable('BATCHWISE_SERVER_HOME', 'C:\Users\tetuo\BatchWise\server-test\server-run', 'User')
+[Environment]::SetEnvironmentVariable('BATCHWISE_ALLOWED_HOSTS', 'surface-studio.tailfdd689.ts.net,192.168.86.31', 'User')
+[Environment]::SetEnvironmentVariable('BATCHWISE_OAUTH_BASE_URL', 'https://surface-studio.tailfdd689.ts.net', 'User')
+```
+
 ## Checking the launcher's logic
 
 ```powershell

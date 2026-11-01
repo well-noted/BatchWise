@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** Whether this browser is signed in, and as whom. */
@@ -35,6 +36,8 @@ class SessionModel(private val api: BatchWiseApi, private val deviceName: String
             Session.SignedIn(api.me())
         } catch (e: ApiException) {
             Session.SignedOut(if (e.status == 401) null else e.message)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Session.SignedOut("Can't reach the BatchWise server.")
         }
@@ -49,6 +52,8 @@ class SessionModel(private val api: BatchWiseApi, private val deviceName: String
             null
         } catch (e: ApiException) {
             e.message
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             "Can't reach the BatchWise server."
         }
@@ -58,6 +63,8 @@ class SessionModel(private val api: BatchWiseApi, private val deviceName: String
         qrMessage = null
         qr = try {
             api.startQrLogin(deviceName)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             qrMessage = e.message ?: "Couldn't start a sign-in."
             null
@@ -82,31 +89,39 @@ class SessionModel(private val api: BatchWiseApi, private val deviceName: String
                     qrMessage = e.message
                 }
                 return
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 "waiting" // a dropped connection; try again
             }
             if (status == "signed-in") {
-                qr = null
+                // Load first: clearing the QR takes the sign-in screen, and this coroutine with it, away.
                 load()
+                qr = null
                 return
             }
             delay(pollMillis)
         }
     }
 
+    private var signingOut = false
+
     /** Signs out and revokes this browser's token on the server. */
     suspend fun signOut() {
+        signingOut = true
         try {
             api.signOut()
         } catch (_: ApiException) {
             // Already revoked elsewhere: signed out either way.
         }
         session = Session.SignedOut()
+        signingOut = false
     }
 
     /** Any request that comes back 401 means the token was revoked (from a phone, or `token revoke`). */
     fun revoked() {
-        session = Session.SignedOut("This browser was signed out.")
+        // A screen still loading when this browser signs itself out gets a 401 too; that's not news.
+        if (session is Session.SignedIn && !signingOut) session = Session.SignedOut("This browser was signed out.")
     }
 }
 
@@ -177,6 +192,8 @@ class LiveUpdates(private val api: BatchWiseApi, var lastSeq: Long, private var 
             } catch (e: ApiException) {
                 if (e.status == 401) throw e
                 continue
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 continue
             }

@@ -35,6 +35,8 @@ fun main() {
     val api = BatchWiseApi(FetchTransport())
     val session = SessionModel(api, deviceName(window.navigator.userAgent))
     val router = Router()
+    // Compose adds to the root; take the "Loading" placeholder out first.
+    document.getElementById("root")?.textContent = ""
     renderComposable(rootElementId = "root") {
         LaunchedEffect(Unit) { session.load() }
         when (val s = session.session) {
@@ -222,7 +224,7 @@ private fun SignInAnotherBrowser(api: BatchWiseApi, o: Overview) {
     var offer by remember { mutableStateOf<CodeOffer?>(null) }
     var person by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    Div(attrs = { classes("card") }) {
+    Div(attrs = { classes("card", "stack") }) {
         H3 { Text("Sign in another browser") }
         val current = offer
         if (current != null) {

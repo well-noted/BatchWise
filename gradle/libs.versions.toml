@@ -41,7 +41,6 @@ ktor-bom = { module = "io.ktor:ktor-bom", version.ref = "ktor" }
 ktor-server-cio = { module = "io.ktor:ktor-server-cio" }
 ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negotiation" }
 ktor-server-status-pages = { module = "io.ktor:ktor-server-status-pages" }
-ktor-server-conditional-headers = { module = "io.ktor:ktor-server-conditional-headers" }
 ktor-serialization-kotlinx-json = { module = "io.ktor:ktor-serialization-kotlinx-json" }
 ktor-client-cio = { module = "io.ktor:ktor-client-cio" }
 ktor-server-test-host = { module = "io.ktor:ktor-server-test-host" }
