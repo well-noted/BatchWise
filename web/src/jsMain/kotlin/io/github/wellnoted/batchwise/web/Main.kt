@@ -94,6 +94,7 @@ fun Icon(name: String) = Span(attrs = { classes("icon", name); attr("aria-hidden
 private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: Router) {
     val scope = rememberCoroutineScope()
     val overview = remember { OverviewModel(api) }
+    val plan = remember { PlanModel(api, me.today) }
     var pending by remember { mutableStateOf(0) }
 
     // Live updates: when a phone or an assistant changes something, reload what's on screen.
@@ -104,6 +105,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             LiveUpdates(api, me.lastSeq, pending).run(visible = { document.asDynamic().visibilityState == "visible" }) { head ->
                 pending = head.pendingProposals
                 overview.load(me.today)
+                if (plan.week != null && plan.touchedBy(head.keys, head.truncated)) plan.load()
             }
         } catch (e: ApiException) {
             if (e.status == 401) session.revoked()
@@ -137,8 +139,12 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             }
         }
         Main(attrs = { classes("content") }) {
-            when (router.place) {
-                Place.Home -> HomeScreen(api, me, overview)
+            val household = overview.household
+            when {
+                router.place == Place.Home -> HomeScreen(api, me, overview)
+                (router.place == Place.Day || router.place == Place.Week) && household != null ->
+                    PlanScreen(plan, household, dayFirst = router.place == Place.Day)
+                router.place == Place.Day || router.place == Place.Week -> P(attrs = { classes("muted") }) { Text("Loading…") }
                 else -> ComingSoon(router.place)
             }
         }

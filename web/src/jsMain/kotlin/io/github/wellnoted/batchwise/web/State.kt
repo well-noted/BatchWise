@@ -144,11 +144,15 @@ class OverviewModel(private val api: BatchWiseApi) {
     var error: String? by mutableStateOf(null)
         private set
 
+    /** The household on its own, as soon as it arrives: the plan screens need it before the overview is complete. */
+    var household: Household? by mutableStateOf(null)
+        private set
+
     private val titles = mutableMapOf<String, String>()
 
     suspend fun load(today: String) {
         try {
-            val household = api.household()
+            val household = api.household().also { this.household = it }
             val health = api.health()
             val pending = api.head(Long.MAX_VALUE).pendingProposals
             val entries = api.plan(today, today)

@@ -496,6 +496,18 @@ The app checks the server every 5 seconds while its tab is visible
 (`GET /api/sync/head`), so changes made on a phone or by an assistant show up
 without a reload.
 
+### What the browser uses
+
+- `GET /api/days?from=&to=` (at most 31 days): the plan with each person's
+  portion, worked out as `get_recipe` with people does, and each member's day totals
+  against their target.
+- `POST /api/tools/{name}` with the tool's arguments as a JSON object: runs one of
+  the MCP tools for a **household device** and answers `{"result": …}` (plus
+  `warning` when the food database is missing) or `400 {"error": …}` with the
+  message an agent would see. Agent tokens get 403 and keep using `/mcp`. The
+  browser plans meals this way, so it shares the agents' logic. Its changes are
+  recorded as made on that browser, not by an assistant.
+
 ## Connect an agent
 
 **Claude Code** (on any machine in your tailnet):

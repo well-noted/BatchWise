@@ -1,9 +1,34 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phase 1 is
-built (see Progress below). Phase 2 is next.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 and 2
+are built (see Progress below). Phase 3 is next.
 
 ## Progress
+
+**Phase 2: meal plan, done.**
+
+- **Week:** a grid of occasions by days. Click a day to open it beside the grid,
+  drag a meal to another cell to move it, and use + in an empty cell to add. Arrow
+  keys step through days.
+- **Day:** each member's planned kcal against their target (with protein, carbs, fat and
+  eaten), then each occasion's meals. Each person's portion opens to show its lines, and
+  there are eaten checkboxes, "Had…" (half to double, or 1/2–1/4 of the whole recipe),
+  Move and Remove.
+- **Add** (recipe search, or eating out with an estimate), and **Create plan** (days,
+  occasions, people, cook once for N days, preview, shuffle, save, then swap any chunk
+  for one of its alternatives).
+- **Server:** `GET /api/days?from&to` (`PlanDays.kt`) gives every meal with each
+  person's portion as `get_recipe` works it out, plus day totals. **Change of plan from
+  section 3:** writes go through `POST /api/tools/{name}`, which runs the same MCP
+  tools the agents use (`set_meal`, `move_meal`, `remove_meal`, `set_portion`,
+  `mark_eaten`, `create_plan`, `swap_plan_chunk`, `search_recipes`) for household
+  devices only. Those tools hold logic the raw `Change` push would skip, such as
+  a replaced meal moving to the next free slot, splitting a recipe, and validation
+  with readable errors. So the browser and the agents share one implementation and
+  no second set of REST routes was needed. A browser's changes are audited as that
+  device (`deviceId` `web-<token id>`), not as an assistant's.
+- Browsers signed in before this change are recorded as assistants until they sign
+  out and back in once (their tokens predate the `browser` flag).
 
 **Phase 1: serving and sign-in, done.**
 

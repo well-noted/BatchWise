@@ -193,3 +193,85 @@ a { color: var(--primary); }
   .rail .spacer, .rail .secondary { display: none; }
   .content { padding: 16px; }
 }
+
+/* ---- Meal plan: Week grid beside the Day panel ---- */
+
+.plan-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); gap: 24px; align-items: start; }
+.plan-side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; padding-right: 4px; }
+.week-grid { display: grid; grid-template-columns: 7rem repeat(7, minmax(0, 1fr)); border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-m); overflow: hidden; background: var(--surface-container-low); }
+.week-grid > * { border-right: 1px solid var(--outline-variant); border-bottom: 1px solid var(--outline-variant); }
+.week-grid .corner { background: var(--surface-container); }
+.day-head { border: none; background: var(--surface-container); color: var(--on-surface); font: inherit; font-weight: 500; font-size: 0.875rem;
+  padding: 10px 6px; cursor: pointer; }
+.day-head.today { color: var(--primary); }
+.day-head.on { background: var(--secondary-container); color: var(--on-secondary-container); }
+.occ-head { padding: 10px; font-size: 0.875rem; font-weight: 500; color: var(--on-surface-variant); background: var(--surface-container); }
+.cell { padding: 6px; display: flex; flex-direction: column; gap: 4px; min-height: 64px; }
+.cell.on { background: color-mix(in srgb, var(--secondary-container) 35%, transparent); }
+.meal-chip { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; cursor: grab;
+  border: none; border-radius: var(--shape-s); padding: 6px 8px; font: inherit; font-size: 0.8125rem; line-height: 1.25;
+  background: var(--primary-container); color: var(--on-primary-container); }
+.meal-chip.external { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.meal-chip.leftover { background: var(--secondary-container); color: var(--on-secondary-container); }
+.meal-chip.skip { background: none; border: 1px dashed var(--outline); color: var(--on-surface-variant); }
+.meal-chip.eaten { opacity: 0.6; }
+.meal-chip .meal-title { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.meal-chip .initials { font-size: 0.6875rem; letter-spacing: 0.08em; opacity: 0.8; }
+.add-slot { border: 1px dashed transparent; background: none; color: var(--on-surface-variant); border-radius: var(--shape-s);
+  font: inherit; cursor: pointer; padding: 2px; opacity: 0; }
+.cell:hover .add-slot, .add-slot:focus-visible { opacity: 1; border-color: var(--outline-variant); }
+
+.week-strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-bottom: 24px; }
+.day-pill { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px; border-radius: var(--shape-s);
+  border: 1px solid var(--outline-variant); background: none; color: var(--on-surface); font: inherit; cursor: pointer; }
+.day-pill.today { border-color: var(--primary); }
+.day-pill.on { background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
+
+.people-days { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); margin: 12px 0 20px; }
+.person-day { background: var(--surface-container-low); border: 1px solid var(--outline-variant); border-radius: var(--shape-m); padding: 12px; }
+.small-avatar { width: 28px; height: 28px; font-size: 0.8125rem; }
+.bar { height: 8px; border-radius: 4px; background: var(--surface-container-high); overflow: hidden; margin: 8px 0 4px; }
+.bar .fill { height: 100%; background: var(--primary); border-radius: 4px; }
+.bar .fill.over { background: var(--tertiary); }
+
+.occasion-block { margin-bottom: 16px; }
+.occasion-block h3 { margin: 0; }
+.meal-card { margin-top: 8px; }
+.meal-card.external { border-color: var(--tertiary-container); }
+.thumb { width: 56px; height: 56px; border-radius: var(--shape-s); object-fit: cover; flex: none; }
+.portions li { align-items: flex-start; }
+.eat { display: flex; gap: 8px; align-items: center; width: 8rem; flex: none; font-size: 0.875rem; }
+.eat input { width: 18px; height: 18px; accent-color: var(--primary); }
+.link-btn { border: none; background: none; color: var(--on-surface); font: inherit; font-size: 0.875rem; padding: 0; cursor: pointer; }
+.lines { margin: 6px 0 0; padding-left: 18px; font-size: 0.875rem; color: var(--on-surface-variant); }
+.lines .recorded { color: var(--tertiary); }
+select.compact, .compact { height: 32px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--outline-variant);
+  background: var(--surface); color: var(--on-surface); font: inherit; font-size: 0.8125rem; }
+.btn.danger { background: var(--error); color: var(--surface); }
+.grow { flex: 1; min-width: 0; }
+
+/* ---- Dialogs ---- */
+
+.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); display: flex; align-items: flex-start; justify-content: center;
+  padding: 6vh 16px; z-index: 10; overflow: auto; }
+.dialog { width: min(640px, 100%); background: var(--surface-container-high); color: var(--on-surface); border-radius: var(--shape-xl);
+  padding: 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3); }
+.dialog .field input { height: 48px; }
+.results { max-height: 50vh; overflow: auto; }
+
+@media (max-width: 1100px) {
+  .plan-split { grid-template-columns: 1fr; }
+  .plan-side { position: static; max-height: none; }
+}
+@media (max-width: 720px) {
+  .week-grid { grid-template-columns: 5rem repeat(7, minmax(84px, 1fr)); overflow-x: auto; }
+  .week-strip { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* Chips that are buttons: no browser button look, and a clear selected state. */
+button.chip { background: none; color: var(--on-surface); font: inherit; font-size: 0.875rem; cursor: pointer; }
+button.chip:hover { background: var(--surface-container-high); }
+button.chip.on { background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
+button.chip.on::before { content: "✓ "; }
+button.chip:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

@@ -7,6 +7,9 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 
 private external fun encodeURIComponent(s: String): String
 
@@ -102,6 +105,13 @@ class BatchWiseApi(private val transport: Transport) {
     suspend fun plan(from: String, to: String): List<PlanEntry> = get("/api/plan?from=$from&to=$to", ListSerializer(PlanEntry.serializer()))
 
     suspend fun recipe(id: String): Recipe = get("/api/recipes/${enc(id)}", Recipe.serializer())
+
+    /** The plan from [from] to [to], with each person's portion and day totals. */
+    suspend fun days(from: String, to: String): PlanDaysView = get("/api/days?from=$from&to=$to", PlanDaysView.serializer())
+
+    /** Runs one of the server's tools (the ones agents use over MCP) and returns its result. */
+    suspend fun tool(name: String, arguments: JsonObject): JsonElement =
+        send("POST", "/api/tools/${enc(name)}", WebJson.encodeToString(JsonObject.serializer(), arguments), JsonObject.serializer())["result"] ?: JsonNull
 
     private suspend fun <T> get(path: String, serializer: KSerializer<T>): T = send("GET", path, null, serializer)
 
