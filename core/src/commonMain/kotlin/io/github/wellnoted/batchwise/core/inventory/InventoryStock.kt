@@ -19,7 +19,7 @@ object InventoryStock {
      * bean" share a key; "milk" and "coconut milk" don't. Used to pair
      * unlinked items with unlinked recipe lines.
      */
-    fun nameKey(name: String): String = IngredientMatcher.coreTokens(name).toSortedSet().joinToString(" ").ifEmpty { IngredientMatcher.normalizeName(name) }
+    fun nameKey(name: String): String = IngredientMatcher.coreTokens(name).toSet().sorted().joinToString(" ").ifEmpty { IngredientMatcher.normalizeName(name) }
 
     /**
      * The food an item is, from its link or a remembered match for its name.

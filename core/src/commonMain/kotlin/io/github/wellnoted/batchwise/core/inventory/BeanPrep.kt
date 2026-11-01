@@ -211,7 +211,7 @@ object BeanPrep {
 
     /** Minutes from starting to beans you can use: the cook, the release and a small buffer (plus any soak). */
     fun leadMinutes(type: BeanType, soak: Boolean, releaseMinutes: Int): Long =
-        Math.round(spec(type, soak, releaseMinutes).leadHours() * 60) + BUFFER_MINUTES
+        (spec(type, soak, releaseMinutes).leadHours() * 60).roundToLong() + BUFFER_MINUTES
 
     /** The note kept on a started batch: what went in and about what to expect, so a lead time and a cover can be worked out later. */
     fun note(type: BeanType, dryGrams: Double?, soak: Boolean): String = buildString {

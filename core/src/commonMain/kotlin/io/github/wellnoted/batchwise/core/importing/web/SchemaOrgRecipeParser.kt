@@ -32,8 +32,9 @@ sealed interface WebImportResult {
 object SchemaOrgRecipeParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val LD_JSON = Regex(
-        """<script\b[^>]*type\s*=\s*["']?application/ld\+json["']?[^>]*>(.*?)</script>""",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        """<script\b[^>]*type\s*=\s*["']?application/ld\+json["']?[^>]*>([\s\S]*?)</script>""",
+        // [\s\S] rather than DOT_MATCHES_ALL, which common Kotlin doesn't have.
+        RegexOption.IGNORE_CASE,
     )
     private val ISO_DURATION = Regex("""^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$""", RegexOption.IGNORE_CASE)
     private val NUMBER = Regex("""\d[\d,]*(?:\.\d+)?""")

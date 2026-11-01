@@ -6,10 +6,13 @@ plugins {
 }
 
 kotlin {
-    // The Android app and the server both consume the JVM target. Add native
-    // or JS targets here if another client ever needs the engine.
+    // The Android app and the server consume the JVM target; the web app (:web) the JS one.
     jvm {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+    }
+    // Node only runs the tests, and the Kotlin Gradle plugin fetches it. Building needs no Node.
+    js(IR) {
+        nodejs()
     }
 
     sourceSets {

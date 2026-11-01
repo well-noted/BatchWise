@@ -54,7 +54,8 @@ object DrinkProducts {
     private val BEERS = Regex("""\b(beers?|ales?|ipa|lagers?|pilsners?|stouts?|porters?|saisons?|ciders?|hard seltzers?|malt liquor)\b""", RegexOption.IGNORE_CASE)
     private val ABV_IN_TEXT = Regex("""(\d{1,2}(?:\.\d+)?)\s*%\s*(?:abv|alc\w*|vol\w*)""", RegexOption.IGNORE_CASE)
     private val PROOF = Regex("""(\d{2,3})\s*proof""", RegexOption.IGNORE_CASE)
-    private val ROSE = Regex("""\bros[eé]\b""", RegexOption.IGNORE_CASE)
+    // Not a trailing \b: on JS `é` isn't a word character, so "Rosé" would have no boundary after it.
+    private val ROSE = Regex("""\bros[eé](?![a-z0-9_])""", RegexOption.IGNORE_CASE)
     private val SPARKLING = Regex("""\b(sparkling|champagne|prosecco|cava|cr[eé]mant|lambrusco|brut|spumante)\b""", RegexOption.IGNORE_CASE)
     private val WHITE = Regex(
         """\b(white|blanc|bianco|blanco|chardonnay|riesling|pinot gri(gio|s)|albari[nñ]o|moscato|viognier|chenin|gew[uü]rztraminer|s[eé]millon|muscadet|chablis|sancerre|vinho verde|gr[uü]ner)\b""",

@@ -146,8 +146,8 @@ data class ShoppingList(
 ) {
     /** Items grouped by store, then by section, both in a stable order. */
     fun grouped(): Map<String, Map<String, List<ListItem>>> =
-        items.groupBy { it.storeId }.toSortedMap().mapValues { (_, xs) ->
-            xs.groupBy { it.section }.toSortedMap().mapValues { (_, ys) -> ys.sortedBy { it.name.lowercase() } }
+        items.groupBy { it.storeId }.sortedByKey().mapValues { (_, xs) ->
+            xs.groupBy { it.section }.sortedByKey().mapValues { (_, ys) -> ys.sortedBy { it.name.lowercase() } }
         }
 }
 
@@ -298,3 +298,6 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
         fun normalizeName(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
     }
 }
+
+/** Like the JVM's `toSortedMap()`, in common code: the same entries, in natural key order. */
+private fun <V> Map<String, V>.sortedByKey(): Map<String, V> = entries.sortedBy { it.key }.associate { it.key to it.value }
