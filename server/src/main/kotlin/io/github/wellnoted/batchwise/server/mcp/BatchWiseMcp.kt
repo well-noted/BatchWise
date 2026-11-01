@@ -807,6 +807,8 @@ object BatchWiseMcp {
                 buildJsonObject {
                     put("recipe", ApiJson.encodeToJsonElement(Recipe.serializer(), recipe.copy(pairings = emptyList())))
                     put("prep", recipe.prep.key)
+                    // Its photo, for /api/images/{sha256} (the browser shows it).
+                    service.snapshot.data.recipeImages[recipe.id]?.let { put("image", it) }
                     // Only a suggestion: set_recipe_prep changes it when the user agrees.
                     PrepStyle.guess(recipe).takeIf { it != recipe.prep }?.let { put("prepGuess", it.key) }
                     put("alcoholic", Drinks.isAlcoholic(recipe, service.catalog()))

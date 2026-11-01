@@ -1,9 +1,37 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 and 2
-are built (see Progress below). Phase 3 is next.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 3
+are built (see Progress below). Phase 4 (kitchen) is next.
 
 ## Progress
+
+**Phase 3: recipes, done.**
+
+- **Recipes:** the library on the left, searched as you type, filtered by
+  Breakfast, Lunch/Dinner, Snack or Drinks, 50 at a time with "Show more". The open
+  recipe is on the right at `/app/recipes/<id>`, so links and reloads work.
+- **Recipe:**
+  - Photo, intro, servings, prep style and category, the last two changeable in place.
+  - Each person's portion for a chosen occasion, with its lines and any calorie
+    balancing. A profile session starts with that person.
+  - Ingredients flag lines not linked to a food, with "fix" and "Match automatically".
+  - Steps.
+- **Actions:** Plan it (day, occasion, people), Edit, and Make a copy (`fork_recipe`,
+  keeping a link to the original). Add, change or remove the photo.
+  - Edit covers title, servings, intro, each ingredient line (amount, unit, name, prep)
+    and steps. It sends the whole recipe back, so food links, roles, storage, source
+    and step timers the form doesn't show are kept.
+- **Import from a link** reads the page's recipe (`import_recipe_url`), then links
+  what it can of its ingredients. **Review matches** lists the names the matcher
+  couldn't decide, most-used first, with candidates. One choice links every
+  recipe line with that name.
+- **Server:** `POST /api/recipes/{id}/photo` (raw image bytes) and `DELETE …/photo`.
+  The browser can't hash a photo on plain-http LAN, because Web Crypto needs https, so the
+  server hashes and stores it and then points the recipe at it. `get_recipe` now
+  also returns the recipe's photo hash. Everything else uses existing tools through
+  `/api/tools`.
+- **Not in this phase:** favourites, which wait for per-profile data (section 12). The
+  phone's recipe-file and app-export imports are on the phone only for now.
 
 **Phase 2: meal plan, done.**
 

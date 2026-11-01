@@ -531,8 +531,13 @@ neighbours in the day template. Times are the household's local time.
   the MCP tools for a **household device** and answers `{"result": …}` (plus
   `warning` when the food database is missing) or `400 {"error": …}` with the
   message an agent would see. Agent tokens get 403 and keep using `/mcp`. The
-  browser plans meals this way, so it shares the agents' logic. Its changes are
-  recorded as made on that browser, not by an assistant.
+  browser plans meals and edits recipes this way, so it shares the agents' logic. Its
+  changes are recorded as made on that browser, not by an assistant.
+- `POST /api/recipes/{id}/photo` with a JPEG, PNG or WebP body (and its
+  `Content-Type`), for household devices: the server checks and hashes the
+  bytes, stores them like `PUT /api/images/{sha256}`, and points the recipe at
+  them in one audited change. `DELETE /api/recipes/{id}/photo` removes the
+  pointer. Phones keep using `/api/images` and sync.
 
 ## Connect an agent
 

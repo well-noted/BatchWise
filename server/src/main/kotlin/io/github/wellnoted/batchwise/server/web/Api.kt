@@ -513,6 +513,29 @@ fun Application.batchWiseModule(
                     override val contentType = ContentType.parse(kind.mime)
                 })
             }
+            // A recipe's photo from the browser: the server hashes and stores the bytes, then points the recipe at them,
+            // the two steps a phone does with PUT /images and a set_recipe_image change. (Hashing in the browser would need
+            // Web Crypto, which plain http on the LAN doesn't have.)
+            post("/recipes/{id}/photo") {
+                requireAdmin(call.principal)
+                val recipe = service.recipe(call.parameters["id"]!!)
+                val declared = ImageStore.kindOfMime(call.request.header(HttpHeaders.ContentType))
+                    ?: throw ImageRejected(415, "Content-Type must be image/jpeg, image/png or image/webp")
+                val max = images.maxBytes
+                if ((call.request.header(HttpHeaders.ContentLength)?.toLongOrNull() ?: 0L) > max) {
+                    throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
+                }
+                val bytes = call.receiveChannel().readRemaining(max + 1L).readByteArray()
+                if (bytes.size > max) throw ImageRejected(413, "photos can be at most ${max / 1024} KB")
+                val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                withContext(Dispatchers.IO) { images.put(sha, declared, bytes) }
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Set the photo of ${recipe.title}", listOf(Change.SetRecipeImage(recipe.id, sha))))
+            }
+            delete("/recipes/{id}/photo") {
+                requireAdmin(call.principal)
+                val recipe = service.recipe(call.parameters["id"]!!)
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove the photo of ${recipe.title}", listOf(Change.SetRecipeImage(recipe.id, null))))
+            }
             // Which of the photos a phone holds the server lacks, so a back-fill uploads only those.
             get("/images/missing") {
                 requireAdmin(call.principal)

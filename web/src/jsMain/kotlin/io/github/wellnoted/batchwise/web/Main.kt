@@ -67,25 +67,33 @@ enum class Place(val path: String, val label: String, val icon: String, val phas
 
 /** The place in the address bar, kept in step with the browser's back and forward buttons. */
 class Router {
-    var place: Place by mutableStateOf(current())
+    var place: Place by mutableStateOf(current().first)
+        private set
+
+    /** What's open inside the place, e.g. the recipe id in `/app/recipes/<id>`. */
+    var sub: String? by mutableStateOf(current().second)
         private set
 
     init {
-        window.addEventListener("popstate", { place = current() })
+        window.addEventListener("popstate", { current().let { (p, s) -> place = p; sub = s } })
     }
 
-    fun go(p: Place) {
-        if (p == place) return
-        window.history.pushState(null, "", p.href)
+    fun go(p: Place, inside: String? = null) {
+        if (p == place && inside == sub) return
+        window.history.pushState(null, "", p.href + (inside?.let { "/" + BatchWiseApi.enc(it) } ?: ""))
         place = p
+        sub = inside
         document.title = if (p == Place.Home) "BatchWise" else "${p.label} · BatchWise"
     }
 
-    private fun current(): Place {
-        val first = window.location.pathname.removePrefix("/app").trim('/').substringBefore('/')
-        return Place.entries.firstOrNull { it.path == first } ?: Place.Home
+    private fun current(): Pair<Place, String?> {
+        val parts = window.location.pathname.removePrefix("/app").trim('/').split('/')
+        val place = Place.entries.firstOrNull { it.path == parts.first() } ?: Place.Home
+        return place to parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { decodeURIComponent(it) }
     }
 }
+
+private external fun decodeURIComponent(s: String): String
 
 @Composable
 fun Icon(name: String) = Span(attrs = { classes("icon", name); attr("aria-hidden", "true") })
@@ -145,7 +153,8 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 router.place == Place.Home -> HomeScreen(api, me, overview)
                 (router.place == Place.Day || router.place == Place.Week) && household != null ->
                     PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day)
-                router.place == Place.Day || router.place == Place.Week -> P(attrs = { classes("muted") }) { Text("Loading…") }
+                router.place == Place.Recipes && household != null -> RecipesScreen(api, router, household, me)
+                router.place == Place.Day || router.place == Place.Week || router.place == Place.Recipes -> P(attrs = { classes("muted") }) { Text("Loading…") }
                 else -> ComingSoon(router.place)
             }
         }

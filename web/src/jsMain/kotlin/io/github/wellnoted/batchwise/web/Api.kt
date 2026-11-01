@@ -112,6 +112,10 @@ class BatchWiseApi(private val transport: Transport) {
     /** The plan from [from] to [to], with each person's portion and day totals. */
     suspend fun days(from: String, to: String): PlanDaysView = get("/api/days?from=$from&to=$to", PlanDaysView.serializer())
 
+    suspend fun removeRecipePhoto(id: String) {
+        send("DELETE", "/api/recipes/${enc(id)}/photo", null, JsonObject.serializer())
+    }
+
     suspend fun calendarFeeds(): List<CalendarFeed> = get("/api/calendar/feeds", ListSerializer(CalendarFeed.serializer()))
 
     suspend fun createCalendarFeed(name: String, personId: String?): CalendarFeed =

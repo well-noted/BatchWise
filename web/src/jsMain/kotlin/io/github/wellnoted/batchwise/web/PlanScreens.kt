@@ -34,9 +34,9 @@ import org.w3c.dom.events.KeyboardEvent
 import kotlin.math.roundToInt
 
 /** The household's members, for names and initials. */
-private fun Household.members() = people.filter { it.kind.name == "MEMBER" }
+internal fun Household.members() = people.filter { it.kind.name == "MEMBER" }
 
-private fun kcal(v: Double?) = v?.roundToInt()?.toString() ?: "–"
+internal fun kcal(v: Double?) = v?.roundToInt()?.toString() ?: "–"
 
 /** What a dialog on the plan screen is showing. */
 private sealed interface PlanDialog {
@@ -333,7 +333,7 @@ private fun PortionMenu(model: PlanModel, entryId: String, personId: String, p: 
 // ---- Dialogs ----
 
 @Composable
-private fun Dialog(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
+internal fun Dialog(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
     DisposableEffect(Unit) {
         val listener: (Event) -> Unit = { e -> if ((e as KeyboardEvent).key == "Escape") onClose() }
         document.addEventListener("keydown", listener)
@@ -358,7 +358,7 @@ private fun defaultPeople(model: PlanModel, household: Household, date: String, 
 }
 
 @Composable
-private fun PeopleChips(household: Household, chosen: List<String>, onChange: (List<String>) -> Unit) {
+internal fun PeopleChips(household: Household, chosen: List<String>, onChange: (List<String>) -> Unit) {
     Div(attrs = { classes("row") }) {
         household.members().forEach { p ->
             val on = p.id in chosen
