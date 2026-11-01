@@ -83,7 +83,8 @@ class Devices(private val store: FileStore, private val clock: Clock = Clock.sys
         }
         val name = deviceName.trim().take(60).ifEmpty { "phone" }
         val issued = store.updateAuth { tokens, codes ->
-            val match = codes.firstOrNull { it.usedAt == null && Instant.parse(it.expiresAt).isAfter(now) && Tokens.matches(code, it.hash) }
+            // Browser codes are short and typed; only /api/web/session takes them.
+            val match = codes.firstOrNull { !it.forBrowser && it.usedAt == null && Instant.parse(it.expiresAt).isAfter(now) && Tokens.matches(code, it.hash) }
                 ?: return@updateAuth Triple(tokens, codes, null)
             val token = Tokens.generate()
             val record = TokenRecord(

@@ -38,6 +38,13 @@ batchwise-server [command]
                                          (default BATCHWISE_PUBLIC_URL). --person makes it an invite for that
                                          household member. --invert suits light-on-dark terminals,
                                          --ascii suits consoles without Unicode, and --svg also writes an image.
+  pair --browser [--person NAME|ID] [--minutes N]
+                                         Print a one-time code to type on a browser's sign-in page (the web app at
+                                         /app/). With --person the browser signs in as that member's profile;
+                                         without, for the household.
+  pair --approve CODE [--person NAME|ID | --household]
+                                         Approve the browser showing CODE under its QR, as a phone would by
+                                         scanning it. It signs in for the household unless --person is given.
   oauth code [--minutes N]               Print a one-time code to type on the sign-in page when linking an app
                                          such as Gemini or claude.ai. It works once and expires after N minutes
                                          (default 10, at most 60).
@@ -190,6 +197,7 @@ private suspend fun tokenCommand(config: Config, args: List<String>) {
 }
 
 private suspend fun pairCommand(config: Config, args: List<String>) {
+    if ("--browser" in args || "--approve" in args) return browserCommand(config, args)
     val url = args.valueAfter("--url") ?: config.publicUrl ?: run {
         System.err.println("Set BATCHWISE_PUBLIC_URL or pass --url, e.g. --url https://nas.tail1234.ts.net")
         exitProcess(2)
@@ -218,6 +226,36 @@ private suspend fun pairCommand(config: Config, args: List<String>) {
     println()
     println("Can't scan? Paste this link in the app instead:")
     println(offer.uri)
+}
+
+private suspend fun browserCommand(config: Config, args: List<String>) {
+    val store = FileStore(config.dataDir)
+    val person = args.valueAfter("--person")?.let { key ->
+        val people = store.snapshot.data.household.people
+        people.firstOrNull { it.id == key } ?: people.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: run {
+            System.err.println("No household member '$key'. Members: ${people.joinToString { "${it.name} (${it.id})" }.ifEmpty { "none yet" }}")
+            exitProcess(2)
+        }
+    }
+    val signIn = BrowserSignIn(store)
+    val approve = args.valueAfter("--approve")
+    if (approve != null) {
+        val login = try {
+            signIn.approve("cli", null, approve, person?.id, null, household = person == null)
+        } catch (e: IllegalArgumentException) {
+            System.err.println(e.message); exitProcess(1)
+        }
+        println("Approved '${login.deviceName}'" + (person?.let { " as ${it.name}" } ?: " for the household") + ". It signs in within a few seconds.")
+        return
+    }
+    val minutes = (args.valueAfter("--minutes")?.toLongOrNull() ?: 10).coerceIn(1, 60)
+    val (code, expires) = signIn.createCode("cli", person?.id, java.time.Duration.ofMinutes(minutes))
+    println("Type this on the browser's BatchWise sign-in page:")
+    println()
+    println("    $code")
+    println()
+    println((person?.let { "Signs in as ${it.name}. " } ?: "Signs in for the household. ") + "Expires: $expires (works once)")
+    config.publicUrl?.let { println("Open: ${it.trimEnd('/')}/app/") }
 }
 
 private suspend fun oauthCommand(config: Config, args: List<String>) {

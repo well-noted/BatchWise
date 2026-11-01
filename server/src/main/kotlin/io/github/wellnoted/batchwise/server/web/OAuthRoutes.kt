@@ -62,7 +62,8 @@ object OAuthRoutes {
         return "$scheme://${host.lowercase()}"
     }
 
-    private fun hostName(host: String): String? = when {
+    /** The host name of a Host header, without its port, lower-cased. Null if it isn't a plain host name or address. */
+    internal fun hostName(host: String): String? = when {
         host.startsWith("[") -> host.substringBefore(']', "").takeIf { it.isNotEmpty() }?.plus("]")
         else -> host.substringBefore(':').takeIf { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '.' || c == '-' } }
     }?.lowercase()

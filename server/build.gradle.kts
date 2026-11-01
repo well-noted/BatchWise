@@ -24,6 +24,12 @@ application {
 
 version = "0.1.0"
 
+// The browser app (:web) ships inside the server jar under web/, served at /app/.
+evaluationDependsOn(":web")
+tasks.processResources {
+    from(project(":web").tasks.named("webApp")) { into("web") }
+}
+
 tasks.jar {
     manifest { attributes("Implementation-Version" to project.version) }
 }
@@ -34,6 +40,7 @@ dependencies {
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.server.status.pages)
+    implementation(libs.ktor.server.conditional.headers)
     implementation(libs.ktor.serialization.kotlinx.json)
     implementation(libs.ktor.client.cio)
     implementation(libs.mcp.server)

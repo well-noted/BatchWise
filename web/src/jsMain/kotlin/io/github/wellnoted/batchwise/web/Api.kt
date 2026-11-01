@@ -1,0 +1,128 @@
+package io.github.wellnoted.batchwise.web
+
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+
+private external fun encodeURIComponent(s: String): String
+
+/** What the server answered. */
+class HttpResult(val status: Int, val body: String)
+
+/** Sends one request to the server this page came from. Swapped for a fake in tests. */
+fun interface Transport {
+    suspend fun send(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult
+}
+
+/** A request the server refused. [status] 401 means this browser isn't signed in (any more). */
+class ApiException(val status: Int, message: String) : Exception(message)
+
+/** The server's JSON settings (`ApiJson`): the same field names and `kind` discriminator as the phone and the files. */
+val WebJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+    classDiscriminator = "kind"
+}
+
+@Serializable
+data class WebMe(
+    val deviceId: String,
+    val deviceName: String,
+    val personId: String? = null,
+    val personName: String? = null,
+    val serverName: String,
+    val today: String,
+    val lastSeq: Long,
+)
+
+@Serializable
+data class LoginStarted(val id: String, val code: String, val uri: String, val qrSvg: String, val expiresAt: String)
+
+@Serializable
+data class LoginStatus(val status: String)
+
+@Serializable
+data class SyncHead(val lastSeq: Long, val keys: List<String>, val truncated: Boolean, val pendingProposals: Int)
+
+@Serializable
+data class CodeOffer(val code: String, val expiresAt: String, val personId: String? = null)
+
+@Serializable
+data class ServerHealth(val status: String, val recipes: Int, val people: Int, val usdaFoods: Int, val warnings: List<String> = emptyList())
+
+@Serializable
+private data class CodeRequest(val code: String, val deviceName: String)
+
+@Serializable
+private data class LoginRequest(val deviceName: String)
+
+@Serializable
+private data class NewCode(val personId: String? = null)
+
+@Serializable
+private data class ErrorBody(val error: String)
+
+/**
+ * The server's REST API as the browser uses it. The device token never passes
+ * through here: it's in an HttpOnly cookie the browser sends by itself. Every
+ * write carries the CSRF header the server requires of cookie requests.
+ */
+class BatchWiseApi(private val transport: Transport) {
+    suspend fun me(): WebMe = get("/api/web/me", WebMe.serializer())
+
+    suspend fun signInWithCode(code: String, deviceName: String): WebMe =
+        send("POST", "/api/web/session", WebJson.encodeToString(CodeRequest.serializer(), CodeRequest(code.trim(), deviceName)), WebMe.serializer())
+
+    suspend fun startQrLogin(deviceName: String): LoginStarted =
+        send("POST", "/api/web/login", WebJson.encodeToString(LoginRequest.serializer(), LoginRequest(deviceName)), LoginStarted.serializer())
+
+    /** "waiting" until a phone approves, then "signed-in" (and the session cookie is set). */
+    suspend fun pollQrLogin(id: String): String = get("/api/web/login/${enc(id)}", LoginStatus.serializer()).status
+
+    /** Revokes this browser's device token and clears its cookie. */
+    suspend fun signOut() {
+        send("DELETE", "/api/web/session", null, LoginStatus.serializer())
+    }
+
+    /** A short code to sign in another browser, optionally as [personId]'s profile. */
+    suspend fun newBrowserCode(personId: String?): CodeOffer =
+        send("POST", "/api/web/codes", WebJson.encodeToString(NewCode.serializer(), NewCode(personId)), CodeOffer.serializer())
+
+    suspend fun head(after: Long): SyncHead = get("/api/sync/head?after=$after", SyncHead.serializer())
+
+    suspend fun health(): ServerHealth = get("/api/health", ServerHealth.serializer())
+
+    suspend fun household(): Household = get("/api/household", Household.serializer())
+
+    suspend fun plan(from: String, to: String): List<PlanEntry> = get("/api/plan?from=$from&to=$to", ListSerializer(PlanEntry.serializer()))
+
+    suspend fun recipe(id: String): Recipe = get("/api/recipes/${enc(id)}", Recipe.serializer())
+
+    private suspend fun <T> get(path: String, serializer: KSerializer<T>): T = send("GET", path, null, serializer)
+
+    private suspend fun <T> send(method: String, path: String, body: String?, serializer: KSerializer<T>): T {
+        val headers = buildMap {
+            put("Accept", "application/json")
+            if (body != null) put("Content-Type", "application/json")
+            if (method != "GET" && method != "HEAD") put(CSRF_HEADER, "1")
+        }
+        val r = transport.send(method, path, body, headers)
+        if (r.status !in 200..299) {
+            val message = runCatching { WebJson.decodeFromString(ErrorBody.serializer(), r.body).error }.getOrNull()
+                ?: "the server answered ${r.status}"
+            throw ApiException(r.status, message)
+        }
+        return WebJson.decodeFromString(serializer, r.body)
+    }
+
+    companion object {
+        const val CSRF_HEADER = "X-BatchWise-Csrf"
+
+        fun enc(s: String): String = encodeURIComponent(s)
+    }
+}

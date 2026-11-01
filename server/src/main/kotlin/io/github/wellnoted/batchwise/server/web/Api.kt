@@ -75,6 +75,7 @@ import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
 import io.github.wellnoted.batchwise.server.OAuthService
+import io.github.wellnoted.batchwise.server.BrowserSignIn
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.core.state.ProposalView
@@ -111,6 +112,7 @@ import io.ktor.server.application.install
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.header
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveText
@@ -356,7 +358,18 @@ fun Application.batchWiseModule(
         val call = context
         val path = call.request.path()
         if (path in PUBLIC_PATHS || !(path.startsWith("/api") || path.startsWith("/mcp"))) return@intercept
-        val p = auth.authenticate(call.request.header(HttpHeaders.Authorization), path)
+        if (WebRoutes.isPublic(call.request.httpMethod, path)) return@intercept
+        val bearer = call.request.header(HttpHeaders.Authorization)
+        // A browser's device token comes in its session cookie, never on /mcp, and only with the browser checks.
+        val cookie = if (bearer == null && path.startsWith("/api")) WebRoutes.cookieToken(call) else null
+        if (cookie != null) {
+            WebRoutes.checkBrowserRequest(call, config)?.let { reason ->
+                call.respondJson(HttpStatusCode.Forbidden, ErrorBody(reason))
+                finish()
+                return@intercept
+            }
+        }
+        val p = auth.authenticate(bearer ?: cookie?.let { "Bearer $it" }, path)
         if (p == null) {
             // MCP clients that sign in with OAuth (Gemini, claude.ai) start from resource_metadata.
             val metadata = if (path == "/mcp" || path.startsWith("/mcp/")) OAuthRoutes.baseUrl(call, config)?.let { ", resource_metadata=\"$it/.well-known/oauth-protected-resource\"" } else null
@@ -944,6 +957,7 @@ fun Application.batchWiseModule(
     }
 
     OAuthRoutes.install(this, OAuthService(service.store), config)
+    WebRoutes.install(this, service, config, BrowserSignIn(service.store))
     BatchWiseMcp.install(this, service, fetcher, config, images)
 }
 

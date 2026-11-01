@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.server.auth.BrowserLogin
 import io.github.wellnoted.batchwise.server.auth.OAuthState
 import io.github.wellnoted.batchwise.server.auth.PairingCode
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
@@ -27,6 +28,7 @@ import java.util.UUID
  * - `tokens.json`: hashed access tokens
  * - `pairing.json`: hashed one-time pairing codes
  * - `oauth.json`: OAuth clients, hashed approval and authorization codes, and refresh tokens
+ * - `browser-logins.json`: browsers waiting for a phone (or the CLI) to approve their sign-in
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed,
  *   with older events moved to `audit-archive/` ([AuditLog])
  *
@@ -43,6 +45,7 @@ class FileStore(private val dir: Path) {
     private val proposalsFile = dir.resolve("proposals.json")
     private val pairingFile = dir.resolve("pairing.json")
     private val oauthFile = dir.resolve("oauth.json")
+    private val browserLoginsFile = dir.resolve("browser-logins.json")
     private val audit = AuditLog(dir)
 
     @Volatile
@@ -76,6 +79,10 @@ class FileStore(private val dir: Path) {
     /** OAuth state, read fresh each time because the CLI writes approval codes and revokes clients. */
     val oauth: OAuthState
         get() = read(oauthFile, OAuthState.serializer()) ?: OAuthState()
+
+    /** Browser sign-ins in progress, read fresh each time because the CLI can approve them. */
+    val browserLogins: List<BrowserLogin>
+        get() = read(browserLoginsFile, ListSerializer(BrowserLogin.serializer())) ?: emptyList()
 
     @Volatile
     var proposals: List<Proposal>
@@ -220,6 +227,16 @@ class FileStore(private val dir: Path) {
             val before = tokens
             val (t, o, result) = block(before, oauth)
             writeAtomic(oauthFile, json.encodeToString(OAuthState.serializer(), o))
+            if (t != before) writeTokens(t)
+            result
+        }
+
+    /** Updates tokens and browser sign-ins together, e.g. to hand an approved browser its device token. */
+    suspend fun <T> updateBrowserLogins(block: (List<TokenRecord>, List<BrowserLogin>) -> Triple<List<TokenRecord>, List<BrowserLogin>, T>): T =
+        mutex.withLock {
+            val before = tokens
+            val (t, l, result) = block(before, browserLogins)
+            writeAtomic(browserLoginsFile, json.encodeToString(ListSerializer(BrowserLogin.serializer()), l))
             if (t != before) writeTokens(t)
             result
         }

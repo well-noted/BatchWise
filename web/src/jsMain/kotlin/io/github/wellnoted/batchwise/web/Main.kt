@@ -1,0 +1,328 @@
+package io.github.wellnoted.batchwise.web
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.browser.document
+import kotlinx.browser.window
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.attributes.disabled
+import org.jetbrains.compose.web.dom.A
+import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
+import org.jetbrains.compose.web.dom.H1
+import org.jetbrains.compose.web.dom.H2
+import org.jetbrains.compose.web.dom.H3
+import org.jetbrains.compose.web.dom.Img
+import org.jetbrains.compose.web.dom.Input
+import org.jetbrains.compose.web.dom.Label
+import org.jetbrains.compose.web.dom.Li
+import org.jetbrains.compose.web.dom.Main
+import org.jetbrains.compose.web.dom.Nav
+import org.jetbrains.compose.web.dom.P
+import org.jetbrains.compose.web.dom.Span
+import org.jetbrains.compose.web.dom.Text
+import org.jetbrains.compose.web.dom.Ul
+import org.jetbrains.compose.web.renderComposable
+import org.w3c.dom.events.KeyboardEvent
+
+fun main() {
+    val api = BatchWiseApi(FetchTransport())
+    val session = SessionModel(api, deviceName(window.navigator.userAgent))
+    val router = Router()
+    renderComposable(rootElementId = "root") {
+        LaunchedEffect(Unit) { session.load() }
+        when (val s = session.session) {
+            Session.Loading -> P(attrs = { classes("boot") }) { Text("Loading BatchWise…") }
+            is Session.SignedOut -> SignInScreen(session, s.message)
+            is Session.SignedIn -> Shell(api, session, s.me, router)
+        }
+    }
+}
+
+// ---- Navigation ----
+
+/** The rail's places, named and ordered like the phone's bottom bar, then the rest. */
+enum class Place(val path: String, val label: String, val icon: String, val phase: Int, val primary: Boolean = true) {
+    Home("", "Home", "i-home", 1),
+    Day("day", "Day", "i-day", 2),
+    Week("week", "Week", "i-week", 2),
+    Recipes("recipes", "Recipes", "i-recipes", 3),
+    Shopping("shopping", "Shopping", "i-shopping", 5),
+    Kitchen("kitchen", "Kitchen", "i-kitchen", 4),
+    Proposals("proposals", "Proposals", "i-proposals", 6, primary = false),
+    History("history", "History", "i-history", 6, primary = false),
+    Settings("settings", "Settings", "i-settings", 7, primary = false),
+    ;
+
+    val href get() = "/app/$path"
+}
+
+/** The place in the address bar, kept in step with the browser's back and forward buttons. */
+class Router {
+    var place: Place by mutableStateOf(current())
+        private set
+
+    init {
+        window.addEventListener("popstate", { place = current() })
+    }
+
+    fun go(p: Place) {
+        if (p == place) return
+        window.history.pushState(null, "", p.href)
+        place = p
+        document.title = if (p == Place.Home) "BatchWise" else "${p.label} · BatchWise"
+    }
+
+    private fun current(): Place {
+        val first = window.location.pathname.removePrefix("/app").trim('/').substringBefore('/')
+        return Place.entries.firstOrNull { it.path == first } ?: Place.Home
+    }
+}
+
+@Composable
+fun Icon(name: String) = Span(attrs = { classes("icon", name); attr("aria-hidden", "true") })
+
+@Composable
+private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: Router) {
+    val scope = rememberCoroutineScope()
+    val overview = remember { OverviewModel(api) }
+    var pending by remember { mutableStateOf(0) }
+
+    // Live updates: when a phone or an assistant changes something, reload what's on screen.
+    LaunchedEffect(me.deviceId) {
+        try {
+            overview.load(me.today)
+            pending = overview.overview?.pendingProposals ?: 0
+            LiveUpdates(api, me.lastSeq, pending).run(visible = { document.asDynamic().visibilityState == "visible" }) { head ->
+                pending = head.pendingProposals
+                overview.load(me.today)
+            }
+        } catch (e: ApiException) {
+            if (e.status == 401) session.revoked()
+        }
+    }
+
+    Div(attrs = { classes("shell") }) {
+        Nav(attrs = { classes("rail"); attr("aria-label", "BatchWise") }) {
+            Place.entries.forEach { p ->
+                if (p == Place.Settings) Div(attrs = { classes("spacer") })
+                A(href = p.href, attrs = {
+                    classes("rail-item")
+                    if (!p.primary) classes("secondary")
+                    if (router.place == p) attr("aria-current", "page")
+                    onClick { e -> e.preventDefault(); router.go(p) }
+                }) {
+                    Span(attrs = { classes("pill") }) {
+                        Icon(p.icon)
+                        if (p == Place.Proposals && pending > 0) Span(attrs = { classes("badge") }) { Text(pending.toString()) }
+                    }
+                    Text(p.label)
+                }
+            }
+            Button(attrs = {
+                classes("rail-item", "secondary")
+                onClick { scope.launch { session.signOut() } }
+                attr("title", "Sign out and revoke this browser")
+            }) {
+                Span(attrs = { classes("pill") }) { Icon("i-logout") }
+                Text("Sign out")
+            }
+        }
+        Main(attrs = { classes("content") }) {
+            when (router.place) {
+                Place.Home -> HomeScreen(api, me, overview)
+                else -> ComingSoon(router.place)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComingSoon(p: Place) {
+    Div(attrs = { classes("page-head") }) { H1 { Text(p.label) } }
+    Div(attrs = { classes("card") }) {
+        P { Text("${p.label} comes to the browser in phase ${p.phase}. Use the phone for it until then.") }
+    }
+}
+
+// ---- Home: the household at a glance ----
+
+@Composable
+private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel) {
+    val o = model.overview
+    Div(attrs = { classes("page-head") }) {
+        Div(attrs = { classes("grow") }) {
+            H1 { Text(me.serverName) }
+            P(attrs = { classes("muted") }) {
+                Text(if (me.personName != null) "Signed in as ${me.personName} on ${me.deviceName}" else "Signed in for the household on ${me.deviceName}")
+            }
+        }
+    }
+    model.error?.let { Div(attrs = { classes("banner", "error") }) { Text(it) } }
+    if (o == null) {
+        P(attrs = { classes("muted") }) { Text("Loading…") }
+        return
+    }
+    o.warnings.forEach { Div(attrs = { classes("banner") }) { Text(it) } }
+    Div(attrs = { classes("grid") }) {
+        Div(attrs = { classes("card") }) {
+            H3 { Text("Today") }
+            P(attrs = { classes("muted", "small") }) { Text(me.today) }
+            if (o.meals.isEmpty()) {
+                P(attrs = { classes("muted") }) { Text("Nothing planned.") }
+            } else {
+                Ul(attrs = { classes("list") }) {
+                    o.meals.forEach { m ->
+                        Li {
+                            Span(attrs = { classes("occasion") }) { Text(m.occasion) }
+                            Div {
+                                P { Text(m.title + if (m.cooked) " · cooked" else "") }
+                                P(attrs = { classes("muted", "small") }) { Text(m.people.joinToString()) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Div(attrs = { classes("card") }) {
+            H3 { Text("Household") }
+            Ul(attrs = { classes("list") }) {
+                o.household.people.filter { it.kind.name == "MEMBER" }.forEach { p ->
+                    Li {
+                        Span(attrs = { classes("avatar") }) { Text(p.name.take(1).uppercase()) }
+                        Text(p.name)
+                        if (p.id == me.personId) Span(attrs = { classes("chip", "on") }) { Text("You") }
+                    }
+                }
+            }
+        }
+        Div(attrs = { classes("card", "filled") }) {
+            H3 { Text("Recipes") }
+            P(attrs = { classes("stat") }) { Text(o.recipes.toString()) }
+        }
+        Div(attrs = { classes("card", "filled") }) {
+            H3 { Text("Waiting for approval") }
+            P(attrs = { classes("stat") }) { Text(o.pendingProposals.toString()) }
+            P(attrs = { classes("muted", "small") }) { Text("Approve them on the phone until phase 6 brings Proposals here.") }
+        }
+        SignInAnotherBrowser(api, o)
+    }
+}
+
+/** "Sign in a browser": a short code to type on another computer. */
+@Composable
+private fun SignInAnotherBrowser(api: BatchWiseApi, o: Overview) {
+    val scope = rememberCoroutineScope()
+    var offer by remember { mutableStateOf<CodeOffer?>(null) }
+    var person by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Div(attrs = { classes("card") }) {
+        H3 { Text("Sign in another browser") }
+        val current = offer
+        if (current != null) {
+            P(attrs = { classes("qr-code") }) { Text(current.code) }
+            P(attrs = { classes("muted", "small") }) { Text("Type it on the other browser's sign-in page. It works once, for 10 minutes.") }
+        } else {
+            P(attrs = { classes("muted", "small") }) { Text("Get a one-time code for another computer.") }
+            Div(attrs = { classes("row") }) {
+                Span(attrs = { classes("chip"); if (person == null) classes("on"); onClick { person = null } }) { Text("Household") }
+                o.household.people.filter { it.kind.name == "MEMBER" }.forEach { p ->
+                    Span(attrs = { classes("chip"); if (person == p.id) classes("on"); onClick { person = p.id } }) { Text(p.name) }
+                }
+            }
+            Div(attrs = { classes("row") }) {
+                Button(attrs = {
+                    classes("btn", "tonal")
+                    onClick {
+                        scope.launch {
+                            try { offer = api.newBrowserCode(person); error = null } catch (e: Throwable) { error = e.message }
+                        }
+                    }
+                }) { Icon("i-key"); Text("Get a code") }
+            }
+        }
+        error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
+    }
+}
+
+// ---- Sign-in ----
+
+@Composable
+private fun SignInScreen(session: SessionModel, message: String?) {
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var codeError by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    // Show a QR straight away, and keep waiting for a phone to approve it.
+    LaunchedEffect(Unit) { session.startQr() }
+    val qr = session.qr
+    LaunchedEffect(qr?.id) { if (qr != null) session.waitForPhone() }
+
+    fun submit() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            codeError = session.signInWithCode(code)
+            busy = false
+        }
+    }
+
+    Div(attrs = { classes("signin") }) {
+        Div(attrs = { classes("brand") }) { Icon("i-kitchen"); H1 { Text("BatchWise") } }
+        P(attrs = { classes("muted") }) { Text("Sign this browser in to your household. It becomes its own device you can sign out or revoke on its own.") }
+        message?.let { Div(attrs = { classes("banner") }) { Text(it) } }
+        if (window.location.protocol == "http:" && window.location.hostname !in setOf("localhost", "127.0.0.1")) {
+            Div(attrs = { classes("banner") }) {
+                Text("This connection isn't encrypted. On your tailnet, use the https address on port 8443 instead.")
+            }
+        }
+        Div(attrs = { classes("ways") }) {
+            Div(attrs = { classes("card", "stack") }) {
+                H2 { Text("Scan with your phone") }
+                P(attrs = { classes("muted", "small") }) {
+                    Text("In the BatchWise app on a signed-in phone, scan this code. The browser signs in as that phone's profile.")
+                }
+                if (qr != null) {
+                    Img(src = "data:image/svg+xml;base64," + window.btoa(qr.qrSvg), alt = "Sign-in QR code", attrs = { classes("qr") })
+                    P(attrs = { classes("muted", "small") }) { Text("Code ") ; Span(attrs = { classes("qr-code") }) { Text(qr.code) } }
+                    P(attrs = { classes("muted", "small") }) { Text("Waiting for your phone…") }
+                } else {
+                    Button(attrs = { classes("btn", "tonal"); onClick { scope.launch { session.startQr() } } }) { Icon("i-qr"); Text("Show a new code") }
+                }
+                session.qrMessage?.let { P(attrs = { classes("small") }) { Text(it) } }
+            }
+            Div(attrs = { classes("card", "stack") }) {
+                H2 { Text("Enter a code") }
+                P(attrs = { classes("muted", "small") }) {
+                    Text("On the server, run ")
+                    Span(attrs = { classes("chip") }) { Text("batchwise-server pair --browser") }
+                    Text(" (add --person NAME to sign in as someone). A signed-in browser can also give you one. A pasted pairing link works too.")
+                }
+                Div(attrs = { classes("field") }) {
+                    Label(forId = "code") { Text("Code") }
+                    Input(InputType.Text, attrs = {
+                        id("code")
+                        classes("code")
+                        attr("autocomplete", "off")
+                        attr("spellcheck", "false")
+                        attr("placeholder", "XXXX-XXXX")
+                        value(code)
+                        onInput { code = it.value }
+                        onKeyDown { e -> if ((e.nativeEvent as KeyboardEvent).key == "Enter") submit() }
+                    })
+                }
+                Div(attrs = { classes("row") }) {
+                    Button(attrs = { classes("btn"); if (busy) disabled(); onClick { submit() } }) { Icon("i-key"); Text("Sign in") }
+                }
+                codeError?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
+            }
+        }
+    }
+}
