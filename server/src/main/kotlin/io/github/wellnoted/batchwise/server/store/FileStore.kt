@@ -5,6 +5,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
+import io.github.wellnoted.batchwise.server.CalendarFeed
 import io.github.wellnoted.batchwise.server.auth.BrowserLogin
 import io.github.wellnoted.batchwise.server.auth.OAuthState
 import io.github.wellnoted.batchwise.server.auth.PairingCode
@@ -29,6 +30,7 @@ import java.util.UUID
  * - `pairing.json`: hashed one-time pairing codes
  * - `oauth.json`: OAuth clients, hashed approval and authorization codes, and refresh tokens
  * - `browser-logins.json`: browsers waiting for a phone (or the CLI) to approve their sign-in
+ * - `calendar-feeds.json`: subscribed calendar links, with their secrets hashed
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed,
  *   with older events moved to `audit-archive/` ([AuditLog])
  *
@@ -46,6 +48,7 @@ class FileStore(private val dir: Path) {
     private val pairingFile = dir.resolve("pairing.json")
     private val oauthFile = dir.resolve("oauth.json")
     private val browserLoginsFile = dir.resolve("browser-logins.json")
+    private val calendarFeedsFile = dir.resolve("calendar-feeds.json")
     private val audit = AuditLog(dir)
 
     @Volatile
@@ -83,6 +86,16 @@ class FileStore(private val dir: Path) {
     /** Browser sign-ins in progress, read fresh each time because the CLI can approve them. */
     val browserLogins: List<BrowserLogin>
         get() = read(browserLoginsFile, ListSerializer(BrowserLogin.serializer())) ?: emptyList()
+
+    /** Calendar feeds, read fresh each time: there are few, and calendar apps poll rarely. */
+    val calendarFeeds: List<CalendarFeed>
+        get() = read(calendarFeedsFile, ListSerializer(CalendarFeed.serializer())) ?: emptyList()
+
+    suspend fun <T> updateCalendarFeeds(block: (List<CalendarFeed>) -> Pair<List<CalendarFeed>, T>): T = mutex.withLock {
+        val (next, result) = block(calendarFeeds)
+        writeAtomic(calendarFeedsFile, json.encodeToString(ListSerializer(CalendarFeed.serializer()), next))
+        result
+    }
 
     @Volatile
     var proposals: List<Proposal>

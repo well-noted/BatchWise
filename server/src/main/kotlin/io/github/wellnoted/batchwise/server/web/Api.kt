@@ -966,6 +966,7 @@ fun Application.batchWiseModule(
 
     OAuthRoutes.install(this, OAuthService(service.store), config)
     WebRoutes.install(this, service, config, BrowserSignIn(service.store))
+    CalendarRoutes.install(this, service, config)
     BatchWiseMcp.install(this, service, fetcher, config, images)
 }
 
