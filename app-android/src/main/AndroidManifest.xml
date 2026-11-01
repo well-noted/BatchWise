@@ -82,6 +82,21 @@
             </intent-filter>
         </activity>
 
+        <!-- The web app's sign-in QR: batchwise://browser?v=1&url=…&id=…&code=… (approve that browser from this phone). -->
+        <activity
+            android:name=".BrowserSignInActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="Sign in a browser"
+            android:taskAffinity="io.github.wellnoted.batchwise.browser">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="batchwise" android:host="browser" />
+            </intent-filter>
+        </activity>
+
         <!-- Share a Walmart product from the Walmart app to map it to a food on the list. -->
         <activity
             android:name=".ShareProductActivity"

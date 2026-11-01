@@ -74,6 +74,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
     }
     var note by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var browser by remember { mutableStateOf<io.github.wellnoted.batchwise.data.BrowserLink?>(null) }
 
     ScreenScaffold("Server sync", onBack) { pad ->
         val i = info ?: return@ScreenScaffold Loading(Modifier.padding(pad))
@@ -119,6 +120,10 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                     }
                 }
                 Button(onClick = { adding = true }, modifier = Modifier.fillMaxWidth()) { Text("Add another phone") }
+                OutlinedButton(onClick = {
+                    scanBrowserCode(context) { link -> if (link != null) browser = link else context.toast("That isn't a BatchWise web app sign-in code.") }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Sign in a browser") }
+                Text("Open ${i.url.trimEnd('/')}/app/ on a computer and scan the code it shows.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = onProposals) { Text("Review agent proposals") }
                 TextButton(onClick = {
                     scope.launch(Dispatchers.IO) {
@@ -131,6 +136,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
         }
     }
     if (adding) AddPhoneDialog(onDismiss = { adding = false })
+    browser?.let { BrowserSignInDialog(it) { browser = null } }
 }
 
 /**
