@@ -1,6 +1,6 @@
 # BatchWise in the browser: plan
 
-Status: **plan, waiting for review.** Nothing below is built yet.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phase 1 in progress.
 
 The goal is a full web client for the household, served by the BatchWise server
 itself at `/app/`, for use at a desk on the PC and laptop. It works the same way
@@ -232,6 +232,28 @@ app's sign-in screen, which redeems it.
   so a phone's "add another phone" offer can be used without any app change.
 - No new public paths. Nothing goes through Funnel.
 
+**Or scan the browser's QR code with a signed-in phone** (chosen at review),
+like WhatsApp Web:
+
+1. The sign-in screen calls `POST /api/web/login`. The server keeps a pending
+   login (id, a hashed short code, 5 minutes) and sets a short-lived HttpOnly
+   `bw_login` cookie holding the login's secret, so only *this* browser can
+   collect the result.
+2. The browser shows a QR code for
+   `batchwise://browser?v=1&url=<server>&id=<login id>&code=<short code>`,
+   with the short code printed underneath.
+3. The phone scans it and calls `POST /api/web/login/{id}/approve` with its
+   own device token, the code, and optionally a profile (default: the phone's own
+   `personId`).
+4. The browser polls `GET /api/web/login/{id}` every 2 seconds. Once the
+   login is approved, the server checks the `bw_login` secret, creates the
+   browser's device token, sets `bw_session` and drops the login.
+
+The server and browser side are built in phase 1. The phone side (a "Sign in a
+browser" scan action) is an Android change in its own session. Until then, the
+same approval works from the CLI with
+`batchwise-server pair --approve <code>`.
+
 **b) The OAuth flow with the server's own origin as a PKCE client.** It works,
 but the OAuth endpoints are on the public Funnel. Letting them hand out
 admin device tokens widens what the internet-facing part can grant. The browser
@@ -371,10 +393,71 @@ for you to try it.
   logic of each phase's main flows (screens are thin over that state).
 - **Core (`:core:jsNodeTest`):** the existing common tests, now also on JS.
 
-## 11. Decisions for you
+## 11. Decisions (reviewed 2026-11-01)
 
-1. Kotlin/JS with Compose HTML as recommended, or TypeScript (with Node in the build)?
-2. Browser sign-in by short code from `pair --browser` (recommended), or OAuth?
-3. Favourites and avatars: per browser for now, or leave them out of the web app?
-4. Shopping check-offs per browser for now (not shared with phones). OK?
-5. Phase order as above?
+1. **Kotlin/JS with Compose HTML**, as recommended. The aim is a
+   Jellyfin-style experience: the server is always running at its own address, and
+   any device opens it straight away. So `/` on the server redirects to `/app/`,
+   and `https://surface-studio.tailfdd689.ts.net:8443` (later
+   `https://batchwise.tailfdd689.ts.net:8443`) is the address to bookmark. Port 443
+   doesn't forward `/`, so the redirect is never public.
+2. **Two ways to sign a browser in** (section 6): a typed code from
+   `batchwise-server pair --browser`, or **a QR code the browser shows that an
+   already signed-in phone scans**. Signing in through a phone links the browser to
+   the household *and* to that phone's profile (its `personId`) by default.
+3. **Favourites and avatars follow the profile.** They're on when the browser
+   is signed in as a household member with a profile, and off when it's only
+   authorised for the household. That makes them per-person synced data, not
+   per-device data (section 12).
+4. **Shopping:** one shared household list, plus optional private lists for
+   individual profiles (section 12). The Android side of that is its own piece
+   of work, in separate sessions.
+5. Phase order as written.
+6. **Visual consistency with the phone** (section 13).
+
+## 12. Profiles, and data that moves from the phone to the server
+
+Today a device token can carry a `personId` (a phone paired from a household
+invite knows who "me" is). That's the seed of profiles. This plan prepares for
+**members with a profile** and **members without one**, without building
+accounts yet:
+
+- **Session identity.** Every browser session is either *household* (no
+  `personId`) or *profile* (a `personId`). `GET /api/web/me` reports which. The
+  UI shows "Signed in as Thomas" or "Household", and only shows per-person
+  features (favourites, avatar, my list) for a profile session. A code from
+  `pair --browser --person Thomas` makes a profile session. One from
+  `pair --browser` alone makes a household session.
+- **Per-person data on the server.** Favourites and avatars become fields
+  synced per person (new `Change` kinds such as `set_favorite` and `set_avatar`,
+  keyed `person:<id>`), so the phone and the browser of the same person agree.
+  The phone keeps its local copies as a cache and migrates them up once.
+- **Shopping lists.** The household list is the one that's shared: check-offs
+  become synced records (`set_list_check` keyed by list and item) instead of
+  `Store.setChecked`'s phone-only rows. A **private list** is the same shape
+  with an `ownerPersonId`: extras and check-offs with an owner only show for
+  that person's sessions. Server routes take an optional `list=household|mine`.
+- **Order of work.** The Android changes (pushing check-offs, favourites and
+  avatars, and showing private lists) go in separate sessions with their own
+  branches. The web app shows each feature once its server side exists. Until
+  then, check-offs are kept per browser and say so on screen. Accounts with
+  their own sign-in, and members without profiles, are prepared for (the
+  `personId` on sessions, profile-scoped routes) but not built here.
+
+## 13. Visual consistency with the phone
+
+The web app uses the phone's theme as its source:
+
+- **Colours** from `ui/theme/Color.kt` and `Theme.kt` (`BrandLight`,
+  `BrandDark`: herb green primary `#1F8A4C`/`#8ED8A6`, sage secondary, citrus
+  tertiary, surfaces `#F7FBF6`/`#101511`) as CSS custom properties with Material
+  3 role names (`--primary`, `--on-primary`, `--primary-container`,
+  `--surface`, …). Light or dark follows the system, as on the phone.
+- **Shapes and type:** corner radii 12/16/24/28 px (small to extra-large),
+  semi-bold headline and title styles, Material 3 type scale in the system
+  font (Roboto where installed).
+- **Components** drawn to match Material 3: cards, filled and tonal buttons,
+  chips and the navigation rail. Names and order match the bottom bar: Day,
+  Week, Recipes, Shopping, Kitchen.
+- **Icons:** the Material Symbols *outlined* set the phone uses, shipped as
+  SVG files in the jar (Apache 2.0). No web font and nothing from a CDN.
