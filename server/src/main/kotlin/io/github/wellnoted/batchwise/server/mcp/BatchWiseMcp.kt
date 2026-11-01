@@ -127,6 +127,7 @@ import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.CreatePlanBody
 import io.github.wellnoted.batchwise.server.PlanPreview
 import io.github.wellnoted.batchwise.server.MatchReport
+import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.server.UnmappedFamily
 import io.github.wellnoted.batchwise.server.UnmappedFood
@@ -150,6 +151,8 @@ import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.PrepSessionView
 import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import io.github.wellnoted.batchwise.server.web.principal
+import io.github.wellnoted.batchwise.server.web.respondJson
+import io.ktor.server.request.receiveText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -337,6 +340,9 @@ private fun JsonObjectBuilder.stringArray(name: String, description: String) =
     putJsonObject(name) { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", description) }
 
 /** A tool with its MCP description built once, at startup. */
+/** A tool's answer outside MCP: its JSON result, or the error an MCP client would see. */
+class ToolRun(val result: JsonElement?, val error: String?, val warning: String?)
+
 private class BuiltTool(val def: ToolDef, val tool: Tool) {
     fun visibleTo(p: Principal) = def.domain == null || p.can(def.domain, def.access)
 }
@@ -370,6 +376,23 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
             transport.handleRequest(null, call)
         } finally {
             session.close()
+        }
+    }
+
+    /**
+     * Runs one tool for [principal] outside MCP, for the browser app (`POST /api/tools/{name}`).
+     * The same handler, checks and messages as an MCP call; null when there's no such tool for them.
+     */
+    suspend fun run(principal: Principal, name: String, arguments: JsonObject): ToolRun? {
+        val t = byName[name]?.takeIf { it.visibleTo(principal) }?.def ?: return null
+        return try {
+            val out = t.handler(Caller(principal), Args(arguments))
+            ToolRun(out, null, if (t.needsFoods) service.foodDatabaseWarning else null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e !is ToolInputException) LOG.error("Tool {} failed ({})", t.name, ToolErrors.argSummary(arguments), e)
+            ToolRun(null, ToolErrors.text(e, validation = e is ToolInputException), null)
         }
     }
 
@@ -454,6 +477,19 @@ object BatchWiseMcp {
 
         if (app.pluginOrNull(ContentNegotiation) == null) app.install(ContentNegotiation) { json(McpJson) }
         app.routing {
+            // The browser app runs the same tools, with the same checks and results, as a household device.
+            post("/api/tools/{name}") {
+                val p = call.principal
+                if (!p.admin) throw ForbiddenException("only household devices call tools this way; assistants use /mcp")
+                val args = runCatching { ApiJson.parseToJsonElement(call.receiveText().ifBlank { "{}" }) as JsonObject }
+                    .getOrElse { throw IllegalArgumentException("the body must be a JSON object of the tool's arguments") }
+                val run = all.run(p, call.parameters["name"]!!, args) ?: throw NotFoundException("tool ${call.parameters["name"]}")
+                if (run.error != null) return@post call.respondJson(HttpStatusCode.BadRequest, buildJsonObject { put("error", run.error) })
+                call.respondJson(HttpStatusCode.OK, buildJsonObject {
+                    put("result", run.result ?: JsonNull)
+                    run.warning?.let { put("warning", it) }
+                })
+            }
             route("/mcp") {
                 if (config.dnsRebindingProtection) install(DnsRebindingProtection) { allowedHosts = config.allowedHosts }
                 // The /mcp intercept has already authenticated these calls.

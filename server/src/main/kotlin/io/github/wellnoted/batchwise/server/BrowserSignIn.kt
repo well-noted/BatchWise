@@ -132,6 +132,7 @@ class BrowserSignIn(private val store: FileStore, private val clock: Clock = Clo
         val record = TokenRecord(
             UUID.randomUUID().toString().take(8), cleanName(deviceName), Tokens.hash(token), Tokens.parseScopes(listOf("all=direct")),
             admin = true, createdAt = now.toString(), personId = personId?.takeIf { store.snapshot.data.household.person(it) != null },
+            browser = true,
         )
         return IssuedBrowser(token, record)
     }

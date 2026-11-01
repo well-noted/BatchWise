@@ -75,6 +75,7 @@ import io.github.wellnoted.batchwise.server.assistant.Launcher
 import io.github.wellnoted.batchwise.server.DeviceView
 import io.github.wellnoted.batchwise.server.Devices
 import io.github.wellnoted.batchwise.server.OAuthService
+import io.github.wellnoted.batchwise.server.planDays
 import io.github.wellnoted.batchwise.server.BrowserSignIn
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
@@ -166,7 +167,7 @@ class TokenAuth(
         val record = service.store.tokens.firstOrNull { Tokens.matches(token, it.hash) } ?: return null
         if (record.expired(clock.instant())) return null
         if (record.resource != null && !(path == "/mcp" || path.startsWith("/mcp/"))) return null
-        return Principal(record.id, record.name, record.scopes, record.admin)
+        return Principal(record.id, record.name, record.scopes, record.admin, deviceId = if (record.browser) "web-${record.id}" else null)
     }
 }
 
@@ -653,6 +654,13 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
                 call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: service.today(), q["to"] ?: q["from"] ?: service.today()), ListSerializer(PlanEntry.serializer()))
+            }
+            // The Week and Day screens: meals with each person's portion, and day totals.
+            get("/days") {
+                service.requireRead(call.principal, Domain.PLAN)
+                val q = call.request.queryParameters
+                val from = q["from"] ?: service.today()
+                call.respondJson(HttpStatusCode.OK, service.planDays(from, q["to"] ?: from))
             }
             post("/plan/generate") {
                 call.respondJson(HttpStatusCode.OK, service.createPlan(call.principal, call.receiveJson(CreatePlanBody.serializer())))

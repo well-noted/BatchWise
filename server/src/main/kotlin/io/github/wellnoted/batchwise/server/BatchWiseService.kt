@@ -440,7 +440,7 @@ class BatchWiseService(
         val described = changes.map { it.describe() }
         val direct = !alwaysPropose && changes.all { principal.can(it.domain, Access.DIRECT) }
         return if (direct || snapshot.data.household.autoApprove) {
-            val e = store.commit(principal.id, principal.name, summary, changes, now())
+            val e = store.commit(principal.id, principal.name, summary, changes, now(), deviceId = principal.deviceId)
             SubmitResult("applied", changes = described, auditId = e.id, seq = e.seq)
         } else {
             val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now(), baseSeq = store.lastSeq)

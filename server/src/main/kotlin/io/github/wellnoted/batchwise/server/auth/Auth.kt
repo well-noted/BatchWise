@@ -37,12 +37,21 @@ data class TokenRecord(
     val expiresAt: String? = null,
     /** The resource an OAuth token was issued for (`<base>/mcp`). Such a token only works on `/mcp`. */
     val resource: String? = null,
+    /** A signed-in browser (the web app). Its changes are recorded as made on that device, like a phone's. */
+    val browser: Boolean = false,
 ) {
     fun expired(now: java.time.Instant) = expiresAt?.let { !java.time.Instant.parse(it).isAfter(now) } ?: false
 }
 
 /** Who is making a request. */
-data class Principal(val id: String, val name: String, val scopes: Map<Domain, Access>, val admin: Boolean) {
+data class Principal(
+    val id: String,
+    val name: String,
+    val scopes: Map<Domain, Access>,
+    val admin: Boolean,
+    /** Set for a household device that writes through the API (a browser): its changes are audited as that device's, not an assistant's. */
+    val deviceId: String? = null,
+) {
     fun access(d: Domain): Access = scopes[d] ?: Access.NONE
     fun can(d: Domain, a: Access) = access(d).atLeast(a)
 
