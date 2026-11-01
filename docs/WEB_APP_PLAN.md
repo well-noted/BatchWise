@@ -30,6 +30,13 @@ are built (see Progress below). Phase 3 is next.
 - Browsers signed in before this change are recorded as assistants until they sign
   out and back in once (their tokens predate the `browser` flag).
 
+**Added after phase 2, on request: calendar export.**
+
+- Download a week or four as `.ics`, or make a revocable secret feed link that
+  calendar apps keep refreshing, for everyone or one member. Each meal is an event
+  at the usual time for its occasion. See
+  [SERVER.md](SERVER.md#calendar-export) (`Calendar.kt`, `web/CalendarRoutes.kt`).
+
 **Phase 1: serving and sign-in, done.**
 
 - `core` compiles for JavaScript as well (`js(IR)`). 538 JVM and 537 JS core

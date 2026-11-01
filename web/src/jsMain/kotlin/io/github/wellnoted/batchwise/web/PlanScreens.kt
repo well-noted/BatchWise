@@ -43,6 +43,7 @@ private sealed interface PlanDialog {
     data class Add(val date: String, val occasion: String) : PlanDialog
     data class Move(val meal: MealView, val date: String) : PlanDialog
     data object Create : PlanDialog
+    data object Calendar : PlanDialog
 }
 
 /**
@@ -51,7 +52,7 @@ private sealed interface PlanDialog {
  * everything; the rail decides which way round it opens.
  */
 @Composable
-fun PlanScreen(model: PlanModel, household: Household, dayFirst: Boolean) {
+fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, dayFirst: Boolean) {
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<PlanDialog?>(null) }
     LaunchedEffect(Unit) { if (model.week == null) model.load() }
@@ -74,6 +75,7 @@ fun PlanScreen(model: PlanModel, household: Household, dayFirst: Boolean) {
         Button(attrs = { classes("btn", "text"); onClick { scope.launch { model.goToWeek(-1) } }; attr("title", "Previous week") }) { Text("‹ Previous") }
         Button(attrs = { classes("btn", "outlined"); onClick { scope.launch { model.select(model.today) } } }) { Text("Today") }
         Button(attrs = { classes("btn", "text"); onClick { scope.launch { model.goToWeek(1) } }; attr("title", "Next week") }) { Text("Next ›") }
+        Button(attrs = { classes("btn", "outlined"); onClick { dialog = PlanDialog.Calendar } }) { Icon("i-week"); Text("Calendar") }
         Button(attrs = { classes("btn", "tonal"); onClick { dialog = PlanDialog.Create } }) { Icon("i-week"); Text("Create plan") }
     }
     model.error?.let { msg ->
@@ -106,6 +108,7 @@ fun PlanScreen(model: PlanModel, household: Household, dayFirst: Boolean) {
         is PlanDialog.Add -> AddMealDialog(model, household, d.date, d.occasion) { dialog = null }
         is PlanDialog.Move -> MoveMealDialog(model, household, d.meal, d.date) { dialog = null }
         PlanDialog.Create -> CreatePlanDialog(model, household) { dialog = null }
+        PlanDialog.Calendar -> CalendarDialog(model, calendar, household, me) { dialog = null }
         null -> {}
     }
 }
@@ -546,5 +549,103 @@ private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: ()
             }
         }
         model.error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
+    }
+}
+
+/** Download the plan as `.ics`, or make a feed link a calendar app keeps refreshing. */
+@Composable
+private fun CalendarDialog(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var weeks by remember { mutableStateOf(1) }
+    var person by remember { mutableStateOf(me.personId) }
+    var feedName by remember { mutableStateOf("") }
+    var feedPerson by remember { mutableStateOf(me.personId) }
+    var copied by remember { mutableStateOf(false) }
+    val names = household.members().associate { it.id to it.name }
+    LaunchedEffect(Unit) { calendar.load() }
+
+    Dialog("Calendar", onClose) {
+        H3 { Text("Download") }
+        P(attrs = { classes("small", "muted") }) { Text("An .ics file to import into any calendar once. It doesn't update; download again after changing the plan.") }
+        Div(attrs = { classes("row") }) {
+            listOf(1 to "This week", 4 to "4 weeks").forEach { (n, label) ->
+                Button(attrs = { classes("chip"); if (weeks == n) classes("on"); onClick { weeks = n } }) { Text(label) }
+            }
+        }
+        WhoChips(household, person) { person = it }
+        org.jetbrains.compose.web.dom.A(href = CalendarModel.downloadUrl(model.monday, weeks, person), attrs = {
+            classes("btn"); attr("download", "")
+        }) { Text("Download .ics") }
+
+        H3 { Text("Subscribe") }
+        P(attrs = { classes("small", "muted") }) {
+            Text(
+                "A private link your calendar app checks for changes, so the plan stays current there. " +
+                    "It covers two weeks back and six ahead. Anyone with the link can see those meals, so keep it to your own devices, and revoke it here if it leaks. " +
+                    "It works where this page works (your tailnet or home network): Outlook or Apple Calendar on your own computer or phone can use it, Google Calendar can't reach it.",
+            )
+        }
+        calendar.created?.let { f ->
+            Div(attrs = { classes("card", "filled", "stack") }) {
+                P { Text("Your link for " + f.name + ". It's shown only now:") }
+                Input(InputType.Text, attrs = {
+                    attr("readonly", ""); classes("feed-url"); value(f.url.orEmpty())
+                    onClick { e -> (e.target as? org.w3c.dom.HTMLInputElement)?.select() }
+                })
+                Div(attrs = { classes("row") }) {
+                    Button(attrs = {
+                        classes("btn", "tonal")
+                        onClick {
+                            val clip = kotlinx.browser.window.navigator.asDynamic().clipboard
+                            // The clipboard needs https or localhost; on plain http the link is selected for Ctrl+C instead.
+                            if (clip != null && clip.writeText != null) {
+                                clip.writeText(f.url)
+                                copied = true
+                            } else {
+                                (document.querySelector("input.feed-url") as? org.w3c.dom.HTMLInputElement)?.select()
+                            }
+                        }
+                    }) { Text(if (copied) "Copied" else "Copy link") }
+                    Button(attrs = { classes("btn", "text"); onClick { calendar.dismissCreated(); copied = false } }) { Text("Done") }
+                }
+                P(attrs = { classes("small", "muted") }) {
+                    Text("Outlook: Add calendar, then Subscribe from web. Apple Calendar: File, New Calendar Subscription. iPhone: Settings, Calendar, Accounts, Add Subscribed Calendar.")
+                }
+            }
+        }
+        if (calendar.feeds.isNotEmpty()) {
+            Ul(attrs = { classes("list") }) {
+                calendar.feeds.forEach { f ->
+                    Li {
+                        Div(attrs = { classes("grow") }) {
+                            P { Text(f.name) }
+                            P(attrs = { classes("small", "muted") }) { Text((f.personId?.let { names[it] } ?: "Everyone") + " · made on " + f.createdBy + " · " + f.createdAt.take(10)) }
+                        }
+                        Button(attrs = { classes("btn", "text"); onClick { scope.launch { calendar.revoke(f.id) } } }) { Text("Revoke") }
+                    }
+                }
+            }
+        }
+        Div(attrs = { classes("field") }) {
+            Label { Text("New feed name") }
+            Input(InputType.Text, attrs = { attr("placeholder", "e.g. Thomas's meals"); value(feedName); onInput { feedName = it.value } })
+        }
+        WhoChips(household, feedPerson) { feedPerson = it }
+        Button(attrs = {
+            classes("btn")
+            onClick { scope.launch { calendar.create(feedName, feedPerson); feedName = ""; copied = false } }
+        }) { Text("Make a feed link") }
+        calendar.error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
+    }
+}
+
+/** Everyone, or one member. */
+@Composable
+private fun WhoChips(household: Household, chosen: String?, onPick: (String?) -> Unit) {
+    Div(attrs = { classes("row") }) {
+        Button(attrs = { classes("chip"); if (chosen == null) classes("on"); onClick { onPick(null) } }) { Text("Everyone") }
+        household.members().forEach { p ->
+            Button(attrs = { classes("chip"); if (chosen == p.id) classes("on"); onClick { onPick(p.id) } }) { Text(p.name) }
+        }
     }
 }

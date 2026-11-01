@@ -496,6 +496,32 @@ The app checks the server every 5 seconds while its tab is visible
 (`GET /api/sync/head`), so changes made on a phone or by an assistant show up
 without a reload.
 
+### Calendar export
+
+**Week** or **Day > Calendar** puts the meal plan into a calendar app, either for
+everyone or for one member (their meals, with their portions in each event's
+notes). Each planned meal becomes an event at the usual time for its occasion:
+breakfast 08:00, lunch 12:30 and dinner 18:30, with snacks spaced between their
+neighbours in the day template. Times are the household's local time.
+
+- **Download** saves this week or the next four as an `.ics` file to import once
+  (`GET /api/calendar.ics?from=&to=&person=`, signed-in devices only). It doesn't
+  update afterwards.
+- **Subscribe** makes a private feed link
+  (`https://…:8443/calendar/bwf_….ics`) that Outlook or Apple Calendar keeps
+  refreshing. It covers two weeks back to six weeks ahead. A calendar app can't
+  sign in, so **the link itself is the credential**:
+  - It's shown once, and only its hash is stored (`calendar-feeds.json` in the data
+    folder).
+  - Anyone with the link can read those meals. Revoke it in the same dialog if it
+    leaks.
+  - It works only where the web app does (tailnet, LAN, localhost). Funnel never
+    publishes `/calendar`, so Google Calendar, which fetches from Google's servers,
+    can't subscribe.
+  - The link uses the address the browser was on when it was made. Make it from
+    the tailnet address (port 8443) for devices away from home. After the NAS move,
+    make new feeds there.
+
 ### What the browser uses
 
 - `GET /api/days?from=&to=` (at most 31 days): the plan with each person's

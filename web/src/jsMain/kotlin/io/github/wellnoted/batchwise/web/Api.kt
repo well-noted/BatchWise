@@ -68,6 +68,9 @@ private data class LoginRequest(val deviceName: String)
 private data class NewCode(val personId: String? = null)
 
 @Serializable
+private data class NewFeed(val name: String, val personId: String? = null)
+
+@Serializable
 private data class ErrorBody(val error: String)
 
 /**
@@ -108,6 +111,15 @@ class BatchWiseApi(private val transport: Transport) {
 
     /** The plan from [from] to [to], with each person's portion and day totals. */
     suspend fun days(from: String, to: String): PlanDaysView = get("/api/days?from=$from&to=$to", PlanDaysView.serializer())
+
+    suspend fun calendarFeeds(): List<CalendarFeed> = get("/api/calendar/feeds", ListSerializer(CalendarFeed.serializer()))
+
+    suspend fun createCalendarFeed(name: String, personId: String?): CalendarFeed =
+        send("POST", "/api/calendar/feeds", WebJson.encodeToString(NewFeed.serializer(), NewFeed(name, personId)), CalendarFeed.serializer())
+
+    suspend fun revokeCalendarFeed(id: String) {
+        send("DELETE", "/api/calendar/feeds/${enc(id)}", null, JsonObject.serializer())
+    }
 
     /** Runs one of the server's tools (the ones agents use over MCP) and returns its result. */
     suspend fun tool(name: String, arguments: JsonObject): JsonElement =

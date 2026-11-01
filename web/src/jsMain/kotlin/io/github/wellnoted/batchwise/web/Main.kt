@@ -95,6 +95,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
     val scope = rememberCoroutineScope()
     val overview = remember { OverviewModel(api) }
     val plan = remember { PlanModel(api, me.today) }
+    val calendar = remember { CalendarModel(api) }
     var pending by remember { mutableStateOf(0) }
 
     // Live updates: when a phone or an assistant changes something, reload what's on screen.
@@ -143,7 +144,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             when {
                 router.place == Place.Home -> HomeScreen(api, me, overview)
                 (router.place == Place.Day || router.place == Place.Week) && household != null ->
-                    PlanScreen(plan, household, dayFirst = router.place == Place.Day)
+                    PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day)
                 router.place == Place.Day || router.place == Place.Week -> P(attrs = { classes("muted") }) { Text("Loading…") }
                 else -> ComingSoon(router.place)
             }
