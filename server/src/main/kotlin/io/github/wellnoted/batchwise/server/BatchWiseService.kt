@@ -558,7 +558,7 @@ class BatchWiseService(
                     ". Undo those first, or pass force=true.",
             )
         }
-        val e = store.commit(principal.id, principal.name, "Undo: ${event.summary}", event.inverse, now(), undoOf = auditId)
+        val e = store.commit(principal.id, principal.name, "Undo: ${event.summary}", event.inverse, now(), undoOf = auditId, deviceId = principal.deviceId)
         return SubmitResult("applied", changes = e.changes, auditId = e.id, seq = e.seq)
     }
 

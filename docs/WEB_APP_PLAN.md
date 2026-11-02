@@ -1,9 +1,48 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 5
-are built (see Progress below). Phase 6 (proposals and history) is next.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 6
+are built (see Progress below). Phase 7 (the rest) is next.
 
 ## Progress
+
+**Phase 6: inbox, proposals and history, done.**
+
+- **Inbox** (new place in the rail, with an unread badge): what the kitchen needs
+  from someone, in the phone's order. Each notice has its own actions:
+  - **Thaw tonight:** "Take it out" moves it, or the count it needs, to the fridge
+    (`move_inventory`). One that's too late to thaw in time is marked.
+  - **Batches** that need attention, and **prep** to start ahead of a meal (beans,
+    when the household cooks its own).
+  - **Quick checks:** "Still have it" or "It's gone".
+  - **Proposals** waiting for approval, with **Review**.
+  - **Name this:** things with no food yet.
+
+  A notice goes away for everyone once someone deals with it. Read marks are kept in
+  this browser (`localStorage`), as each phone keeps its own. The phone's "your
+  calories may be set too low" notice isn't here: it's per person and comes with
+  phase 7's profiles.
+- **Proposals:** Waiting and Decided. Each card shows who asked, when, and every
+  change it makes.
+  - **Approve** or **Reject**. When someone edited the same records after it was
+    proposed, approving says what changed and offers **Approve anyway**.
+  - A decided one can be **reopened**: an approved one is undone first.
+  - The proposal opened from the Inbox comes first and is outlined.
+  - The rail's badge counts what's waiting.
+- **History:** every change, newest first, with who made it, when, and its change
+  lines.
+  - Filter to the assistants' changes (direct ones and approved proposals), or by
+    text.
+  - **Undo** any change that can be. When later changes touched the same records,
+    it names them and offers **Undo anyway**.
+  - Undone changes are struck through. **Show older changes** loads 100 more.
+- **Server:**
+  - `GET /api/inbox` (household devices) builds the notices from the same rules the
+    tools use: `thaw_plan`, `process_attention`, `upcoming_prep`, `inventory_check`,
+    the waiting proposals, and unlinked items.
+  - An undo made from a browser is now recorded as that browser's, like its other
+    changes.
+- **Live:** the Inbox and both badges follow the 5-second poll. Proposals and
+  History reload when something changes while they're open.
 
 **Phase 5: shopping, done.**
 

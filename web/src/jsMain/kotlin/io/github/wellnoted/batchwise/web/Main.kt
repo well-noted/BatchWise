@@ -57,6 +57,7 @@ enum class Place(val path: String, val label: String, val icon: String, val phas
     Recipes("recipes", "Recipes", "i-recipes", 3),
     Shopping("shopping", "Shopping", "i-shopping", 5),
     Kitchen("kitchen", "Kitchen", "i-kitchen", 4),
+    Inbox("inbox", "Inbox", "i-inbox", 6, primary = false),
     Proposals("proposals", "Proposals", "i-proposals", 6, primary = false),
     History("history", "History", "i-history", 6, primary = false),
     Settings("settings", "Settings", "i-settings", 7, primary = false),
@@ -106,6 +107,9 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
     val calendar = remember { CalendarModel(api) }
     val kitchen = remember { KitchenModel(api) }
     val shopping = remember { ShoppingModel(api, me.today) }
+    val inbox = remember { InboxModel(api) }
+    val proposals = remember { ProposalsModel(api) }
+    val history = remember { HistoryModel(api) }
     var pending by remember { mutableStateOf(0) }
 
     // Live updates: when a phone or an assistant changes something, reload what's on screen.
@@ -113,9 +117,13 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
         try {
             overview.load(me.today)
             pending = overview.overview?.pendingProposals ?: 0
+            inbox.load()
             LiveUpdates(api, me.lastSeq, pending).run(visible = { document.asDynamic().visibilityState == "visible" }) { head ->
                 pending = head.pendingProposals
                 overview.load(me.today)
+                inbox.load()
+                if (router.place == Place.Proposals && proposals.proposals != null) proposals.load()
+                if (router.place == Place.History && history.events != null) history.load()
                 if (plan.week != null && plan.touchedBy(head.keys, head.truncated)) plan.load()
                 if (router.place == Place.Shopping && shopping.list != null) shopping.load()
                 if (router.place == Place.Kitchen && (head.truncated || head.keys.any { it.startsWith("inventory") || it.startsWith("item") })) kitchen.load()
@@ -137,7 +145,12 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 }) {
                     Span(attrs = { classes("pill") }) {
                         Icon(p.icon)
-                        if (p == Place.Proposals && pending > 0) Span(attrs = { classes("badge") }) { Text(pending.toString()) }
+                        val count = when (p) {
+                            Place.Proposals -> pending
+                            Place.Inbox -> inbox.unread
+                            else -> 0
+                        }
+                        if (count > 0) Span(attrs = { classes("badge") }) { Text(count.toString()) }
                     }
                     Text(p.label)
                 }
@@ -154,12 +167,15 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
         Main(attrs = { classes("content") }) {
             val household = overview.household
             when {
-                router.place == Place.Home -> HomeScreen(api, me, overview)
+                router.place == Place.Home -> HomeScreen(api, me, overview, router)
                 (router.place == Place.Day || router.place == Place.Week) && household != null ->
                     PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day)
                 router.place == Place.Recipes && household != null -> RecipesScreen(api, router, household, me)
                 router.place == Place.Kitchen -> KitchenScreen(kitchen, router)
                 router.place == Place.Shopping && household != null -> ShoppingScreen(shopping, household)
+                router.place == Place.Inbox -> InboxScreen(inbox, router)
+                router.place == Place.Proposals -> ProposalsScreen(proposals, router)
+                router.place == Place.History -> HistoryScreen(history)
                 // These need the household, which arrives a moment after sign-in.
                 router.place in setOf(Place.Day, Place.Week, Place.Recipes, Place.Shopping) -> P(attrs = { classes("muted") }) { Text("Loading…") }
                 else -> ComingSoon(router.place)
@@ -179,7 +195,7 @@ private fun ComingSoon(p: Place) {
 // ---- Home: the household at a glance ----
 
 @Composable
-private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel) {
+private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, router: Router) {
     val o = model.overview
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
@@ -234,7 +250,9 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel) {
         Div(attrs = { classes("card", "filled") }) {
             H3 { Text("Waiting for approval") }
             P(attrs = { classes("stat") }) { Text(o.pendingProposals.toString()) }
-            P(attrs = { classes("muted", "small") }) { Text("Approve them on the phone until phase 6 brings Proposals here.") }
+            if (o.pendingProposals > 0) Div(attrs = { classes("row") }) {
+                Button(attrs = { classes("btn", "tonal"); onClick { router.go(Place.Proposals) } }) { Text("Review") }
+            }
         }
         SignInAnotherBrowser(api, o)
     }

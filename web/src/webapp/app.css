@@ -332,3 +332,14 @@ a.btn { align-self: flex-start; }
 .shop-line.done p:first-child { text-decoration: line-through; opacity: 0.6; }
 textarea.as-text { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 0.8125rem; padding: 12px; border-radius: var(--shape-s);
   border: 1px solid var(--outline-variant); background: var(--surface); color: var(--on-surface); }
+
+/* Inbox, Proposals, History */
+.notice, .event { display: flex; gap: 12px; align-items: flex-start; }
+.notice > .chip { flex: none; }
+.notice.unread p:first-child { font-weight: 600; }
+.notice.unread { border-left: 3px solid var(--primary); padding-left: 9px; }
+.notice.urgent > .chip { background: var(--error-container); color: var(--on-error-container); }
+.proposal.highlight { outline: 2px solid var(--primary); }
+.changes { margin: 0; padding-left: 20px; font-size: 0.875rem; color: var(--on-surface-variant); }
+.changes li { margin: 2px 0; }
+.event.undone > .grow > .row > p { text-decoration: line-through; color: var(--on-surface-variant); }

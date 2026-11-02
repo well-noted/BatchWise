@@ -144,7 +144,15 @@ class BatchWiseApi(private val transport: Transport) {
         send("DELETE", "/api/recipes/${enc(id)}/photo", null, JsonObject.serializer())
     }
 
-    suspend fun calendarFeeds(): List<CalendarFeed> = get("/api/calendar/feeds", ListSerializer(CalendarFeed.serializer()))
+    suspend fun inbox(): List<InboxNotice> = get("/api/inbox", ListSerializer(InboxNotice.serializer()))
+
+    /** Proposals, with [status] pending, approved or rejected; null for all of them. */
+    suspend fun proposals(status: String?): List<io.github.wellnoted.batchwise.core.state.ProposalView> =
+        get("/api/proposals" + (status?.let { "?status=$it" } ?: ""), ListSerializer(io.github.wellnoted.batchwise.core.state.ProposalView.serializer()))
+
+    suspend fun audit(limit: Int): List<AuditView> = get("/api/audit?limit=$limit", ListSerializer(AuditView.serializer()))
+
+    suspend fun calendarFeeds():List<CalendarFeed> = get("/api/calendar/feeds", ListSerializer(CalendarFeed.serializer()))
 
     suspend fun createCalendarFeed(name: String, personId: String?): CalendarFeed =
         send("POST", "/api/calendar/feeds", WebJson.encodeToString(NewFeed.serializer(), NewFeed(name, personId)), CalendarFeed.serializer())

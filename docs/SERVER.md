@@ -540,6 +540,14 @@ neighbours in the day template. Times are the household's local time.
   pointer. Phones keep using `/api/images` and sync.
 - `POST`/`DELETE /api/inventory/{id}/photo` do the same for an inventory item's
   own photo (`item:<id>`).
+- `GET /api/inbox` (household devices): the notices the browser's Inbox shows, in
+  the phone's order. Kinds are `thaw`, `batch`, `prep`, `check`, `proposal` and
+  `name`, each with a stable `id` that changes when the situation does. It uses the
+  same rules as `thaw_plan`, `process_attention`, `upcoming_prep` and
+  `inventory_check`. Read marks stay in the browser.
+- Proposals and History use the existing `/api/proposals…` and `/api/audit…`
+  routes. A `409` from approve or undo means something changed since; the browser
+  shows what changed and lets the person go ahead anyway with `?force=true`.
 
 ## Connect an agent
 

@@ -14,6 +14,8 @@ import io.github.wellnoted.batchwise.server.adjustInventory
 import io.github.wellnoted.batchwise.server.answerDecisions
 import io.github.wellnoted.batchwise.server.cook
 import io.github.wellnoted.batchwise.server.cookable
+import io.github.wellnoted.batchwise.server.InboxNotice
+import io.github.wellnoted.batchwise.server.inbox
 import io.github.wellnoted.batchwise.server.expiringSoon
 import io.github.wellnoted.batchwise.server.inventoryCheck
 import io.github.wellnoted.batchwise.server.inventoryView
@@ -961,6 +963,10 @@ fun Application.batchWiseModule(
             }
             post("/proposals/{id}/reopen") {
                 call.respondJson(HttpStatusCode.OK, service.reopen(call.principal, call.parameters["id"]!!))
+            }
+            get("/inbox") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, service.inbox(call.principal), ListSerializer(InboxNotice.serializer()))
             }
             get("/audit") {
                 requireAdmin(call.principal)
