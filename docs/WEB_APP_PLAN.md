@@ -24,7 +24,9 @@ which need Android changes.
     the time zone (with "use this browser's"), and household dislikes.
   - **Stores and categories:** add, rename and remove stores, and make one the
     default. Rename a category, change its emoji, reorder it, hide a built-in one,
-    and add or remove your own.
+    and add or remove your own. When foods are routed to a store id that isn't
+    in the list (the real data had `hmart` and `mekong` routes with no store), it
+    says so and offers to add it back under that id with a name.
   - **Products:** foods with no product at the store they're bought from, most
     planned first. **Find** searches Walmart or Kroger with price and unit price, and
     **Use this** maps it (`map_product`). **Always at home** marks it never bought.
