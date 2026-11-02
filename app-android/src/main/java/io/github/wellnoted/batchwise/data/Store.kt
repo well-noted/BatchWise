@@ -667,12 +667,34 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun resetCartPush(providerId: String, listKey: String) = write { q.deleteCartPush(providerId, listKey) }
 
-    // ---- Personal touches (device-local; TODO(core): Changes so they sync) ----
+    // ---- Personal touches (avatars sync on the person; the rest is device-local, TODO(core): Changes so they sync) ----
 
-    /** Emoji per person id. Falls back to [defaultAvatar]. */
-    fun avatars(): Map<String, String> = q.avatars().executeAsList().associate { it.person_id to it.emoji }
+    /**
+     * Emoji per person id: the pick saved on the household ([Person.avatar]), else one
+     * picked on this phone before picks synced. Falls back to [PlanView.defaultAvatar].
+     */
+    fun avatars(): Map<String, String> =
+        localAvatars() + household()?.people.orEmpty().mapNotNull { p -> p.avatar?.let { p.id to it } }
 
+    /** Picks kept on this phone by builds before picks synced. */
+    private fun localAvatars(): Map<String, String> = q.avatars().executeAsList().associate { it.person_id to it.emoji }
+
+    /** Keeps a pick on this phone only, as earlier builds did. */
     fun setAvatar(personId: String, emoji: String) = write { q.setAvatar(personId, emoji) }
+
+    /**
+     * Earlier builds kept avatar picks on the phone only. Saves each one on its person,
+     * once, for anyone who hasn't a pick on the household yet. Run against an up-to-date
+     * household (after a sync, when sync is set up), since each change is the whole person.
+     */
+    fun migrateLocalAvatars() {
+        if (meta(META_AVATARS_SHARED) == "1") return
+        val h = household() ?: return
+        val local = localAvatars()
+        val changes = h.people.filter { it.avatar == null && it.id in local }.map { Change.UpsertPerson(it.copy(avatar = local.getValue(it.id))) }
+        if (changes.isNotEmpty()) commit("Share avatars picked on this phone", changes)
+        setMeta(META_AVATARS_SHARED, "1")
+    }
 
     fun favorites(): Set<String> = q.favorites().executeAsList().toSet()
 
@@ -738,6 +760,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         private val KEYS = ListSerializer(String.serializer())
         private val ADDS = ListSerializer(Double.serializer())
         private const val META_EATEN_SHARED = "eaten_shared"
+        private const val META_AVATARS_SHARED = "avatars_shared"
 
         /** Meta key prefixes for server photos: the pointer from the server, and what this phone downloaded. */
         private const val PHOTO_SERVER = "photo-server:"

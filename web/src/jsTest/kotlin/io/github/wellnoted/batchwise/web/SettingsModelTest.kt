@@ -4,6 +4,7 @@ import io.github.wellnoted.batchwise.core.food.DietRule
 import io.github.wellnoted.batchwise.core.food.Severity
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.Schedule
+import io.github.wellnoted.batchwise.core.people.Avatars
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.state.Change
 import kotlinx.coroutines.test.runTest
@@ -72,6 +73,29 @@ class SettingsModelTest {
         model.savePerson(thomas.copy(templateId = "two-meals"))
         assertIs<Change.SetSchedule>(s.lastChanges().second.single())
         assertFalse(PersonDraft(null, name = "x", kcal = "").valid)
+    }
+
+    @Test
+    fun aPickedAvatarSavesOnThePerson() = runTest {
+        val s = server()
+        val model = SettingsModel(BatchWiseApi(s))
+        model.load()
+        // Someone new gets the first emoji nobody has, saved so every device shows it.
+        val ada = PersonDraft(null, name = "Ada", kcal = "1900")
+        val firstFree = Avatars.CHOICES.first { e -> household.people.none { Avatars.of(household, it.id) == e } }
+        assertEquals(firstFree, ada.shownAvatar(household))
+        model.savePerson(ada)
+        assertEquals(firstFree, assertIs<Change.UpsertPerson>(s.lastChanges().second.single()).person.avatar)
+
+        // An existing person shows their default until they pick, and only a pick is sent.
+        val thomas = PersonDraft.of(household.person("thomas")!!, household)
+        assertNull(thomas.avatar)
+        assertEquals(Avatars.default(household, "thomas"), thomas.shownAvatar(household))
+        model.savePerson(thomas.copy(avatar = "🦖"))
+        val saved = assertIs<Change.UpsertPerson>(s.lastChanges().second.single()).person
+        assertEquals("🦖", saved.avatar)
+        assertEquals(household.person("thomas")!!.copy(avatar = "🦖"), saved)
+        assertEquals("🦖", PersonDraft.of(saved, household).shownAvatar(household))
     }
 
     @Test

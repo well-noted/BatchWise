@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
 import io.github.wellnoted.batchwise.core.household.WaterSettings
 import io.github.wellnoted.batchwise.core.inventory.CategoryList
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
+import io.github.wellnoted.batchwise.core.people.Avatars
 import io.github.wellnoted.batchwise.core.people.Body
 import io.github.wellnoted.batchwise.core.people.Goal
 import io.github.wellnoted.batchwise.core.people.Person
@@ -75,7 +76,7 @@ enum class SettingsTab(val path: String, val label: String) {
 /**
  * One person's settings being edited, as the phone's person screen has them:
  * calories (typed, or worked out from the body), macro profile, plan type,
- * allergies and diets, calorie balancing and water.
+ * allergies and diets, calorie balancing and water, and avatar.
  */
 data class PersonDraft(
     val id: String?,
@@ -90,6 +91,8 @@ data class PersonDraft(
     val child: Boolean = false,
     val balancing: BalanceSettings = BalanceSettings(),
     val water: WaterSettings = WaterSettings(),
+    /** Their picked emoji; null shows their default ([shownAvatar]). */
+    val avatar: String? = null,
 ) {
     val valid: Boolean get() = name.isNotBlank() && (kcal.toDoubleOrNull() ?: 0.0) > 0
 
@@ -97,6 +100,14 @@ data class PersonDraft(
 
     fun toggle(rule: DietRule, severity: Severity) =
         copy(restrictions = if (has(rule)) restrictions.filterNot { it.rule.id == rule.id } else restrictions + Restriction(rule, severity))
+
+    /**
+     * The emoji they're shown as: their pick, else their default, or for someone new
+     * the first choice nobody in [h] has, as the phone picks.
+     */
+    fun shownAvatar(h: Household): String = avatar
+        ?: id?.let { Avatars.default(h, it) }
+        ?: Avatars.CHOICES.first { e -> h.people.none { Avatars.of(h, it.id) == e } }
 
     /** The changes that save it: the person, and their plan type when it changed. */
     fun changes(h: Household): List<Change> {
@@ -106,6 +117,7 @@ data class PersonDraft(
         val person = (existing ?: Person(personId, name.trim(), kind, kcalOverride = kcal.toDouble())).copy(
             name = name.trim(), kind = kind, kcalOverride = kcal.toDouble(), body = body, goal = goal, macroProfile = profile,
             restrictions = restrictions, child = child, balancing = balancing.normalized(), water = water.normalized(),
+            avatar = if (existing == null) shownAvatar(h) else avatar,
         )
         val schedule = (h.schedules[personId] ?: Schedule()).copy(defaultTemplateId = templateId)
         return listOfNotNull(
@@ -117,7 +129,7 @@ data class PersonDraft(
     companion object {
         fun of(p: Person, h: Household) = PersonDraft(
             p.id, p.name, p.kind, (p.kcalOverride ?: p.dailyKcal()).roundToInt().toString(), p.body, p.goal, p.macroProfile.id,
-            (h.schedules[p.id] ?: Schedule()).defaultTemplateId, p.restrictions, p.child, p.balancing, p.water,
+            (h.schedules[p.id] ?: Schedule()).defaultTemplateId, p.restrictions, p.child, p.balancing, p.water, p.avatar,
         )
 
         /** An id from the name, unused in [h], as the phone makes them. */

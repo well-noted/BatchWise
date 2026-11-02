@@ -65,6 +65,9 @@ class AppContainer(context: Context) {
             runCatching { io.github.wellnoted.batchwise.data.Stores.migrateLocalNames(store) }
             // Dislikes kept on this phone in earlier builds become household data.
             runCatching { io.github.wellnoted.batchwise.data.PlanGenerator.migrateLocalDislikes(store) }
+            // Avatars picked on this phone in earlier builds go on their people. With sync set up,
+            // that waits for a sync, so each person is saved from the household as it is now.
+            if (!syncConfigured()) runCatching { store.migrateLocalAvatars() }
         }.start()
         io.github.wellnoted.batchwise.data.ThawWorker.schedule(app)
         if (syncConfigured()) {

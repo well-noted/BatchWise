@@ -76,6 +76,9 @@ data class Person(
     /** Water tracking: on, with a goal and two containers ([WaterSettings]). Left out of the JSON while it's the default. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val water: WaterSettings = WaterSettings(),
+    /** The emoji they picked ([Avatars.CHOICES]), the same on every device; null until they pick. Left out of the JSON while null. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val avatar: String? = null,
 ) {
     init {
         require(body != null || kcalOverride != null) { "person needs a body or an explicit kcal target" }

@@ -100,7 +100,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
         Ul(attrs = { classes("list") }) {
             people.forEach { p ->
                 Li {
-                    Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.default(h, p.id)) }
+                    Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.of(h, p.id)) }
                     Div(attrs = { classes("grow") }) {
                         P {
                             Text(p.name)
@@ -140,6 +140,16 @@ private fun PersonDialog(model: SettingsModel, h: Household, start: PersonDraft,
     var d by remember { mutableStateOf(start) }
     var workingOut by remember { mutableStateOf(false) }
     Dialog(if (start.id == null) "Add a person" else "Edit ${start.name}", onClose) {
+        val shown = d.shownAvatar(h)
+        Div(attrs = { classes("row"); attr("role", "group"); attr("aria-label", "Avatar") }) {
+            io.github.wellnoted.batchwise.core.people.Avatars.CHOICES.forEach { e ->
+                Button(attrs = {
+                    classes("chip", "avatar-choice"); if (e == shown) classes("on")
+                    attr("aria-pressed", (e == shown).toString())
+                    onClick { d = d.copy(avatar = e) }
+                }) { Text(e) }
+            }
+        }
         Div(attrs = { classes("field") }) {
             Label(forId = "p-name") { Text("Name") }
             Input(InputType.Text, attrs = { id("p-name"); value(d.name); onInput { d = d.copy(name = it.value) } })

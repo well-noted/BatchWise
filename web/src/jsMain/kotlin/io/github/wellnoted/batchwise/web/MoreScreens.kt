@@ -112,7 +112,7 @@ fun WaterSection(model: WaterModel, household: Household, date: String) {
             val pct = if (w.goalMl > 0) (w.totalMl.toDouble() / w.goalMl * 100).coerceIn(0.0, 100.0) else 0.0
             Div(attrs = { classes("person-day") }) {
                 Div(attrs = { classes("row") }) {
-                    Span(attrs = { classes("avatar", "small-avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.default(household, p.id)) }
+                    Span(attrs = { classes("avatar", "small-avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.of(household, p.id)) }
                     Span(attrs = { classes("grow") }) { Text(p.name) }
                 }
                 Div(attrs = { classes("bar", "water") }) { Div(attrs = { classes("fill"); style { property("width", "$pct%") } }) }

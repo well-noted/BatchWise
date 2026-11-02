@@ -91,12 +91,11 @@ fun PersonEditor(personId: String?, sections: Set<PersonSection> = PersonSection
     val imperial by rememberQuery { WeightUnits.of(store) == WeightUnits.OUNCES }
     var template by remember(existing) { mutableStateOf(existing?.let { (h.schedules[it.id] ?: Schedule()).defaultTemplateId } ?: DayTemplate.STANDARD.id) }
     val restrictions = remember(existing) { mutableStateListOf<Restriction>().apply { addAll(existing?.restrictions.orEmpty()) } }
-    var avatar by remember(existing) {
-        mutableStateOf(
-            existing?.let { avatars[it.id] ?: PlanView.defaultAvatar(h, it.id) }
-                ?: PlanView.AVATAR_CHOICES.first { e -> h.people.none { (avatars[it.id] ?: PlanView.defaultAvatar(h, it.id)) == e } },
-        )
+    val shownAvatar = remember(existing) {
+        existing?.let { avatars[it.id] ?: PlanView.defaultAvatar(h, it.id) }
+            ?: PlanView.AVATAR_CHOICES.first { e -> h.people.none { (avatars[it.id] ?: PlanView.defaultAvatar(h, it.id)) == e } }
     }
+    var avatar by remember(existing) { mutableStateOf(shownAvatar) }
 
     run {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -157,13 +156,14 @@ fun PersonEditor(personId: String?, sections: Set<PersonSection> = PersonSection
                         val id = existing?.id ?: newId(name.trim(), h)
                         withContext(Dispatchers.IO) {
                             val person = (existing ?: Person(id, name.trim(), PersonKind.MEMBER, kcalOverride = kcal.toDouble()))
-                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal)
+                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal,
+                                    // Saved on the person so every device shows it. Left alone when it wasn't changed, so a default stays a default.
+                                    avatar = if (existing != null && avatar == shownAvatar) existing.avatar else avatar)
                             val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
                             val changes = listOfNotNull(
                                 Change.UpsertPerson(person).takeIf { person != existing },
                                 Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
                             )
-                            c.store.setAvatar(id, avatar)
                             c.store.commit(if (existing == null) "Add ${person.name}" else "Edit ${person.name}", changes)
                         }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
                         onSaved(id)

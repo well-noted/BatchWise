@@ -130,6 +130,32 @@ class StoreTest {
     }
 
     @Test
+    fun avatarsPickedOnThisPhoneMoveOntoTheirPeopleOnce() {
+        val s = memoryStore()
+        val thomas = Person("thomas", "Thomas", kcalOverride = 2200.0)
+        val ande = Person("ande", "Ande", kcalOverride = 1800.0, avatar = "🦄")
+        s.commit("People", listOf(Change.UpsertPerson(thomas), Change.UpsertPerson(ande), Change.UpsertPerson(Person("guest", "Guest", kcalOverride = 2000.0))))
+        // An earlier build kept picks here; Ande's synced pick wins over the old local one.
+        s.setAvatar("thomas", "🦖")
+        s.setAvatar("ande", "🐙")
+        assertEquals(mapOf("thomas" to "🦖", "ande" to "🦄"), s.avatars())
+
+        s.migrateLocalAvatars()
+        val batch = s.recentChanges(1).single()
+        assertEquals("Share avatars picked on this phone", batch.summary)
+        assertEquals(listOf<Change>(Change.UpsertPerson(thomas.copy(avatar = "🦖"))), s.loggedChanges(batch.localId))
+        assertEquals("🦖", s.household()!!.person("thomas")!!.avatar)
+        assertEquals("🦄", s.household()!!.person("ande")!!.avatar)
+        assertNull(s.household()!!.person("guest")!!.avatar)
+
+        // Once: a later pick made elsewhere isn't overwritten by the old local one.
+        s.commit("Edit Thomas", listOf(Change.UpsertPerson(thomas.copy(avatar = "🐧"))))
+        s.migrateLocalAvatars()
+        assertEquals("Edit Thomas", s.recentChanges(1).single().summary)
+        assertEquals("🐧", s.avatars()["thomas"])
+    }
+
+    @Test
     fun deviceBookkeepingIsNotLogged() {
         val s = memoryStore()
         s.setChecked("2026-10-19..2026-10-25", "usda:1", true)

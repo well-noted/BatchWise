@@ -240,7 +240,7 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
             Ul(attrs = { classes("list") }) {
                 o.household.people.filter { it.kind.name == "MEMBER" }.forEach { p ->
                     Li {
-                        Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(Avatars.default(o.household, p.id)) }
+                        Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(Avatars.of(o.household, p.id)) }
                         Text(p.name)
                         if (p.id == me.personId) Span(attrs = { classes("chip", "on") }) { Text("You") }
                     }

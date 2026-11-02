@@ -2,8 +2,8 @@
 
 Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 7
 are built (see Progress below). What's left is the work section 12 moves to
-separate sessions: the shared household shopping list, and favourites and avatars,
-which need Android changes.
+separate sessions: the shared household shopping list, and favourites, which
+need Android changes. Avatars are synced (section 12).
 
 ## Progress
 
@@ -336,7 +336,8 @@ adds.
 | Barcode lookup | `GET /api/barcode/{code}`, typed by hand (no camera scanning) | none |
 | **Sync screen** | Not needed: the web app is always online. A small status line shows "up to date" or the last error. | none |
 | Display, appearance, accessibility, colour schemes | Per browser: light/dark from the system, text size, saved in `localStorage` | none |
-| Favourites, avatars | Phone-only today. Phase 7 shows them per browser, or leaves them out (your call at review) | Sharing them needs a synced record and an Android change |
+| Favourites | Phone-only today. Phase 7 shows them per browser, or leaves them out (your call at review) | Sharing them needs a synced record and an Android change |
+| Avatars | Synced on the person (section 12): shown everywhere, picked in a person's dialog | Done |
 | Set-up wizard, connect to server | Not needed: the household already exists, and signing in replaces "connect" | none |
 | Kitchen timers, voice, speak button | Not planned. Timers are possible later. | none |
 
@@ -644,7 +645,8 @@ for you to try it.
 3. **Favourites and avatars follow the profile.** They're on when the browser
    is signed in as a household member with a profile, and off when it's only
    authorised for the household. That makes them per-person synced data, not
-   per-device data (section 12).
+   per-device data (section 12). Avatars later became household-wide, shown in
+   every session (section 12).
 4. **Shopping:** one shared household list, plus optional private lists for
    individual profiles (section 12). The Android side of that is its own piece
    of work, in separate sessions.
@@ -664,17 +666,26 @@ accounts yet:
   features (favourites, avatar, my list) for a profile session. A code from
   `pair --browser --person Thomas` makes a profile session. One from
   `pair --browser` alone makes a household session.
-- **Per-person data on the server.** Favourites and avatars become fields
-  synced per person (new `Change` kinds such as `set_favorite` and `set_avatar`,
-  keyed `person:<id>`), so the phone and the browser of the same person agree.
-  The phone keeps its local copies as a cache and migrates them up once.
+- **Per-person data on the server.** Favourites become fields synced per
+  person (a new `Change` kind such as `set_favorite`, keyed `person:<id>`), so
+  the phone and the browser of the same person agree. The phone keeps its local
+  copies as a cache and migrates them up once.
+- **Avatars are synced (done).** They turned out to be household-wide rather
+  than per-profile: anyone editing a person can pick their emoji, as with the
+  rest of the person. The pick is `Person.avatar` (left out of the JSON while
+  null, so older apps see no change), saved with `Change.UpsertPerson`, and
+  everyone without one shows `Avatars.default`. The phone reads the pick, falls
+  back to its old local `avatar` table and then the default, and once moves its
+  local picks onto their people (after a sync, so each person is saved from the
+  household as it is). The browser shows `Avatars.of` everywhere and offers the
+  picker in the person dialog, for household and profile sessions alike.
 - **Shopping lists.** The household list is the one that's shared: check-offs
   become synced records (`set_list_check` keyed by list and item) instead of
   `Store.setChecked`'s phone-only rows. A **private list** is the same shape
   with an `ownerPersonId`: extras and check-offs with an owner only show for
   that person's sessions. Server routes take an optional `list=household|mine`.
-- **Order of work.** The Android changes (pushing check-offs, favourites and
-  avatars, and showing private lists) go in separate sessions with their own
+- **Order of work.** The Android changes (pushing check-offs and favourites,
+  and showing private lists) go in separate sessions with their own
   branches. The web app shows each feature once its server side exists. Until
   then, check-offs are kept per browser and say so on screen. Accounts with
   their own sign-in, and members without profiles, are prepared for (the

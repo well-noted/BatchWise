@@ -372,3 +372,4 @@ textarea:focus, .row > input:focus, .list input:focus { outline: none; border-co
 .person-day .row > .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { font-size: 1.25rem; }
 .small-avatar { font-size: 1rem; }
+.avatar-choice { font-size: 1.25rem; padding: 0 8px; }

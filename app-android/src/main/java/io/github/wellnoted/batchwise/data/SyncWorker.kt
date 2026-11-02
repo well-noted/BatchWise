@@ -24,6 +24,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             SyncReport(java.time.Instant.now().toString(), error = it.message ?: it::class.simpleName)
         }
         store.setMeta(SyncClient.META_REPORT, AppJson.encodeToString(SyncReport.serializer(), report))
+        // Up to date with the household now: avatars picked on this phone in earlier builds can go on their people.
+        if (report.error == null) runCatching { store.migrateLocalAvatars() }
         // Photos still to come (a big library takes several runs): come back for them.
         if (report.error == null && SyncClient.photosLeft(store) > 0 && runAttemptCount < 5) soon(applicationContext, 60)
         // Network trouble is retried with backoff. Anything else (a bad token, say) waits for the user.
