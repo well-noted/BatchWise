@@ -43,6 +43,8 @@ data class ShoppingListView(
         val extraIds: List<String> = emptyList(),
         /** What's at home that didn't cover it: "1 opened at home", "running low at home". */
         val atHome: List<String> = emptyList(),
+        /** The food it is, for routing it to another store or home. Null when the name isn't matched to a food. */
+        val foodId: String? = null,
     )
 
     companion object {
@@ -51,7 +53,7 @@ data class ShoppingListView(
                 sections.mapValues { (_, items) ->
                     items.map { i ->
                         Line(
-                            key = i.key, name = i.name,
+                            key = i.key, name = i.name, foodId = i.foodId,
                             need = i.needed?.let(AmountFormat::format),
                             neededGrams = i.neededGrams,
                             buy = i.product?.let { p -> "${i.packages ?: 1} × ${p.name}" },

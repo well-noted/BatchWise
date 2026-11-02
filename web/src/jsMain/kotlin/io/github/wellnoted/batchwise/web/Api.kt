@@ -115,6 +115,8 @@ class BatchWiseApi(private val transport: Transport) {
     /** The plan from [from] to [to], with each person's portion and day totals. */
     suspend fun days(from: String, to: String): PlanDaysView = get("/api/days?from=$from&to=$to", PlanDaysView.serializer())
 
+    suspend fun shoppingList(from: String, to: String): ShoppingList = get("/api/shopping-list?from=$from&to=$to", ShoppingList.serializer())
+
     suspend fun areas(): List<AreaView> = get("/api/areas", ListSerializer(AreaView.serializer()))
 
     /** The kitchen, soonest use-by first; [within] keeps what should be used within that many days. */

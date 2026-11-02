@@ -1,9 +1,36 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 4
-are built (see Progress below). Phase 5 (shopping) is next.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 5
+are built (see Progress below). Phase 6 (proposals and history) is next.
 
 ## Progress
+
+**Phase 5: shopping, done.**
+
+- **Shopping:** the list for a week (previous or next, or any dates), built by the
+  server from the plan and what's at home. Each store is a column of sections, so a
+  desk screen shows it all at once. Each line has:
+  - what to buy, or the amount needed
+  - what's at home that didn't cover it
+  - a "check the pantry first" flag
+  - "Buy at…" another store, "the usual store", or "have at home, don't buy"
+    (`route_food`)
+- **Check-offs** are kept per browser and per date range, as decided (section 11):
+  `localStorage`, falling back to memory in a private window. The screen says so.
+  Sharing them is the separate household-list work in section 12.
+- **Put away N checked** puts the checked lines into the kitchen in one change and
+  unchecks them. **Add an item** (extras) and ✕ to take one off. **As text** to copy.
+- **Walmart cart:** links that add only what wasn't sent for these days already.
+  **Kroger cart:** added through the server, with "Connect Kroger" when it isn't
+  signed in. These use the same tools as the agents, so the server remembers what
+  was sent.
+- **Server:** list lines now carry `foodId`, so they can be routed.
+- **Not checked by eye:** the screen wasn't drawn in this phase's real-data check,
+  because the test browser wasn't on screen and got no animation frames. The list's
+  data was checked against real data (three stores with their sections), and the model
+  is covered by tests.
+- **Not in this phase:** mapping a food to a store product with prices, and the stores and
+  categories editors. They go with phase 7's settings.
 
 **Phase 4: kitchen, done.**
 

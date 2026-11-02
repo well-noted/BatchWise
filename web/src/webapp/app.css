@@ -322,3 +322,13 @@ a.btn { align-self: flex-start; }
 .useby.soon, .useby.today { color: var(--tertiary); }
 .useby.past { color: var(--error); }
 @media (max-width: 1100px) { .kitchen-split { grid-template-columns: 1fr; } }
+
+/* ---- Shopping: each store a column of sections ---- */
+
+.store-columns { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; margin-bottom: 16px; }
+.store h3.section { margin-top: 8px; font-size: 0.8125rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--on-surface-variant); }
+.shop-lines li { padding: 6px 0; }
+.shop-line .eat { width: auto; align-items: flex-start; }
+.shop-line.done p:first-child { text-decoration: line-through; opacity: 0.6; }
+textarea.as-text { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 0.8125rem; padding: 12px; border-radius: var(--shape-s);
+  border: 1px solid var(--outline-variant); background: var(--surface); color: var(--on-surface); }

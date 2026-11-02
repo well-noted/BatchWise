@@ -105,6 +105,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
     val plan = remember { PlanModel(api, me.today) }
     val calendar = remember { CalendarModel(api) }
     val kitchen = remember { KitchenModel(api) }
+    val shopping = remember { ShoppingModel(api, me.today) }
     var pending by remember { mutableStateOf(0) }
 
     // Live updates: when a phone or an assistant changes something, reload what's on screen.
@@ -116,6 +117,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 pending = head.pendingProposals
                 overview.load(me.today)
                 if (plan.week != null && plan.touchedBy(head.keys, head.truncated)) plan.load()
+                if (router.place == Place.Shopping && shopping.list != null) shopping.load()
                 if (router.place == Place.Kitchen && (head.truncated || head.keys.any { it.startsWith("inventory") || it.startsWith("item") })) kitchen.load()
             }
         } catch (e: ApiException) {
@@ -157,7 +159,9 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                     PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day)
                 router.place == Place.Recipes && household != null -> RecipesScreen(api, router, household, me)
                 router.place == Place.Kitchen -> KitchenScreen(kitchen, router)
-                router.place == Place.Day || router.place == Place.Week || router.place == Place.Recipes -> P(attrs = { classes("muted") }) { Text("Loading…") }
+                router.place == Place.Shopping && household != null -> ShoppingScreen(shopping, household)
+                // These need the household, which arrives a moment after sign-in.
+                router.place in setOf(Place.Day, Place.Week, Place.Recipes, Place.Shopping) -> P(attrs = { classes("muted") }) { Text("Loading…") }
                 else -> ComingSoon(router.place)
             }
         }
