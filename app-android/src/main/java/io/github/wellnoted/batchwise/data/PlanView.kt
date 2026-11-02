@@ -79,14 +79,9 @@ class PlanView(
     fun plannedOn(personId: String, date: IsoDate): Nutrients = Nutrients.sum(on(date).mapNotNull { it.portions[personId] })
 
     companion object {
-        private val DEFAULT_AVATARS = listOf("🐵", "🐻‍❄️", "🐙", "🦊", "🐼", "🐸", "🦉", "🐯")
-        val AVATAR_CHOICES = DEFAULT_AVATARS + listOf("🐶", "🐱", "🐰", "🐨", "🦁", "🐮", "🐷", "🐧", "🐢", "🦄", "🐝", "🦖")
+        val AVATAR_CHOICES = io.github.wellnoted.batchwise.core.people.Avatars.CHOICES
 
-        fun defaultAvatar(h: Household, personId: String): String {
-            val i = h.people.filter { it.kind == PersonKind.MEMBER }.indexOfFirst { it.id == personId }.takeIf { it >= 0 }
-                ?: h.people.indexOfFirst { it.id == personId }.coerceAtLeast(0)
-            return DEFAULT_AVATARS[i % DEFAULT_AVATARS.size]
-        }
+        fun defaultAvatar(h: Household, personId: String): String = io.github.wellnoted.batchwise.core.people.Avatars.default(h, personId)
 
         fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate): PlanView {
             val household = store.household() ?: Household()

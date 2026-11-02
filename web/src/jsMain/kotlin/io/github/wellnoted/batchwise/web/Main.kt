@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import io.github.wellnoted.batchwise.core.people.Avatars
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
@@ -239,7 +240,7 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
             Ul(attrs = { classes("list") }) {
                 o.household.people.filter { it.kind.name == "MEMBER" }.forEach { p ->
                     Li {
-                        Span(attrs = { classes("avatar") }) { Text(p.name.take(1).uppercase()) }
+                        Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(Avatars.default(o.household, p.id)) }
                         Text(p.name)
                         if (p.id == me.personId) Span(attrs = { classes("chip", "on") }) { Text("You") }
                     }

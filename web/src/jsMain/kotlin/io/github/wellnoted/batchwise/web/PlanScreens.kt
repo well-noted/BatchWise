@@ -209,7 +209,7 @@ private fun DayPanel(model: PlanModel, household: Household, day: PlanDayView, o
             val pct = if (target != null && target > 0) (p.plannedKcal / target * 100).coerceIn(0.0, 130.0) else 0.0
             Div(attrs = { classes("person-day") }) {
                 Div(attrs = { classes("row") }) {
-                    Span(attrs = { classes("avatar", "small-avatar") }) { Text(p.name.take(1)) }
+                    Span(attrs = { classes("avatar", "small-avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.default(household, p.personId)) }
                     Span(attrs = { classes("grow") }) { Text(p.name) }
                     Span(attrs = { classes("small", "muted") }) { Text("${kcal(p.plannedKcal)} / ${kcal(target)} kcal") }
                 }

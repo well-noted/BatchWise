@@ -112,11 +112,11 @@ fun WaterSection(model: WaterModel, household: Household, date: String) {
             val pct = if (w.goalMl > 0) (w.totalMl.toDouble() / w.goalMl * 100).coerceIn(0.0, 100.0) else 0.0
             Div(attrs = { classes("person-day") }) {
                 Div(attrs = { classes("row") }) {
-                    Span(attrs = { classes("avatar", "small-avatar") }) { Text(p.name.take(1)) }
+                    Span(attrs = { classes("avatar", "small-avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.default(household, p.id)) }
                     Span(attrs = { classes("grow") }) { Text(p.name) }
-                    Span(attrs = { classes("small", "muted") }) { Text("${w.metric} · ${w.imperial}") }
                 }
                 Div(attrs = { classes("bar", "water") }) { Div(attrs = { classes("fill"); style { property("width", "$pct%") } }) }
+                P(attrs = { classes("small", "muted") }) { Text("${w.metric} · ${w.imperial}") }
                 Div(attrs = { classes("row") }) {
                     Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { scope.launch { model.addWater(p.id, "glass") } } }) { Text("+ Glass (${w.glassMl} ml)") }
                     Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { scope.launch { model.addWater(p.id, "bottle") } } }) { Text("+ Bottle (${w.bottleMl} ml)") }

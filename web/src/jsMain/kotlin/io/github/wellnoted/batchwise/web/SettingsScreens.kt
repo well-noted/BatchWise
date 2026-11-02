@@ -100,7 +100,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
         Ul(attrs = { classes("list") }) {
             people.forEach { p ->
                 Li {
-                    Span(attrs = { classes("avatar") }) { Text(p.name.take(1).uppercase()) }
+                    Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(io.github.wellnoted.batchwise.core.people.Avatars.default(h, p.id)) }
                     Div(attrs = { classes("grow") }) {
                         P {
                             Text(p.name)

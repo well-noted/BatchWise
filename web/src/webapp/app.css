@@ -368,3 +368,7 @@ textarea, .row > input:not([type=checkbox]), .list input:not([type=checkbox]), .
   border-radius: var(--shape-xs); padding: 8px 10px; }
 .row > input:not([type=checkbox]), .list input:not([type=checkbox]) { height: 40px; }
 textarea:focus, .row > input:focus, .list input:focus { outline: none; border-color: var(--primary); }
+/* A name that doesn't fit is cut short rather than spilling over what's beside it. */
+.person-day .row > .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar { font-size: 1.25rem; }
+.small-avatar { font-size: 1rem; }
