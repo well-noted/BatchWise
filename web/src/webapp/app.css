@@ -117,6 +117,7 @@ a { color: var(--primary); }
 .i-shopping { --icon: url(icons/shopping_cart.svg); }
 .i-kitchen { --icon: url(icons/kitchen.svg); }
 .i-inbox { --icon: url(icons/inbox.svg); }
+.i-chat { --icon: url(icons/chat.svg); }
 .i-settings { --icon: url(icons/settings.svg); }
 .i-logout { --icon: url(icons/logout.svg); }
 .i-history { --icon: url(icons/history.svg); }
@@ -343,3 +344,27 @@ textarea.as-text { width: 100%; font-family: ui-monospace, Consolas, monospace; 
 .changes { margin: 0; padding-left: 20px; font-size: 0.875rem; color: var(--on-surface-variant); }
 .changes li { margin: 2px 0; }
 .event.undone > .grow > .row > p { text-decoration: line-through; color: var(--on-surface-variant); }
+
+/* Settings, assistant, water */
+.grid.wide { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.list li.selected { background: var(--secondary-container); border-radius: var(--shape-s); }
+.hidden-cat { opacity: 0.55; }
+.dialog h3 { margin-top: 12px; }
+.chat { display: flex; flex-direction: column; gap: 10px; max-width: 860px; margin: 16px 0; }
+.bubble { padding: 10px 14px; border-radius: 16px; max-width: 80%; }
+.bubble p { margin: 2px 0; }
+.bubble .gap { height: 8px; }
+.bubble.you { align-self: flex-end; background: var(--primary-container); color: var(--on-primary-container); }
+.bubble.agent { align-self: flex-start; background: var(--surface-container-high, var(--secondary-container)); }
+.bubble.failed { background: var(--error-container); color: var(--on-error-container); }
+.composer { max-width: 860px; align-items: flex-end; }
+.composer textarea { resize: vertical; min-height: 48px; }
+.bar.water .fill { background: var(--tertiary); }
+input.qty { width: 80px; flex: none; }
+.row > input.grow, .row > textarea.grow { flex: 1; min-width: 0; }
+.categories input.qty { width: 52px; text-align: center; }
+textarea, .row > input:not([type=checkbox]), .list input:not([type=checkbox]), .tabs input {
+  font: inherit; color: var(--on-surface); background: var(--surface); border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-xs); padding: 8px 10px; }
+.row > input:not([type=checkbox]), .list input:not([type=checkbox]) { height: 40px; }
+textarea:focus, .row > input:focus, .list input:focus { outline: none; border-color: var(--primary); }

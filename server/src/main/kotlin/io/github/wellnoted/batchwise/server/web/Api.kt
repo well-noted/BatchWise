@@ -194,6 +194,9 @@ data class PairRequest(
 data class RenameDevice(val name: String)
 
 @Serializable
+data class ChangeSet(val summary: String, val changes: List<Change>)
+
+@Serializable
 data class ImageUploaded(val sha256: String, val size: Int, val created: Boolean)
 
 /** The photo hashes a phone holds (`have`), asking which of them the server lacks. */
@@ -552,6 +555,15 @@ fun Application.batchWiseModule(
                 call.respondJson(HttpStatusCode.OK, missingImages(images, call.receiveJson(ImageHave.serializer()).have, MAX_HAVE_BODY))
             }
 
+            // A household device's own edits as whole changes, the ones a phone syncs (people, stores, settings):
+            // one audited, undoable change set. The browser uses it where no narrower route or tool fits.
+            post("/changes") {
+                requireAdmin(call.principal)
+                val req = call.receiveJson(ChangeSet.serializer())
+                require(req.changes.isNotEmpty()) { "changes is empty" }
+                require(req.summary.isNotBlank()) { "summary is required" }
+                call.respondJson(HttpStatusCode.OK, service.submit(call.principal, req.summary.trim().take(200), req.changes))
+            }
             get("/household") {
                 service.requireRead(call.principal, Domain.HOUSEHOLD)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.household)

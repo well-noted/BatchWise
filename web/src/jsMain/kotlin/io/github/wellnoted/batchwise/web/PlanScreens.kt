@@ -52,7 +52,7 @@ private sealed interface PlanDialog {
  * everything; the rail decides which way round it opens.
  */
 @Composable
-fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, dayFirst: Boolean) {
+fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, dayFirst: Boolean, water: WaterModel? = null) {
     val scope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<PlanDialog?>(null) }
     LaunchedEffect(Unit) { if (model.week == null) model.load() }
@@ -93,6 +93,7 @@ fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, 
     if (dayFirst) {
         WeekStrip(model, week)
         model.selectedDay?.let { DayPanel(model, household, it, onAdd = { o -> dialog = PlanDialog.Add(it.date, o) }, onMove = { m -> dialog = PlanDialog.Move(m, it.date) }) }
+        if (water != null) WaterSection(water, household, model.selected)
     } else {
         Div(attrs = { classes("plan-split") }) {
             WeekGrid(model, household, week, onAdd = { d, o -> dialog = PlanDialog.Add(d, o) })

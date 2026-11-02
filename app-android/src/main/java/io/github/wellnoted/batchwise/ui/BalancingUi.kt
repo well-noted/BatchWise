@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.ActivityLevel
 import io.github.wellnoted.batchwise.core.people.Body
-import io.github.wellnoted.batchwise.core.people.EnergyEstimator
+import io.github.wellnoted.batchwise.core.people.CalorieWorkout
 import io.github.wellnoted.batchwise.core.people.Goal
 import io.github.wellnoted.batchwise.core.people.Imperial
 import io.github.wellnoted.batchwise.core.people.Person
@@ -254,15 +254,9 @@ fun BalancingChip(personId: String, date: String, onSettings: (String) -> Unit, 
     )
 }
 
-private val ACTIVITY_WORDS = listOf(
-    ActivityLevel.SEDENTARY to "Mostly sitting, little exercise",
-    ActivityLevel.LIGHT to "Light exercise 1 to 3 days a week",
-    ActivityLevel.MODERATE to "Exercise 3 to 5 days a week",
-    ActivityLevel.ACTIVE to "Hard exercise 6 or 7 days a week",
-    ActivityLevel.VERY_ACTIVE to "A physical job, or training twice a day",
-)
+private val ACTIVITY_WORDS = CalorieWorkout.activityWords
 
-private val GOALS = listOf(Goal.LOSE to "Lose weight", Goal.LOSE_SLOW to "Lose slowly", Goal.MAINTAIN to "Stay the same", Goal.GAIN to "Gain")
+private val GOALS = CalorieWorkout.goals
 
 /**
  * "Work out my calories": daily calories from height, weight, age, sex and
@@ -280,15 +274,12 @@ fun WorkOutCaloriesDialog(person: Person?, imperial: Boolean, onUse: (Body, Goal
     var inches by remember { mutableStateOf(body?.heightCm?.let { ((it / 2.54) % 12).roundToInt().toString() } ?: "") }
     var weight by remember { mutableStateOf(body?.weightKg?.let { if (imperial) (it / 0.45359237).roundToInt() else it.roundToInt() }?.toString() ?: "") }
     var activity by remember { mutableStateOf(body?.activity ?: ActivityLevel.LIGHT) }
-    var goal by remember { mutableStateOf(person?.goal?.let { g -> GOALS.firstOrNull { it.first.name == g.name }?.first } ?: Goal.MAINTAIN) }
+    var goal by remember { mutableStateOf(CalorieWorkout.goalFor(person?.goal)) }
 
     val heightCm = if (imperial) feet.toIntOrNull()?.let { Imperial.feetInchesToCm(it, inches.toDoubleOrNull() ?: 0.0) } else cm.toDoubleOrNull()
     val weightKg = weight.toDoubleOrNull()?.let { if (imperial) Imperial.lbToKg(it) else it }
     val years = age.toIntOrNull()
-    val worked = if (heightCm != null && heightCm in 90.0..250.0 && weightKg != null && weightKg in 25.0..350.0 && years != null && years in 12..110) {
-        val b = Body(sex, heightCm, weightKg, years, activity)
-        b to (EnergyEstimator.tdee(b) * (1 + goal.adjustment)).roundToInt()
-    } else null
+    val worked = CalorieWorkout.workOut(sex, heightCm, weightKg, years, activity, goal)
 
     AlertDialog(
         onDismissRequest = onDismiss,

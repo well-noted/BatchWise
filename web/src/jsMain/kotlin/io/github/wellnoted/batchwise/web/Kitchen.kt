@@ -195,6 +195,13 @@ class KitchenModel(private val api: BatchWiseApi) {
 
     suspend fun process(item: ProcessView, action: String) = act("${item.name}: $action") { api.post("/api/processes/${BatchWiseApi.enc(item.itemId)}/$action", "{}") }
 
+    /** What a typed barcode is, or null (with [error] set) when the lookup failed. */
+    suspend fun lookupBarcode(code: String): BarcodeInfo? {
+        var found: BarcodeInfo? = null
+        guard { found = api.barcode(code) }
+        return found
+    }
+
     private fun str(s: String) = kotlinx.serialization.json.JsonPrimitive(s).toString()
 
     companion object {

@@ -50,17 +50,18 @@ fun main() {
 // ---- Navigation ----
 
 /** The rail's places, named and ordered like the phone's bottom bar, then the rest. */
-enum class Place(val path: String, val label: String, val icon: String, val phase: Int, val primary: Boolean = true) {
-    Home("", "Home", "i-home", 1),
-    Day("day", "Day", "i-day", 2),
-    Week("week", "Week", "i-week", 2),
-    Recipes("recipes", "Recipes", "i-recipes", 3),
-    Shopping("shopping", "Shopping", "i-shopping", 5),
-    Kitchen("kitchen", "Kitchen", "i-kitchen", 4),
-    Inbox("inbox", "Inbox", "i-inbox", 6, primary = false),
-    Proposals("proposals", "Proposals", "i-proposals", 6, primary = false),
-    History("history", "History", "i-history", 6, primary = false),
-    Settings("settings", "Settings", "i-settings", 7, primary = false),
+enum class Place(val path: String, val label: String, val icon: String, val primary: Boolean = true) {
+    Home("", "Home", "i-home"),
+    Day("day", "Day", "i-day"),
+    Week("week", "Week", "i-week"),
+    Recipes("recipes", "Recipes", "i-recipes"),
+    Shopping("shopping", "Shopping", "i-shopping"),
+    Kitchen("kitchen", "Kitchen", "i-kitchen"),
+    Inbox("inbox", "Inbox", "i-inbox", primary = false),
+    Proposals("proposals", "Proposals", "i-proposals", primary = false),
+    History("history", "History", "i-history", primary = false),
+    Assistant("assistant", "Assistant", "i-chat", primary = false),
+    Settings("settings", "Settings", "i-settings", primary = false),
     ;
 
     val href get() = "/app/$path"
@@ -96,6 +97,9 @@ class Router {
 
 private external fun decodeURIComponent(s: String): String
 
+/** This browser's IANA time zone, e.g. "America/Phoenix". */
+fun browserZone(): String? = js("Intl.DateTimeFormat().resolvedOptions().timeZone") as? String
+
 @Composable
 fun Icon(name: String) = Span(attrs = { classes("icon", name); attr("aria-hidden", "true") })
 
@@ -110,6 +114,10 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
     val inbox = remember { InboxModel(api) }
     val proposals = remember { ProposalsModel(api) }
     val history = remember { HistoryModel(api) }
+    val settings = remember { SettingsModel(api) }
+    val products = remember { ProductsModel(api) }
+    val water = remember { WaterModel(api) }
+    val assistant = remember { AssistantModel(api, today = { me.today }, zone = { overview.household?.timeZone ?: browserZone() }) }
     var pending by remember { mutableStateOf(0) }
 
     // Live updates: when a phone or an assistant changes something, reload what's on screen.
@@ -124,6 +132,8 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 inbox.load()
                 if (router.place == Place.Proposals && proposals.proposals != null) proposals.load()
                 if (router.place == Place.History && history.events != null) history.load()
+                if (router.place == Place.Settings && settings.household != null && head.keys.any { it.startsWith("household") || it.startsWith("person") || it.startsWith("store") }) settings.load()
+                if (router.place == Place.Day && water.date != null) water.date?.let { d -> water.load(d, overview.household?.members()?.map { it.id }.orEmpty()) }
                 if (plan.week != null && plan.touchedBy(head.keys, head.truncated)) plan.load()
                 if (router.place == Place.Shopping && shopping.list != null) shopping.load()
                 if (router.place == Place.Kitchen && (head.truncated || head.keys.any { it.startsWith("inventory") || it.startsWith("item") })) kitchen.load()
@@ -169,26 +179,19 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             when {
                 router.place == Place.Home -> HomeScreen(api, me, overview, router)
                 (router.place == Place.Day || router.place == Place.Week) && household != null ->
-                    PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day)
+                    PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day, water = water)
                 router.place == Place.Recipes && household != null -> RecipesScreen(api, router, household, me)
                 router.place == Place.Kitchen -> KitchenScreen(kitchen, router)
                 router.place == Place.Shopping && household != null -> ShoppingScreen(shopping, household)
                 router.place == Place.Inbox -> InboxScreen(inbox, router)
                 router.place == Place.Proposals -> ProposalsScreen(proposals, router)
                 router.place == Place.History -> HistoryScreen(history)
+                router.place == Place.Assistant -> AssistantScreen(assistant)
+                router.place == Place.Settings -> SettingsScreen(settings, products, router, me)
                 // These need the household, which arrives a moment after sign-in.
-                router.place in setOf(Place.Day, Place.Week, Place.Recipes, Place.Shopping) -> P(attrs = { classes("muted") }) { Text("Loading…") }
-                else -> ComingSoon(router.place)
+                else -> P(attrs = { classes("muted") }) { Text("Loading…") }
             }
         }
-    }
-}
-
-@Composable
-private fun ComingSoon(p: Place) {
-    Div(attrs = { classes("page-head") }) { H1 { Text(p.label) } }
-    Div(attrs = { classes("card") }) {
-        P { Text("${p.label} comes to the browser in phase ${p.phase}. Use the phone for it until then.") }
     }
 }
 

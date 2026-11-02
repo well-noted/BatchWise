@@ -307,8 +307,11 @@ secret.
   image you can open and scan from the screen.
 - **Set your address once.** Set `BATCHWISE_PUBLIC_URL` and you can drop
   `--url`.
-- **Add a phone from a phone.** An already-paired phone can add another one:
-  `POST /api/pairing` returns the same QR, including an SVG to display.
+- **Add a phone from a phone or a browser.** An already-paired phone, or a
+  signed-in browser (Settings, Devices, **Add a phone**), can add another one:
+  `POST /api/pairing` returns the same QR, including an SVG to display. The QR
+  points at `BATCHWISE_PUBLIC_URL`, or else at the address the request came in on,
+  so open the browser on an address the phone can reach too.
 - **Invite a household member.** `POST /api/pairing?person=<person id>` (or
   `pair --person Ande` on the CLI) makes the QR an invite for that person. The
   new phone learns who "me" is and gets the whole household in the same
@@ -545,6 +548,11 @@ neighbours in the day template. Times are the household's local time.
   `name`, each with a stable `id` that changes when the situation does. It uses the
   same rules as `thaw_plan`, `process_attention`, `upcoming_prep` and
   `inventory_check`. Read marks stay in the browser.
+- `POST /api/changes` (household devices): `{"summary": …, "changes": [Change, …]}`,
+  the same change objects a phone syncs, applied as one audited, undoable change
+  set and recorded as that device's. The browser's Settings use it for people,
+  stores, categories and household switches. Assistants get 403.
+- `GET /api/devices` marks browsers with `"browser": true`.
 - Proposals and History use the existing `/api/proposals…` and `/api/audit…`
   routes. A `409` from approve or undo means something changed since; the browser
   shows what changed and lets the person go ahead anyway with `?force=true`.

@@ -50,6 +50,8 @@ data class DeviceView(
     val createdAt: String,
     val scopes: Map<String, String>,
     val personId: String? = null,
+    /** A browser signed in to the web app, rather than a phone or an assistant. */
+    val browser: Boolean = false,
 )
 
 /** Phone pairing and device management. */
@@ -102,7 +104,7 @@ class Devices(private val store: FileStore, private val clock: Clock = Clock.sys
     }
 
     fun list(): List<DeviceView> = store.tokens.map { t ->
-        DeviceView(t.id, t.name, t.admin, t.createdAt, t.scopes.entries.associate { it.key.name.lowercase() to it.value.name.lowercase() }, t.personId)
+        DeviceView(t.id, t.name, t.admin, t.createdAt, t.scopes.entries.associate { it.key.name.lowercase() to it.value.name.lowercase() }, t.personId, t.browser)
     }
 
     /** Renames a device. A phone can always rename itself; household devices can rename any. */

@@ -225,18 +225,47 @@ private fun BatchList(model: KitchenModel) {
 }
 
 /** A line of a shop being put away: a name, how many, and optionally where. */
-private data class ShopLine(val name: String = "", val count: String = "1", val unit: MeasureUnit = MeasureUnit.ITEM, val area: String = "")
+private data class ShopLine(val name: String = "", val count: String = "1", val unit: MeasureUnit = MeasureUnit.ITEM, val area: String = "", val barcode: String? = null, val foodId: String? = null)
 
 @Composable
 private fun PutAwayDialog(model: KitchenModel, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var lines by remember { mutableStateOf(listOf(ShopLine(), ShopLine(), ShopLine())) }
+    var code by remember { mutableStateOf("") }
+    var codeNote by remember { mutableStateOf<String?>(null) }
     val filled = lines.filter { it.name.isNotBlank() }
     val bad = filled.any { it.count.toDoubleOrNull()?.let { n -> n > 0 } != true }
     Dialog("Put away a shop", onClose) {
         P(attrs = { classes("small", "muted") }) {
             Text("What you bought, as you'd say it: 2 cans, 1 bag. Leave the place empty and it goes where that kind of food usually lives. Use-by dates are estimated, so there's no need to read them off.")
         }
+        // A barcode typed off the pack: the household's own record of it first, then Open Food Facts.
+        Div(attrs = { classes("row") }) {
+            Input(InputType.Text, attrs = {
+                classes("grow"); attr("aria-label", "Barcode"); attr("placeholder", "Barcode, typed from the pack"); attr("inputmode", "numeric"); value(code)
+                onInput { code = it.value.filter(Char::isDigit) }
+            })
+            Button(attrs = {
+                classes("btn", "outlined"); if (code.length !in 8..14 || model.busy) disabled()
+                onClick {
+                    scope.launch {
+                        val found = model.lookupBarcode(code)
+                        if (found == null) return@launch
+                        val name = found.product?.let { listOfNotNull(it.brand, it.name).joinToString(" ") }
+                        if (name == null) {
+                            codeNote = found.note ?: "No product with that barcode. Type its name below."
+                            return@launch
+                        }
+                        val line = ShopLine(name = name, barcode = found.barcode, foodId = found.foodId)
+                        val at = lines.indexOfFirst { it.name.isBlank() }
+                        lines = if (at < 0) lines + line + ShopLine() else lines.mapIndexed { i, x -> if (i == at) line else x }
+                        codeNote = "Added ${name}" + (found.product?.quantityText?.let { " ($it)" } ?: "")
+                        code = ""
+                    }
+                }
+            }) { Text("Look up") }
+        }
+        codeNote?.let { P(attrs = { classes("small", "muted") }) { Text(it) } }
         lines.forEachIndexed { idx, l ->
             Div(attrs = { classes("ing-row") }) {
                 Input(InputType.Text, attrs = { classes("qty"); attr("aria-label", "How many"); value(l.count); onInput { v -> lines = lines.mapIndexed { i, x -> if (i == idx) x.copy(count = v.value) else x } } })
@@ -257,7 +286,7 @@ private fun PutAwayDialog(model: KitchenModel, onClose: () -> Unit) {
         Button(attrs = {
             classes("btn"); if (filled.isEmpty() || bad || model.busy) disabled()
             onClick {
-                val purchases = filled.map { l -> Purchase(l.name.trim(), quantity = Quantity(l.count.toDouble(), l.unit), areaId = l.area.ifEmpty { null }) }
+                val purchases = filled.map { l -> Purchase(l.name.trim(), foodId = l.foodId, quantity = Quantity(l.count.toDouble(), l.unit), areaId = l.area.ifEmpty { null }, barcode = l.barcode) }
                 scope.launch { if (model.putAway(purchases)) onClose() }
             }
         }) { Text("Put away ${filled.size}") }

@@ -76,6 +76,12 @@ private data class NewFeed(val name: String, val personId: String? = null)
 @Serializable
 private data class ErrorBody(val error: String)
 
+@Serializable
+private data class ChangeSetBody(val summary: String, val changes: List<io.github.wellnoted.batchwise.core.state.Change>)
+
+@Serializable
+private data class RenameBody(val name: String)
+
 /**
  * The server's REST API as the browser uses it. The device token never passes
  * through here: it's in an HttpOnly cookie the browser sends by itself. Every
@@ -143,6 +149,38 @@ class BatchWiseApi(private val transport: Transport) {
     suspend fun removeRecipePhoto(id: String) {
         send("DELETE", "/api/recipes/${enc(id)}/photo", null, JsonObject.serializer())
     }
+
+    /** The household's own edits as whole changes, one change set ([summary] is how History names it). */
+    suspend fun changes(summary: String, changes: List<io.github.wellnoted.batchwise.core.state.Change>) {
+        send("POST", "/api/changes", WebJson.encodeToString(ChangeSetBody.serializer(), ChangeSetBody(summary, changes)), JsonObject.serializer())
+    }
+
+    suspend fun devices(): List<DeviceInfo> = get("/api/devices", ListSerializer(DeviceInfo.serializer()))
+
+    suspend fun renameDevice(id: String, name: String) {
+        send("PATCH", "/api/devices/${enc(id)}", WebJson.encodeToString(RenameBody.serializer(), RenameBody(name)), JsonObject.serializer())
+    }
+
+    suspend fun revokeDevice(id: String) {
+        send("DELETE", "/api/devices/${enc(id)}", null, JsonObject.serializer())
+    }
+
+    suspend fun pairPhone(personId: String?): PhonePairing =
+        send("POST", "/api/pairing" + (personId?.let { "?person=${enc(it)}" } ?: ""), "{}", PhonePairing.serializer())
+
+    suspend fun unmappedFoods(): List<UnmappedFood> = get("/api/foods/unmapped?limit=200", ListSerializer(UnmappedFood.serializer()))
+
+    suspend fun searchProducts(query: String, store: String): List<ProductQuote> =
+        get("/api/products/search?q=${enc(query)}&store=${enc(store)}&limit=12", ListSerializer(ProductQuote.serializer()))
+
+    suspend fun barcode(code: String): BarcodeInfo = get("/api/barcode/${enc(code)}", BarcodeInfo.serializer())
+
+    suspend fun assistant(): AssistantAvailability = get("/api/assistant", AssistantAvailability.serializer())
+
+    suspend fun startTurn(turn: AssistantTurn): TurnStatus =
+        send("POST", "/api/assistant/turns", WebJson.encodeToString(AssistantTurn.serializer(), turn), TurnStatus.serializer())
+
+    suspend fun turn(id: String): TurnStatus = get("/api/assistant/turns/${enc(id)}", TurnStatus.serializer())
 
     suspend fun inbox(): List<InboxNotice> = get("/api/inbox", ListSerializer(InboxNotice.serializer()))
 

@@ -1,9 +1,62 @@
 # BatchWise in the browser: plan
 
-Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 6
-are built (see Progress below). Phase 7 (the rest) is next.
+Status: **approved 2026-11-01 with the decisions in section 11.** Phases 1 to 7
+are built (see Progress below). What's left is the work section 12 moves to
+separate sessions: the shared household shopping list, and favourites and avatars,
+which need Android changes.
 
 ## Progress
+
+**Phase 7: settings, devices, water and drinks, assistant, barcodes, done.**
+
+- **Settings** (the rail's Settings, with a tab in the address: `/app/settings/people`):
+  - **People:** household members, friends and guests. Each person's editor has:
+    - name and kind, and "Child" (never offered alcohol)
+    - daily calories and **Work out calories**
+    - macro profile and plan type
+    - allergies, diets and dislikes
+    - calorie balancing (on or off, spread and lowest day)
+    - water (shown on Day, goal, glass and bottle sizes)
+
+    Add and remove people. It saves as the same `UpsertPerson` and
+    `SetSchedule` changes the phone makes.
+  - **Household:** approve assistants automatically or ask first, homemade beans,
+    the time zone (with "use this browser's"), and household dislikes.
+  - **Stores and categories:** add, rename and remove stores, and make one the
+    default. Rename a category, change its emoji, reorder it, hide a built-in one,
+    and add or remove your own.
+  - **Products:** foods with no product at the store they're bought from, most
+    planned first. **Find** searches Walmart or Kroger with price and unit price, and
+    **Use this** maps it (`map_product`). **Always at home** marks it never bought.
+  - **Devices:** every phone, browser and assistant token, with its person and
+    date. Rename one, or sign it out. **Add a phone** shows a pairing QR (for the
+    household, or for a member) that the new phone scans.
+- **"Work out calories" is in core** (`CalorieWorkout`): the ranges, the sum and
+  the wording of activity levels and goals. The phone's dialog now uses it too, with
+  no change in behaviour. The browser shows feet and pounds for US English, and
+  metric otherwise.
+- **Day:** **Water and drinks** under the day. For each member: a bar toward
+  their goal, **+ Glass**, **+ Bottle** and **Undo last**. For drinks: each card
+  with − and + per person, Remove, the day's drink calories and standard drinks,
+  and **Add a drink**. All of it goes through the tools (`log_water`,
+  `set_drink_count`, `add_drink`, …), so their checks apply.
+- **Assistant** (new in the rail): chat with Claude Code or Codex on the server,
+  with a model picker. Turns run in the background and the page checks back, as the
+  phone does. Each answer lists what the assistant did. Switching agents passes the
+  chat so far. The chat lives in the page.
+- **Barcodes by hand:** "Put away a shop" takes a barcode typed from the pack and
+  adds the product as a line, carrying the barcode and any known food.
+- **Server:**
+  - `POST /api/changes` (household devices): `{summary, changes}` as one audited,
+    undoable change set, the same `Change` objects a phone syncs. Settings uses it
+    where no narrower route or tool fits.
+  - `GET /api/devices` now says which tokens are browsers.
+- **Not in this phase:**
+  - Balancing's running-over notice in the Inbox (the phone shows it to its own
+    person).
+  - Per-date plan-type overrides.
+  - Recording prices from a receipt.
+  - The display settings beyond light and dark from the system.
 
 **Phase 6: inbox, proposals and history, done.**
 
