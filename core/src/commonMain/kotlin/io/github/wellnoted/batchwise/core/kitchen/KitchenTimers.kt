@@ -104,7 +104,7 @@ object Durations {
     )
 
     /** "cook the pasta … according to the package instructions": the step names no time, the packet does. */
-    private val BY_PACKET = Regex("""\b(?:according to|as (?:directed|per|instructed) (?:on|by)|following|per)\s+(?:the\s+)?(?:package|packet|box|pack|label)(?:\s+(?:directions|instructions|instruction|directions))?""", RegexOption.IGNORE_CASE)
+    private val BY_PACKET = Regex("""\b(?:according to|as (?:directed|per|instructed)(?: (?:on|by))?|following|per)\s+(?:the\s+)?(?:package|packet|box|pack|label)(?:\s+(?:directions|instructions|instruction|directions))?""", RegexOption.IGNORE_CASE)
 
     /** Typical cooking times for foods a step cooks "by the packet", in minutes. The first matching word wins, so list specific ones first. */
     private val USUAL_MINUTES: List<Pair<Regex, Int>> = listOf(

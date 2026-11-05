@@ -56,4 +56,27 @@ class StepIngredientsFieldTest {
     fun brownRiceIsLongerThanPasta() {
         assertEquals(40 * 60, Durations.find("Cook brown rice according to package instructions. Drain and set aside.").single().seconds)
     }
+
+    @Test
+    fun packetWordingVariants() {
+        assertEquals(600, Durations.find("Cook the pasta according to packet instructions.").single().seconds)
+        assertEquals(600, Durations.find("Cook your pasta as per packet instructions.").single().seconds)
+        assertEquals(900, Durations.find("Cook your rice as per packet instructions. Once drained, add frozen peas.").single().seconds)
+    }
+
+    @Test
+    fun preheatAndBoilStepIsNotAServeTimeStep() {
+        val a = StepAnnotator.annotate("Preheat oven to 425°F / 220°C / Gas 7. Bring a large pot of water to a boil over high heat.")
+        assertTrue(a.phase != io.github.wellnoted.batchwise.core.steps.Phase.SERVE, "was ${a.phase}")
+        assertEquals(425, a.tempF)
+    }
+
+    @Test
+    fun aStoredServeTimePreheatIsReadAgain() {
+        val old = io.github.wellnoted.batchwise.core.steps.StepAnnotation(phase = io.github.wellnoted.batchwise.core.steps.Phase.SERVE, tempF = 425)
+        val now = StepAnnotator.effective(old, "Preheat oven to 425°F. Bring a large pot of water to a boil over high heat.")
+        assertTrue(now.phase != io.github.wellnoted.batchwise.core.steps.Phase.SERVE)
+        // A real serve step is left alone.
+        assertEquals(io.github.wellnoted.batchwise.core.steps.Phase.SERVE, StepAnnotator.effective(old, "When ready to eat, reheat in the microwave.").phase)
+    }
 }

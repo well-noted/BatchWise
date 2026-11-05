@@ -114,6 +114,22 @@ object StepAnnotator {
         return a.copy(minMinutes = m, maxMinutes = m)
     }
 
+    /**
+     * The annotation to schedule a step by: the [stored] one (a person may have corrected it), repaired where it is known to be
+     * wrong, or a fresh reading of [text] when there is none. Older readings filed "Preheat oven…" as a serve-time step, which
+     * dropped it from the session, so a stored serve-time step that only preheats is read again.
+     */
+    fun effective(stored: StepAnnotation?, text: String): StepAnnotation {
+        if (stored == null) return annotate(text)
+        if (stored.phase == Phase.SERVE && PREHEAT.containsMatchIn(text) && annotate(text).phase != Phase.SERVE) {
+            val fresh = annotate(text)
+            return withImplied(fresh.copy(alternative = stored.alternative ?: fresh.alternative), text)
+        }
+        return withImplied(stored, text)
+    }
+
+    private val PREHEAT = Regex("""\bpre-?heat""", RegexOption.IGNORE_CASE)
+
     fun annotate(text: String): StepAnnotation {
         val sentences = text.trim().split(SENTENCE)
         val (alts, primary) = sentences.partition { ALTERNATIVE.containsMatchIn(it.trim()) }

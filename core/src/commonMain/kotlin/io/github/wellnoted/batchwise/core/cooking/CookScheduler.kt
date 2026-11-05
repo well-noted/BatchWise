@@ -79,7 +79,7 @@ object CookScheduler {
         val chains = recipes.filter { it.prep != PrepStyle.READY_TO_EAT }.map { r ->
             var seenCook = false
             r.steps.mapIndexedNotNull { i, step ->
-                val a = step.annotation?.let { StepAnnotator.withImplied(it, step.text) } ?: StepAnnotator.annotate(step.text)
+                val a = StepAnnotator.effective(step.annotation, step.text)
                 val minutes = (((a.minMinutes ?: kitchen.defaultStepMinutes) + (a.maxMinutes ?: a.minMinutes ?: kitchen.defaultStepMinutes)) / 2)
                     .coerceAtLeast(1)
                 // Leading hands-on prep, before the recipe's first cooking step. The UI groups these as mise en place.

@@ -200,7 +200,7 @@ class CookingPlan(val pages: List<CookPage>, val recipes: List<Pair<String, Stri
         private fun minutesOf(a: StepAnnotation, default: Int): Int =
             (((a.minMinutes ?: default) + (a.maxMinutes ?: a.minMinutes ?: default)) / 2).coerceAtLeast(1)
 
-        private fun annotationOf(step: io.github.wellnoted.batchwise.core.recipe.Step) = step.annotation?.let { StepAnnotator.withImplied(it, step.text) } ?: StepAnnotator.annotate(step.text)
+        private fun annotationOf(step: io.github.wellnoted.batchwise.core.recipe.Step) = StepAnnotator.effective(step.annotation, step.text)
 
         /**
          * One recipe, every step in the order written. Steps are one after
