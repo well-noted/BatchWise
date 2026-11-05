@@ -70,6 +70,13 @@ object StepIngredients {
     /** Nouns too generic to stand for an ingredient when another ingredient has the same one ("sesame oil" and "olive oil"). */
     private val GENERIC = setOf("sauce", "oil", "cheese", "juice", "stock", "paste")
 
+    /** Words that make an ingredient a spice or herb, for a step that says "add the spices" without naming them. */
+    private val SPICES = setOf(
+        "cumin", "turmeric", "cayenne", "paprika", "curry", "cinnamon", "nutmeg", "allspice", "cardamom", "masala", "garam", "coriander",
+        "fennel", "powder", "chili", "chilli", "seasoning", "oregano", "thyme", "mustard", "saffron", "sumac",
+    )
+    private val HERBS = setOf("thyme", "oregano", "basil", "parsley", "rosemary", "sage", "cilantro", "dill", "mint", "tarragon", "chive")
+
     private class Key(val ingredient: RecipeIngredient, val head: List<String>, val tail: List<String>)
 
     /** The name before the first comma or parenthesis is the ingredient; what follows is prep or purpose ("for the pan and crust") and never names it. */
@@ -102,12 +109,16 @@ object StepIngredients {
         val partial = keyed.filter { k ->
             if (k in full) return@filter false
             val noun = k.head.last()
-            val sharesNoun = keyed.count { it.head.last() == noun } > 1
+            // Another ingredient with the word anywhere in its name ("cooking oil spray" for "olive oil"), not only at its end.
+            val sharesNoun = keyed.any { o -> o !== k && noun in o.head }
             val byNoun = noun in words && noun !in fullNouns && noun !in usedAsModifier && (noun !in GENERIC || !sharesNoun)
-            val byModifier = noun in GENERIC && k.head.dropLast(1).any { it in words && keyed.none { o -> o !== k && o.head.last() == it } }
+            // A modifier names it only when no other ingredient uses the word ("marinara"; but "chicken" is also the thigh).
+            val byModifier = noun in GENERIC && k.head.dropLast(1).any { it in words && keyed.none { o -> o !== k && it in o.head } }
             byNoun || byModifier
         }
-        val picked = (full + partial).groupBy { it.head }.flatMap { (_, group) ->
+        // "the spices": every spice in the recipe, though none is named.
+        val group = keyed.filter { k -> (("spice" in words && k.head.any { it in SPICES }) || ("herb" in words && k.head.any { it in HERBS })) && k !in full && k !in partial }
+        val picked = (full + partial + group).groupBy { it.head }.flatMap { (_, group) ->
             val best = group.maxOf { k -> k.tail.count { it in words } }
             if (best > 0) group.filter { k -> k.tail.count { it in words } == best } else group
         }.map { it.ingredient }.toSet()
@@ -189,7 +200,7 @@ class CookingPlan(val pages: List<CookPage>, val recipes: List<Pair<String, Stri
         private fun minutesOf(a: StepAnnotation, default: Int): Int =
             (((a.minMinutes ?: default) + (a.maxMinutes ?: a.minMinutes ?: default)) / 2).coerceAtLeast(1)
 
-        private fun annotationOf(step: io.github.wellnoted.batchwise.core.recipe.Step) = step.annotation ?: StepAnnotator.annotate(step.text)
+        private fun annotationOf(step: io.github.wellnoted.batchwise.core.recipe.Step) = step.annotation?.let { StepAnnotator.withImplied(it, step.text) } ?: StepAnnotator.annotate(step.text)
 
         /**
          * One recipe, every step in the order written. Steps are one after

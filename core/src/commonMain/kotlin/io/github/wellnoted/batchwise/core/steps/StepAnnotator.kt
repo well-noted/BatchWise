@@ -104,6 +104,16 @@ object StepAnnotator {
         }
     }
 
+    /**
+     * [a] with the time a packet would give filled in when it states none: a stored annotation of
+     * "cook the pasta according to package instructions" has no minutes, but the step still takes about ten.
+     */
+    fun withImplied(a: StepAnnotation, text: String): StepAnnotation {
+        if (a.minMinutes != null) return a
+        val m = io.github.wellnoted.batchwise.core.kitchen.Durations.impliedByPacket(text)?.let { it.seconds / 60 } ?: return a
+        return a.copy(minMinutes = m, maxMinutes = m)
+    }
+
     fun annotate(text: String): StepAnnotation {
         val sentences = text.trim().split(SENTENCE)
         val (alts, primary) = sentences.partition { ALTERNATIVE.containsMatchIn(it.trim()) }
@@ -141,7 +151,7 @@ object StepAnnotator {
         val passive = equipment.any { it in PASSIVE_EQUIPMENT } && Equipment.STOVETOP !in equipment ||
             PASSIVE_WORDS.containsMatchIn(body) && Equipment.STOVETOP !in equipment
 
-        return StepAnnotation(
+        return withImplied(StepAnnotation(
             minMinutes = if (any) min.roundToInt() else null,
             maxMinutes = if (any) max.roundToInt() else null,
             passive = passive,
@@ -149,6 +159,6 @@ object StepAnnotator {
             tempF = tempF,
             phase = phase,
             alternative = alts.joinToString(" ").trim().ifEmpty { null },
-        )
+        ), body)
     }
 }

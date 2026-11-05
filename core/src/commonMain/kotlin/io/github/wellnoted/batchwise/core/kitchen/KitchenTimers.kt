@@ -84,7 +84,7 @@ data class TimerBoard(val timers: List<KitchenTimer> = emptyList()) {
 }
 
 /** A time written in a step's text, such as "35 minutes" or "10 to 12 minutes", with where it sits in the text. */
-data class DurationSpan(val start: Int, val end: Int, val shortSeconds: Int, val longSeconds: Int) {
+data class DurationSpan(val start: Int, val end: Int, val shortSeconds: Int, val longSeconds: Int, val implied: Boolean = false) {
     /** A range offers its shorter time; the person adjusts from there. */
     val seconds: Int get() = shortSeconds
     val isRange: Boolean get() = longSeconds != shortSeconds
@@ -102,6 +102,27 @@ object Durations {
         """(?<![\w.])($NUMBER)(?:\s*(?:-|–|to|or)\s*($NUMBER))?\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\b""",
         RegexOption.IGNORE_CASE,
     )
+
+    /** "cook the pasta … according to the package instructions": the step names no time, the packet does. */
+    private val BY_PACKET = Regex("""\b(?:according to|as (?:directed|per|instructed) (?:on|by)|following|per)\s+(?:the\s+)?(?:package|packet|box|pack|label)(?:\s+(?:directions|instructions|instruction|directions))?""", RegexOption.IGNORE_CASE)
+
+    /** Typical cooking times for foods a step cooks "by the packet", in minutes. The first matching word wins, so list specific ones first. */
+    private val USUAL_MINUTES: List<Pair<Regex, Int>> = listOf(
+        "brown rice" to 40, "wild rice" to 45, "rice" to 15, "quinoa" to 15, "couscous" to 5, "lentil" to 20, "barley" to 30, "farro" to 30,
+        "oats|oatmeal|porridge" to 10,
+        "pasta|spaghetti|linguine|penne|fusilli|macaroni|rigatoni|fettuccine|noodle|orzo|ramen|gnocchi|tortellini|ravioli" to 10,
+    ).map { (w, m) -> Regex("""\b(?:$w)""", RegexOption.IGNORE_CASE) to m }
+
+    /**
+     * The time implied by a step that cooks something "according to package instructions", as a span at the end of
+     * that phrase, or null when the step names no such food or already states a time. Pasta is 10 minutes, white
+     * rice 15: the person adjusts from there, since the packet knows best.
+     */
+    fun impliedByPacket(text: String): DurationSpan? {
+        val by = BY_PACKET.find(text) ?: return null
+        val food = USUAL_MINUTES.firstOrNull { (re, _) -> re.containsMatchIn(text) } ?: return null
+        return DurationSpan(by.range.first, by.range.last + 1, food.second * 60, food.second * 60, implied = true)
+    }
 
     private fun number(s: String): Double = s.toDoubleOrNull() ?: WORDS.getValue(s.lowercase())
 
@@ -121,6 +142,7 @@ object Durations {
             if (found.any { it.start < end && m.range.first < it.end }) continue
             found += DurationSpan(m.range.first, end, (a * perSecond).toInt(), (b * perSecond).toInt())
         }
+        if (found.isEmpty()) impliedByPacket(text)?.let { found += it }
         return found.sortedBy { it.start }
     }
 
