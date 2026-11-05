@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.work.WorkManager
 import io.github.wellnoted.batchwise.data.AppJson
 import io.github.wellnoted.batchwise.data.HttpTransport
+import io.github.wellnoted.batchwise.data.normalizeServerUrl
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.data.SyncClient
 import io.github.wellnoted.batchwise.data.SyncReport
@@ -165,21 +166,33 @@ internal fun ServerConnectForm(
     LaunchedEffect(note) { if (note != null) message = null }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(url, { url = it }, label = { Text("Server address") }, placeholder = { Text("https://nas.your-tailnet.ts.net") },
-                supportingText = { if (url.trim().startsWith("http://")) Text("Plain http sends your token unencrypted. Fine on a home network; https (tailscale serve) is better.") },
+                supportingText = {
+                    val used = normalizeServerUrl(url)
+                    Column {
+                        if (url.isNotBlank()) Text(if (used != null) "Will use: $used" else "That doesn't look like a server address.")
+                        if (used?.startsWith("http://") == true) Text("Plain http sends your token unencrypted. Fine on a home network or over Tailscale; https is better.")
+                    }
+                },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(token, { token = it }, label = { Text(if (connected) "Device token (leave empty to keep)" else "Device token") },
                 supportingText = { Text("Create one on the server: batchwise-server token create --name phone --admin") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !checking && url.isNotBlank() && (token.isNotBlank() || connected), onClick = {
+                Button(enabled = !checking && normalizeServerUrl(url) != null && (token.isNotBlank() || connected), onClick = {
+                    val address = normalizeServerUrl(url) ?: return@Button
+                    url = address
                     checking = true
                     scope.launch {
                         message = withContext(Dispatchers.IO) {
                             val t = token.ifBlank { c.store.meta(SyncClient.META_TOKEN).orEmpty() }
+                            // The address is saved first, so a failed test never leaves the old one in use.
+                            if (c.store.meta(SyncClient.META_URL) != address) {
+                                c.store.setMeta(SyncClient.META_URL, address)
+                                c.store.setMeta(SyncClient.META_REPORT, "")
+                            }
                             runCatching {
                                 // A device token can read the sync feed; an agent token can't.
-                                HttpTransport(url, t).get("/sync/changes?after=${Long.MAX_VALUE / 2}&limit=1")
-                                c.store.setMeta(SyncClient.META_URL, url.trim())
+                                HttpTransport(address, t).get("/sync/changes?after=${Long.MAX_VALUE / 2}&limit=1")
                                 c.store.setMeta(SyncClient.META_TOKEN, t)
                                 SyncWorker.schedulePeriodic(context)
                                 SyncWorker.now(context)
@@ -188,7 +201,7 @@ internal fun ServerConnectForm(
                                 when {
                                     e.message?.contains("HTTP 401") == true -> "The server didn't accept that token."
                                     e.message?.contains("HTTP 403") == true -> "That token can't sync. Use a device token (--admin)."
-                                    else -> "Couldn't reach the server: ${e.message}"
+                                    else -> "Address saved as $address, but the server isn't reachable. ${e.message}"
                                 }
                             }
                         }

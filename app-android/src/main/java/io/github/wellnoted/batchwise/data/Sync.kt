@@ -41,6 +41,32 @@ interface SyncTransport {
 
 class SyncHttpException(val code: Int, message: String) : IOException(message)
 
+/**
+ * Turns what a person typed into the address sync will use: trims it, adds http:// when there is
+ * no scheme, and drops trailing slashes. Null when it can't be a server address.
+ */
+fun normalizeServerUrl(text: String): String? {
+    val t = text.trim().trimEnd('/')
+    if (t.isEmpty()) return null
+    val withScheme = if (Regex("^[A-Za-z][A-Za-z0-9+.-]*://").containsMatchIn(t)) t else "http://$t"
+    val url = runCatching { URL(withScheme) }.getOrNull() ?: return null
+    if (url.protocol != "http" && url.protocol != "https") return null
+    if (url.host.isNullOrBlank()) return null
+    return withScheme
+}
+
+/** "name.ts.net:8484 (resolved to 100.1.2.3)", so a DNS problem shows in the error. */
+internal fun describeTarget(baseUrl: String): String {
+    val url = runCatching { URL(baseUrl) }.getOrNull() ?: return baseUrl
+    val port = if (url.port != -1) url.port else url.defaultPort
+    val resolved = try {
+        java.net.InetAddress.getAllByName(url.host).joinToString(", ") { it.hostAddress ?: "?" }
+    } catch (e: Exception) {
+        "DNS lookup failed"
+    }
+    return "Couldn't connect to ${url.host}:$port (resolved to $resolved)"
+}
+
 /** HTTP with a bearer token. No extra libraries: the payloads are plain JSON. */
 class HttpTransport(baseUrl: String, private val token: String, private val readTimeoutMs: Int = 120_000) : SyncTransport {
     private val base = baseUrl.trim().trimEnd('/').let { if (it.endsWith("/api")) it else "$it/api" }
@@ -54,7 +80,15 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
     private fun request(method: String, path: String, body: String?, accept: String = "application/json"): ByteArray =
         exchange(method, path, body?.toByteArray(Charsets.UTF_8), accept, "application/json; charset=utf-8")
 
-    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String): ByteArray {
+    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String): ByteArray = try {
+        exchangeOnce(method, path, body, accept, contentType)
+    } catch (e: SyncHttpException) {
+        throw e
+    } catch (e: IOException) {
+        throw IOException("${describeTarget(base)}: ${e.message ?: e::class.simpleName}", e)
+    }
+
+    private fun exchangeOnce(method: String, path: String, body: ByteArray?, accept: String, contentType: String): ByteArray {
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
