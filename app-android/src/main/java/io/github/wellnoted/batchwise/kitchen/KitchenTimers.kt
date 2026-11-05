@@ -20,6 +20,7 @@ import io.github.wellnoted.batchwise.core.kitchen.CookingSession
 import io.github.wellnoted.batchwise.core.kitchen.CookingSessions
 import io.github.wellnoted.batchwise.core.kitchen.KitchenTimer
 import io.github.wellnoted.batchwise.core.kitchen.SessionNotification
+import io.github.wellnoted.batchwise.core.kitchen.SessionTimerRow
 import io.github.wellnoted.batchwise.core.kitchen.TimerBoard
 import io.github.wellnoted.batchwise.core.kitchen.TimerNotifications
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +58,10 @@ object KitchenTimers {
     private const val KEY_WARNED = "warned_notifications_off"
 
     /** The alert when a timer runs out: loud, heads-up. The id is kept from before so a sound the user chose stays. */
-    const val CHANNEL = "kitchen_timers_v1"
+    const val CHANNEL = "kitchen_timers_v2"
+
+    /** Fallback alert with the alarm tone on the channel, for when [TimerAlarm] can't play it. */
+    const val SOUND_CHANNEL = "kitchen_timers_sound_v1"
 
     /** The countdown while a timer runs: quiet. */
     const val RUNNING_CHANNEL = "kitchen_timers_running_v1"
@@ -66,6 +70,7 @@ object KitchenTimers {
     const val COOKING_CHANNEL = "kitchen_cooking_v1"
     private const val TAG = "kitchen_timer"
     private const val SESSION_TAG = "kitchen_cooking"
+    private const val RECIPE_TAG = "kitchen_cooking_recipe"
     private const val SUMMARY_ID = 1
     const val ADD_MS = 5 * 60_000L
     const val ADD_ONE_MS = 60_000L
@@ -121,11 +126,13 @@ object KitchenTimers {
     }
 
     fun addTime(context: Context, id: String, ms: Long = ADD_MS) {
+        TimerAlarm.stop(context)
         cancelNotification(context, id)
         change(context) { it.addTime(id, ms, System.currentTimeMillis()) }
     }
 
     fun stop(context: Context, id: String) {
+        TimerAlarm.stop(context)
         cancelNotification(context, id)
         change(context) { it.stop(id) }
     }
@@ -137,7 +144,9 @@ object KitchenTimers {
         val due = board.due(now)
         if (due.isNotEmpty()) {
             val sessionOf = TimerNotifications.plan(board, now, loadSessions(context)).sessionOf
-            due.forEach { notify(context, it, sessionOf[it.id]) }
+            // One tone for however many ran out together; the notifications say which.
+            val rang = TimerAlarm.start(context)
+            due.forEach { notify(context, it, sessionOf[it.id], silent = rang) }
         }
         change(context) { b -> due.fold(b) { acc, t -> acc.markNotified(t.id) } }
     }
@@ -197,12 +206,12 @@ object KitchenTimers {
     private fun openFor(context: Context, sessionKey: String?) = if (sessionKey != null) openCooking(context, sessionKey) else openTimers(context)
 
     /** The expanded cooking notification: recipe, step, and one row per timer with its countdown and its own Cancel / +1 / +5. */
-    private fun cookingView(context: Context, s: SessionNotification): RemoteViews {
+    private fun cookingView(context: Context, title: String, text: String, rows: List<SessionTimerRow>, more: Int): RemoteViews {
         val big = RemoteViews(context.packageName, R.layout.notification_cooking)
-        big.setTextViewText(R.id.cook_title, s.title)
-        big.setTextViewText(R.id.cook_step, s.text)
+        big.setTextViewText(R.id.cook_title, title)
+        big.setTextViewText(R.id.cook_step, text)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT
-        s.rows.forEach { r ->
+        rows.forEach { r ->
             val row = RemoteViews(context.packageName, R.layout.notification_timer_row)
             row.setTextViewText(R.id.row_name, r.what)
             if (r.done) {
@@ -220,8 +229,8 @@ object KitchenTimers {
             row.setOnClickPendingIntent(R.id.row_plus1, pending(context, TimerReceiver.ACTION_ADD, r.timerId, flags, ADD_ONE_MS))
             big.addView(R.id.cook_rows, row)
         }
-        if (s.more > 0) {
-            big.setTextViewText(R.id.cook_more, "+${s.more} more timers in the app")
+        if (more > 0) {
+            big.setTextViewText(R.id.cook_more, "+$more more timers in the app")
             big.setViewVisibility(R.id.cook_more, View.VISIBLE)
         }
         return big
@@ -237,9 +246,11 @@ object KitchenTimers {
         val plan = TimerNotifications.plan(board, System.currentTimeMillis(), sessions)
         val keep = plan.keepIds.map { it.hashCode() }.toSet()
         val keepSessions = plan.keepSessionKeys.map { it.hashCode() }.toSet()
+        val keepRecipes = plan.keepRecipeIds.map { it.hashCode() }.toSet()
         nm.activeNotifications.forEach {
             if (it.tag == TAG && it.id != SUMMARY_ID && it.id !in keep) nm.cancel(TAG, it.id)
             if (it.tag == SESSION_TAG && it.id !in keepSessions) nm.cancel(SESSION_TAG, it.id)
+            if (it.tag == RECIPE_TAG && it.id !in keepRecipes) nm.cancel(RECIPE_TAG, it.id)
         }
         if (plan.summary == null) nm.cancel(TAG, SUMMARY_ID)
         if (!canNotify(context)) return
@@ -256,10 +267,32 @@ object KitchenTimers {
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-                .setCustomBigContentView(cookingView(context, s))
+                .setCustomBigContentView(cookingView(context, s.title, s.text, s.rows, s.more))
                 .setContentIntent(openCooking(context, s.key))
+                // The summary of its recipes' notifications, when it has any.
+                .setGroup("cook:" + s.key)
+                .setGroupSummary(plan.recipes.any { it.sessionKey == s.key })
                 .build()
             nm.notify(SESSION_TAG, s.key.hashCode(), n)
+        }
+        plan.recipes.forEach { r ->
+            val n = NotificationCompat.Builder(context, COOKING_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(r.recipe)
+                .setContentText(r.rows.firstOrNull()?.what ?: r.text)
+                .setSubText(r.text)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomBigContentView(cookingView(context, r.recipe, r.text, r.rows, r.more))
+                .setContentIntent(openCooking(context, r.sessionKey))
+                .setGroup("cook:" + r.sessionKey)
+                .build()
+            nm.notify(RECIPE_TAG, r.id.hashCode(), n)
         }
         plan.running.forEach { r ->
             val n = NotificationCompat.Builder(context, RUNNING_CHANNEL)
@@ -324,13 +357,21 @@ object KitchenTimers {
                 setShowBadge(false)
             })
         }
+        // The older channel's settings can't be changed once made, so the alert moved to a new one: the tone is played by TimerAlarm.
+        nm.deleteNotificationChannel("kitchen_timers_v1")
+        if (nm.getNotificationChannel(SOUND_CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(SOUND_CHANNEL, "Finished timers (phone's sound)", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Used only when the app can't play the alarm itself."
+                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), TimerAlarm.attributes)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 600, 300, 600, 300, 600)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            })
+        }
         if (nm.getNotificationChannel(CHANNEL) != null) return
         val channel = NotificationChannel(CHANNEL, "Finished timers", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Rings when a cooking timer runs out, even with the screen off."
-            setSound(
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-            )
+            description = "A timer that runs out buzzes and shows here; the alarm tone itself is played by the app, as an alarm."
+            setSound(null, null)
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 600, 300, 600, 300, 600)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
@@ -339,12 +380,13 @@ object KitchenTimers {
         nm.createNotificationChannel(channel)
     }
 
-    private fun notify(context: Context, timer: KitchenTimer, sessionKey: String?) {
+    /** [silent]: the alarm tone is already playing, so the notification only shows and vibrates. */
+    private fun notify(context: Context, timer: KitchenTimer, sessionKey: String?, silent: Boolean) {
         if (!canNotify(context)) return
         ensureChannels(context)
         val nm = context.getSystemService(NotificationManager::class.java)
         val id = timer.id
-        val n = NotificationCompat.Builder(context, CHANNEL)
+        val n = NotificationCompat.Builder(context, if (silent) CHANNEL else SOUND_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(TimerNotifications.doneTitle(timer))
             .setContentText(timer.label)
@@ -359,7 +401,7 @@ object KitchenTimers {
             .addAction(0, "+1 min", pending(context, TimerReceiver.ACTION_ADD, id, PendingIntent.FLAG_UPDATE_CURRENT, ADD_ONE_MS))
             .build()
         // Keep ringing and buzzing until it's dealt with, not once. It stays in the shade until dismissed.
-        n.flags = n.flags or android.app.Notification.FLAG_INSISTENT
+        if (!silent) n.flags = n.flags or android.app.Notification.FLAG_INSISTENT
         nm.notify(TAG, id.hashCode(), n)
     }
 
