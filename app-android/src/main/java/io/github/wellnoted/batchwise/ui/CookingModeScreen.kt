@@ -108,7 +108,7 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
         val units = WeightUnits.of(store)
         val photos = recipeIds.mapNotNull { id -> store.imagePath(id)?.let { id to it } }.toMap()
         if (session) {
-            val s = PrepSession.build(recipeIds, from!!, to!!, store.planEntries(from, to), store::recipe, household, catalog)
+            val s = PrepSession.build(recipeIds, from!!, to!!, store.planEntries(from, to), store::recipe, household, catalog, io.github.wellnoted.batchwise.data.PrepOrder.load(store, recipeIds, from))
             val lines = s.recipes.associate { r -> r.recipe.id to r.lines.associateBy { ShoppingListBuilder.normalizeName(it.name) } }
             val plan = CookingPlan.forSession(s, amount = { rid, ing -> lines[rid]?.get(ShoppingListBuilder.normalizeName(ing.name))?.quantity })
             CookData(plan, units, photos, "the whole batch")
@@ -244,6 +244,7 @@ private fun Pager(plan: CookingPlan, state: androidx.compose.foundation.pager.Pa
                 p.annotation.tempF?.let { "$it°F" },
             )
             if (how.isNotEmpty()) Text(how.joinToString(" · "), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            p.note?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.tertiary) }
             if (withIngredients) IngredientsFor(p, d.units)
         }
     }

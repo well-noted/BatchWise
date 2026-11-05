@@ -19,6 +19,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Scale
 import androidx.compose.material3.AssistChip
@@ -70,13 +73,16 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     // Versions made during the cook ("I'm out of rice") join the session; a recipe whose meals moved to one drops out.
     var sessionIds by rememberSaveable { mutableStateOf(recipeIds) }
     val recipeIds = sessionIds
-    val data by rememberQuery(recipeIds, from, to) {
+    // Bumped when the cook drags a step, so the timeline is worked out again around the new order.
+    var orderTick by rememberSaveable { mutableStateOf(0) }
+    var planning by rememberSaveable { mutableStateOf(false) }
+    val data by rememberQuery(recipeIds, from, to, orderTick) {
         val entries = store.planEntries(from, to)
         // Core leaves cooked meals out of the session; the phone lists those recipes as ticked off.
         val portioned = entries.filter { it.cookedOn != null }.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }
             .distinct().filter { it in recipeIds }.mapNotNull(store::recipe)
             .filter { !it.prep.onTheDay }.map { it.title } // made fresh: core's note covers it; ready to eat has nothing to portion
-        val session = PrepSession.build(recipeIds, from, to, entries, store::recipe, store.household() ?: Household(), catalog)
+        val session = PrepSession.build(recipeIds, from, to, entries, store::recipe, store.household() ?: Household(), catalog, io.github.wellnoted.batchwise.data.PrepOrder.load(store, recipeIds, from))
         // Frozen things this session's meals need out of the freezer.
         val ids = session.recipes.flatMap { r -> r.entries.map { it.id } }.toSet()
         val today = Dates.today().toString()
@@ -135,7 +141,11 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                     "${s.recipes.size} recipe${if (s.recipes.size == 1) "" else "s"} · about ${minutes(t)}" + if (seq > t) " (${minutes(seq)} one after another)" else "",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                if (s.schedule.tasks.isNotEmpty()) androidx.compose.material3.Button(onClick = onCook, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Start cooking") }
+                if (s.schedule.tasks.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(onClick = onCook, Modifier.weight(1f)) { Text("Start cooking") }
+                    if (planning) androidx.compose.material3.FilledTonalButton(onClick = { planning = false }, Modifier.weight(1f)) { Text("Done planning") }
+                    else androidx.compose.material3.OutlinedButton(onClick = { planning = true }, Modifier.weight(1f)) { Text("Plan the order") }
+                }
                 s.notes.filter { !it.contains("already cooked") }.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
                 cookNotes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
             }
@@ -149,7 +159,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                 }
             }
             items(s.recipes, key = { "r/" + it.recipe.id }) { r ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                Card(colors = CardDefaults.cardColors(containerColor = tinted(color.getValue(r.recipe.id), MaterialTheme.colorScheme.surfaceContainerHigh))) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.foundation.layout.Box(
@@ -222,9 +232,44 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                 Text("Slow, hands-free steps start first; the rest fits around them. Times are from when you begin.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            items(s.schedule.tasks, key = { "t/${it.task.recipeId}/${it.task.stepIndex}" }) { st ->
+            if (planning) item(key = "planner") {
+                val shown = s.schedule.tasks
+                val keys = shown.map { io.github.wellnoted.batchwise.core.cooking.PlanOrder.key(it.task) }
+                fun moveStep(i: Int, j: Int) {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { io.github.wellnoted.batchwise.data.PrepOrder.move(c.store, recipeIds, from, keys, i, j) }
+                        orderTick++
+                    }
+                }
+                Text(
+                    "Press and hold a step, then drag it to where you want it, or use the arrows. A recipe's own steps stay in order, and timers keep running while you do other things.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                androidx.compose.material3.TextButton(onClick = { scope.launch { withContext(Dispatchers.IO) { io.github.wellnoted.batchwise.data.PrepOrder.clear(c.store, recipeIds, from) }; orderTick++ } }) { Text("Suggested order") }
+                DragReorderList(shown, 92.dp, onMove = { i, j -> moveStep(i, j) }) { st, dragging ->
+                    val i = shown.indexOf(st)
+                    Card(
+                        Modifier.fillMaxSize().padding(vertical = 4.dp),
+                        colors = CardDefaults.cardColors(containerColor = tinted(color.getValue(st.task.recipeId), MaterialTheme.colorScheme.surfaceContainerHigh)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = if (dragging) 8.dp else 0.dp),
+                    ) {
+                        Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.DragHandle, "Press and hold to drag", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f)) {
+                                Text("${clock(st.start)} · ${st.task.recipeTitle} · ${minutes(st.end - st.start)}" + if (st.task.annotation.passive) " · hands-free" else "",
+                                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(st.task.text, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            Column {
+                                androidx.compose.material3.IconButton(onClick = { moveStep(i, i - 1) }, enabled = i > 0, modifier = Modifier.size(36.dp)) { Icon(Icons.Outlined.KeyboardArrowUp, "Move earlier") }
+                                androidx.compose.material3.IconButton(onClick = { moveStep(i, i + 1) }, enabled = i < shown.lastIndex, modifier = Modifier.size(36.dp)) { Icon(Icons.Outlined.KeyboardArrowDown, "Move later") }
+                            }
+                        }
+                    }
+                }
+            } else items(s.schedule.tasks, key = { "t/${it.task.recipeId}/${it.task.stepIndex}" }) { st ->
                 val key = "t/${st.task.recipeId}/${st.task.stepIndex}"
-                TaskCard(st.task, key in done, color.getValue(st.task.recipeId), { tick(key) }, lead = clock(st.start), length = st.end - st.start)
+                TaskCard(st.task, key in done, color.getValue(st.task.recipeId), { tick(key) }, lead = clock(st.start), length = st.end - st.start, note = st.note)
             }
 
             // Overnight steps once a recipe's cooking has begun (chilling until set): they carry on after the session.
@@ -326,8 +371,8 @@ private fun CheckRow(checked: Boolean, onToggle: () -> Unit, content: @Composabl
  * crossed out.
  */
 @Composable
-private fun TaskCard(task: io.github.wellnoted.batchwise.core.cooking.CookTask, done: Boolean, recipeColor: androidx.compose.ui.graphics.Color, onToggle: () -> Unit, lead: String, length: Int? = null) {
-    StepCard(done, onToggle) {
+private fun TaskCard(task: io.github.wellnoted.batchwise.core.cooking.CookTask, done: Boolean, recipeColor: androidx.compose.ui.graphics.Color, onToggle: () -> Unit, lead: String, length: Int? = null, note: String? = null) {
+    StepCard(done, onToggle, recipeColor) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(lead, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             androidx.compose.foundation.layout.Box(Modifier.size(10.dp).background(recipeColor, androidx.compose.foundation.shape.CircleShape))
@@ -341,15 +386,22 @@ private fun TaskCard(task: io.github.wellnoted.batchwise.core.cooking.CookTask, 
             if (task.miseEnPlace) "get ready" else null,
         )
         if (how.isNotEmpty()) Text(how.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Medium) }
     }
 }
 
+/** [surface] with a wash of [recipe]'s colour, so a whole card says which recipe it belongs to. */
+@Composable
+internal fun tinted(recipe: androidx.compose.ui.graphics.Color, surface: androidx.compose.ui.graphics.Color): androidx.compose.ui.graphics.Color =
+    androidx.compose.ui.graphics.lerp(surface, recipe, 0.28f)
+
 /** The card behind every step: the tick on the right, the whole card tappable. */
 @Composable
-private fun StepCard(done: Boolean, onToggle: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun StepCard(done: Boolean, onToggle: () -> Unit, tint: androidx.compose.ui.graphics.Color? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Card(
         Modifier.fillMaxWidth().alpha(if (done) 0.6f else 1f)
             .toggleable(value = done, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = { onToggle() }),
+        colors = if (tint == null) CardDefaults.cardColors() else CardDefaults.cardColors(containerColor = tinted(tint, MaterialTheme.colorScheme.surfaceContainerHigh)),
     ) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)

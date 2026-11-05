@@ -160,7 +160,7 @@ object CookScheduler {
         }
 
         val end = scheduled.maxOfOrNull { it.end } ?: 0
-        return CookSchedule(withOvenNotes(scheduled, kitchen).sortedWith(compareBy({ it.start }, { it.task.recipeTitle })), end, excluded)
+        return CookSchedule(withOvenNotes(scheduled, kitchen).sortedWith(compareBy({ it.start }, { rank[PlanOrder.key(it.task)] ?: Int.MAX_VALUE }, { it.task.recipeTitle })), end, excluded)
     }
 
     private val PREHEAT = Regex("""pre-?heat""", RegexOption.IGNORE_CASE)

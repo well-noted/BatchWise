@@ -160,3 +160,41 @@ internal fun PrepStartButton(item: UpcomingPrepItem, modifier: Modifier = Modifi
         modifier,
     ) { Text(if (item.soak) "Start soaking" else "Start cooking beans") }
 }
+
+/**
+ * How many ovens and large burners the household cooks with. Prep sessions are timed around them: no more pans going
+ * at once than there are burners, and dishes at one temperature share the oven. A household setting that syncs; the
+ * standard kitchen (one oven, four burners) applies until it's changed.
+ */
+@Composable
+internal fun KitchenEquipmentSetting() {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val kitchen by rememberQuery { (store.household() ?: io.github.wellnoted.batchwise.core.household.Household()).kitchen }
+    val k = kitchen ?: return
+    fun set(ovens: Int, burners: Int) {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            io.github.wellnoted.batchwise.data.PrepOrder.setKitchen(c.store, ovens.coerceIn(1, 4), burners.coerceIn(1, 8))
+            runCatching { io.github.wellnoted.batchwise.data.SyncClient.configured(c.store)?.sync() }
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Your kitchen", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Prep sessions are timed around this: a double oven bakes two things at once (put in staggered so they finish together), and no more pans run than you have large burners.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Counter("Ovens", if (k.ovens == 2) "double oven" else null, k.ovens, 1..4) { set(it, k.burners) }
+        Counter("Large burners", null, k.burners, 1..8) { set(k.ovens, it) }
+    }
+}
+
+@Composable
+private fun Counter(label: String, note: String?, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label + (note?.let { " ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        TextButton(onClick = { onChange(value - 1) }, enabled = value > range.first) { Text("−") }
+        Text("$value", style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = { onChange(value + 1) }, enabled = value < range.last) { Text("+") }
+    }
+}

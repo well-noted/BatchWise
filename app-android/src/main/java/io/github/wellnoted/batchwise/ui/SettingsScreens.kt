@@ -428,6 +428,8 @@ fun RecipesSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
                 )
                 GroupDivider()
                 HomemadeBeansSetting()
+                GroupDivider()
+                KitchenEquipmentSetting()
             }
         }
     }
