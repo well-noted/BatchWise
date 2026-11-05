@@ -1,7 +1,6 @@
 package io.github.wellnoted.batchwise.data
 
 import io.github.wellnoted.batchwise.core.cooking.PlanOrder
-import io.github.wellnoted.batchwise.core.state.Change
 
 /**
  * The order the cook chose for a prep session's steps, kept on this phone (it is a way of working, not household data)
@@ -21,10 +20,4 @@ object PrepOrder {
     /** Moves one step in the shown order, and keeps the result. Returns the new full order. */
     fun move(store: Store, recipeIds: List<String>, from: String, shown: List<String>, fromIndex: Int, toIndex: Int): List<String> =
         PlanOrder.move(shown, fromIndex, toIndex).also { save(store, recipeIds, from, it) }
-
-    /** The household's oven and burner count, as a change that syncs. */
-    fun setKitchen(store: Store, ovens: Int, burners: Int): Long? {
-        val change = Change.SetKitchenEquipment(ovens, burners)
-        return store.commit(change.describe(), listOf(change))
-    }
 }

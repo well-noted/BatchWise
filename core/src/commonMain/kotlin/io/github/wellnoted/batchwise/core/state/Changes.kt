@@ -1067,14 +1067,26 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = listOf(SetHomemadeBeans(before.data.household.homemadeBeans))
     }
 
-    /** How many ovens and large burners the household cooks with ([Household.kitchen]); prep sessions are timed around them. */
-    @Serializable @SerialName("set_kitchen_equipment")
-    data class SetKitchenEquipment(val ovens: Int, val burners: Int) : Change {
+    /** How many of one kind of appliance the household has ([Household.appliances]); 0 removes it. Prep sessions are timed around them. */
+    @Serializable @SerialName("set_appliance")
+    data class SetAppliance(val type: io.github.wellnoted.batchwise.core.cooking.ApplianceType, val count: Int) : Change {
         override val domain get() = Domain.HOUSEHOLD
-        override fun describe() = "Cook with ${if (ovens == 2) "a double oven" else if (ovens == 1) "one oven" else "$ovens ovens"} and $burners large burner${if (burners == 1) "" else "s"}"
-        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(kitchen = s.data.household.kitchen.copy(ovens = ovens.coerceIn(1, 4), burners = burners.coerceIn(1, 8)))))
-        override fun keys(before: Snapshot) = setOf("kitchen-equipment")
-        override fun inverse(before: Snapshot) = listOf(SetKitchenEquipment(before.data.household.kitchen.ovens, before.data.household.kitchen.burners))
+        override fun describe() = if (count <= 0) "No ${type.label.lowercase()}" else "${type.label}: $count"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.let {
+            it.copy(appliances = io.github.wellnoted.batchwise.core.cooking.Appliances.with(it.appliances, type, count))
+        }))
+        override fun keys(before: Snapshot) = setOf("appliance:${type.name}")
+        override fun inverse(before: Snapshot) = listOf(SetAppliance(type, io.github.wellnoted.batchwise.core.cooking.Appliances.count(before.data.household.appliances, type)))
+    }
+
+    /** Whether the household always cooks dried beans and lentils in the Instant Pot ([Household.instantPotBeans]). */
+    @Serializable @SerialName("set_instant_pot_beans")
+    data class SetInstantPotBeans(val on: Boolean) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = if (on) "Always cook beans in the Instant Pot" else "Stop always cooking beans in the Instant Pot"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(instantPotBeans = on)))
+        override fun keys(before: Snapshot) = setOf("instant-pot-beans")
+        override fun inverse(before: Snapshot) = listOf(SetInstantPotBeans(before.data.household.instantPotBeans))
     }
 
     @Serializable @SerialName("upsert_product")

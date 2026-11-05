@@ -13,6 +13,7 @@ enum class WizardStep(
     PEOPLE("Who's eating", true, "Settings → Household"),
     CALORIES("Units and calories", true, "Settings → Display → Measurements, and Settings → Household → a person"),
     DAY("Your day and food", true, "Settings → Household → a person (plan type, allergies and diets)"),
+    KITCHEN("Your kitchen", true, "Settings \u2192 Kitchen and prep \u2192 Your kitchen"),
     TOUR("A quick tour", true, ""),
     DONE("All set", false, ""),
 }

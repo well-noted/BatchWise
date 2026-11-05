@@ -344,11 +344,14 @@ data class Household(
      */
     val homemadeBeans: Boolean = false,
     /**
-     * The household's cooking equipment, which prep sessions are timed around: how many ovens (a double oven is 2) and large
-     * burners. Left out of the JSON until someone sets it, so older apps see no change.
+     * The household's cooking equipment, which prep sessions are timed around (see [io.github.wellnoted.batchwise.core.cooking.kitchenSetup]).
+     * Empty until someone lists it, when the standard kitchen is assumed; left out of the JSON then, so older apps see no change.
      */
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val kitchen: io.github.wellnoted.batchwise.core.cooking.KitchenSetup = io.github.wellnoted.batchwise.core.cooking.KitchenSetup(),
+    val appliances: List<io.github.wellnoted.batchwise.core.cooking.Appliance> = emptyList(),
+    /** Always cook dried beans and lentils in the Instant Pot (only meaningful with one in [appliances]). */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val instantPotBeans: Boolean = false,
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
 

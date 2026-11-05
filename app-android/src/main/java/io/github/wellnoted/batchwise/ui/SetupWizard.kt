@@ -102,6 +102,10 @@ fun SetupWizard(rerun: Boolean, onExit: () -> Unit) {
                 WizardStep.PEOPLE -> PeopleStep()
                 WizardStep.CALORIES -> CaloriesStep(next)
                 WizardStep.DAY -> DayStep(next)
+                WizardStep.KITCHEN -> {
+                    Heading("Your kitchen", "Say what you cook with, so prep sessions are timed around it. A double oven, an Instant Pot or two large burners all change the plan. You can change this any time.")
+                    KitchenEquipmentSetting()
+                }
                 WizardStep.TOUR -> TourStep()
                 WizardStep.DONE -> DoneStep(flow, rerun)
             }

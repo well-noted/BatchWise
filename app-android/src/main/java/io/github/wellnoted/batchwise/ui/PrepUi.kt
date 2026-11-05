@@ -162,38 +162,57 @@ internal fun PrepStartButton(item: UpcomingPrepItem, modifier: Modifier = Modifi
 }
 
 /**
- * How many ovens and large burners the household cooks with. Prep sessions are timed around them: no more pans going
- * at once than there are burners, and dishes at one temperature share the oven. A household setting that syncs; the
- * standard kitchen (one oven, four burners) applies until it's changed.
+ * The household's cooking equipment: which appliances it has and how many (a double oven is its own kind, not two ovens).
+ * Prep sessions are timed around them, and with an Instant Pot the household can choose to always cook beans in it.
+ * A household setting that syncs; the standard kitchen (one oven, four burners) is assumed until something is listed.
+ * Used in Settings and in first-time setup.
  */
 @Composable
 internal fun KitchenEquipmentSetting() {
     val c = appContainer()
     val scope = rememberCoroutineScope()
-    val kitchen by rememberQuery { (store.household() ?: io.github.wellnoted.batchwise.core.household.Household()).kitchen }
-    val k = kitchen ?: return
-    fun set(ovens: Int, burners: Int) {
+    val household by rememberQuery { store.household() ?: io.github.wellnoted.batchwise.core.household.Household() }
+    val h = household ?: return
+    fun commit(change: io.github.wellnoted.batchwise.core.state.Change) {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            io.github.wellnoted.batchwise.data.PrepOrder.setKitchen(c.store, ovens.coerceIn(1, 4), burners.coerceIn(1, 8))
+            c.store.commit(change.describe(), listOf(change))
             runCatching { io.github.wellnoted.batchwise.data.SyncClient.configured(c.store)?.sync() }
         }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Your kitchen", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Prep sessions are timed around this: a double oven bakes two things at once (put in staggered so they finish together), and no more pans run than you have large burners.",
+            "Prep sessions are timed around what you have: a double oven bakes two things at once (put in staggered so they finish together), no more pans run than you have large burners, and one Instant Pot cooks one batch at a time.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Counter("Ovens", if (k.ovens == 2) "double oven" else null, k.ovens, 1..4) { set(it, k.burners) }
-        Counter("Large burners", null, k.burners, 1..8) { set(k.ovens, it) }
+        io.github.wellnoted.batchwise.core.cooking.ApplianceType.entries.forEach { type ->
+            val n = io.github.wellnoted.batchwise.core.cooking.Appliances.count(h.appliances, type)
+            Counter(type.label, type.hint.takeIf { it.isNotEmpty() }, n, 0..type.max) { commit(io.github.wellnoted.batchwise.core.state.Change.SetAppliance(type, it)) }
+        }
+        if (io.github.wellnoted.batchwise.core.cooking.Appliances.count(h.appliances, io.github.wellnoted.batchwise.core.cooking.ApplianceType.INSTANT_POT) > 0) {
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Always cook beans in the Instant Pot", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Dried beans and lentils in recipes are timed as a hands-free pressure cook (cooking times for each kind come from a built-in table), and a step that cooks them says so.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(h.instantPotBeans, { commit(io.github.wellnoted.batchwise.core.state.Change.SetInstantPotBeans(it)) })
+            }
+        }
     }
 }
 
 @Composable
-private fun Counter(label: String, note: String?, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+private fun Counter(label: String, hint: String?, value: Int, range: IntRange, onChange: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label + (note?.let { " ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        TextButton(onClick = { onChange(value - 1) }, enabled = value > range.first) { Text("−") }
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        TextButton(onClick = { onChange(value - 1) }, enabled = value > range.first) { Text("\u2212") }
         Text("$value", style = MaterialTheme.typography.titleMedium)
         TextButton(onClick = { onChange(value + 1) }, enabled = value < range.last) { Text("+") }
     }

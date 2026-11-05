@@ -106,13 +106,6 @@ object Durations {
     /** "cook the pasta … according to the package instructions": the step names no time, the packet does. */
     private val BY_PACKET = Regex("""\b(?:according to|as (?:directed|per|instructed)(?: (?:on|by))?|following|per)\s+(?:the\s+)?(?:package|packet|box|pack|label)(?:\s+(?:directions|instructions|instruction|directions))?""", RegexOption.IGNORE_CASE)
 
-    /** Typical cooking times for foods a step cooks "by the packet", in minutes. The first matching word wins, so list specific ones first. */
-    private val USUAL_MINUTES: List<Pair<Regex, Int>> = listOf(
-        "brown rice" to 40, "wild rice" to 45, "rice" to 15, "quinoa" to 15, "couscous" to 5, "lentil" to 20, "barley" to 30, "farro" to 30,
-        "oats|oatmeal|porridge" to 10,
-        "pasta|spaghetti|linguine|penne|fusilli|macaroni|rigatoni|fettuccine|noodle|orzo|ramen|gnocchi|tortellini|ravioli" to 10,
-    ).map { (w, m) -> Regex("""\b(?:$w)""", RegexOption.IGNORE_CASE) to m }
-
     /**
      * The time implied by a step that cooks something "according to package instructions", as a span at the end of
      * that phrase, or null when the step names no such food or already states a time. Pasta is 10 minutes, white
@@ -120,8 +113,8 @@ object Durations {
      */
     fun impliedByPacket(text: String): DurationSpan? {
         val by = BY_PACKET.find(text) ?: return null
-        val food = USUAL_MINUTES.firstOrNull { (re, _) -> re.containsMatchIn(text) } ?: return null
-        return DurationSpan(by.range.first, by.range.last + 1, food.second * 60, food.second * 60, implied = true)
+        val food = io.github.wellnoted.batchwise.core.cooking.CookingReference.find(text) ?: return null
+        return DurationSpan(by.range.first, by.range.last + 1, food.stovetopMinutes * 60, food.stovetopMinutes * 60, implied = true)
     }
 
     private fun number(s: String): Double = s.toDoubleOrNull() ?: WORDS.getValue(s.lowercase())

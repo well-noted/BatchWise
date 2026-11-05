@@ -19,6 +19,12 @@ data class KitchenSetup(
     /** Large burners: how many pans can be on the stovetop at once. A household setting. */
     val burners: Int = 4,
     val microwaves: Int = 1,
+    /** Instant Pots (electric pressure cookers) there are to use. */
+    val instantPots: Int = 1,
+    /** The two ovens are one double oven, which the plan says by name. */
+    val doubleOven: Boolean = false,
+    /** Cook dried beans and lentils in the Instant Pot, whatever the recipe says. Only with an Instant Pot to cook in. */
+    val instantPotBeans: Boolean = false,
     /** Minutes of hands-on time to start a passive task (load the oven, set the timer). */
     val passiveSetupMinutes: Int = 2,
     /** The duration assumed for a step with no stated time. */
@@ -36,6 +42,8 @@ data class CookTask(
     val minutes: Int,
     /** Part of the recipe's leading prep, which the UI groups as mise en place across recipes. */
     val miseEnPlace: Boolean,
+    /** Something to tell the cook that the step's text doesn't: this step was moved to the Instant Pot, with its times. */
+    val note: String? = null,
 )
 
 /**
@@ -87,13 +95,21 @@ object CookScheduler {
         val chains = recipes.filter { it.prep != PrepStyle.READY_TO_EAT }.map { r ->
             var seenCook = false
             r.steps.mapIndexedNotNull { i, step ->
-                val a = StepAnnotator.effective(step.annotation, step.text)
+                var a = StepAnnotator.effective(step.annotation, step.text)
+                var potNote: String? = null
+                // Dried beans and lentils go in the Instant Pot when the household always does that: a hands-free pressure cook.
+                val legume = if (kitchen.instantPotBeans && kitchen.instantPots > 0) CookingReference.dryLegumeStep(step.text) else null
+                if (legume != null) {
+                    val total = legume.pressureMinutes!! + legume.releaseMinutes + POT_COMES_UP_MINUTES
+                    a = a.copy(minMinutes = total, maxMinutes = total, passive = true, equipment = setOf(Equipment.PRESSURE_COOKER), phase = Phase.COOK)
+                    potNote = "In the Instant Pot: ${legume.label} on high pressure for ${legume.pressureMinutes} min, then ${legume.releaseMinutes} min natural release (about $POT_COMES_UP_MINUTES min first to come up to pressure)."
+                }
                 val minutes = (((a.minMinutes ?: kitchen.defaultStepMinutes) + (a.maxMinutes ?: a.minMinutes ?: kitchen.defaultStepMinutes)) / 2)
                     .coerceAtLeast(1)
                 // Leading hands-on prep, before the recipe's first cooking step. The UI groups these as mise en place.
                 val miseEnPlace = !seenCook && a.phase == Phase.PREP && !a.passive
                 if (a.phase != Phase.PREP || a.passive) seenCook = true
-                val task = CookTask(r.id, r.title, i, step.text, a, minutes, miseEnPlace)
+                val task = CookTask(r.id, r.title, i, step.text, a, minutes, miseEnPlace, potNote)
                 if (a.phase == Phase.SERVE || (kitchen.excludeOvernight && minutes >= 480)) {
                     excluded += task; null
                 } else task
@@ -127,6 +143,7 @@ object CookScheduler {
             ) return false
             if (Equipment.STOVETOP in a.equipment && using(Equipment.STOVETOP).size >= kitchen.burners) return false
             if (Equipment.MICROWAVE in a.equipment && using(Equipment.MICROWAVE).size >= kitchen.microwaves) return false
+            if (Equipment.PRESSURE_COOKER in a.equipment && using(Equipment.PRESSURE_COOKER).size >= kitchen.instantPots.coerceAtLeast(1)) return false
             return true
         }
 
@@ -147,7 +164,7 @@ object CookScheduler {
                 }
                 if (!equipmentFree(task.annotation, t, t + task.minutes)) continue
                 val handsOn = if (task.annotation.passive) minOf(kitchen.passiveSetupMinutes, task.minutes) else task.minutes
-                val s = ScheduledTask(task, t, t + task.minutes, t + handsOn)
+                val s = ScheduledTask(task, t, t + task.minutes, t + handsOn, task.note)
                 cookBusy[cook] = t + handsOn
                 scheduled += s
                 running += s
@@ -162,6 +179,9 @@ object CookScheduler {
         val end = scheduled.maxOfOrNull { it.end } ?: 0
         return CookSchedule(withOvenNotes(scheduled, kitchen).sortedWith(compareBy({ it.start }, { rank[PlanOrder.key(it.task)] ?: Int.MAX_VALUE }, { it.task.recipeTitle })), end, excluded)
     }
+
+    /** Minutes an Instant Pot takes to come up to pressure once filled and sealed. */
+    const val POT_COMES_UP_MINUTES = 10
 
     private val PREHEAT = Regex("""pre-?heat""", RegexOption.IGNORE_CASE)
 
@@ -180,7 +200,7 @@ object CookScheduler {
             }
             for (g in groups.filter { it.size >= 2 }) {
                 val first = g.first()
-                val oven = if (kitchen.ovens >= 2) "double oven" else "oven"
+                val oven = if (kitchen.doubleOven) "double oven" else if (kitchen.ovens >= 2) "ovens" else "oven"
                 notes[first] = "Preheat the $oven to $temp°F: ${g.size} dishes go in at this temperature."
                 for (later in g.drop(1)) {
                     val wait = later.start - first.start

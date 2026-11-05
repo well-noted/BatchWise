@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.cooking.kitchenSetup
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
@@ -38,8 +39,7 @@ class PrepOrderTest {
         assertEquals(order, PrepOrder.load(store, listOf("a", "b"), "2026-11-03"), "the same session in any order of its recipes")
         PrepOrder.clear(store, listOf("a", "b"), "2026-11-03")
         assertEquals(emptyList(), PrepOrder.load(store, listOf("a", "b"), "2026-11-03"))
-        PrepOrder.setKitchen(store, 2, 2)
-        assertEquals(2, store.household()!!.kitchen.ovens)
-        assertEquals(2, store.household()!!.kitchen.burners)
+        store.commit("k", listOf(io.github.wellnoted.batchwise.core.state.Change.SetAppliance(io.github.wellnoted.batchwise.core.cooking.ApplianceType.DOUBLE_OVEN, 1)))
+        assertEquals(2, store.household()!!.kitchenSetup().ovens)
     }
 }

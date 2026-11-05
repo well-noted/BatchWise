@@ -51,7 +51,7 @@ class FirstRunTest {
         var f = WizardFlow().next()
         while (!f.isLast) f = f.skip()
         assertEquals(WizardStep.DONE, f.step)
-        assertEquals(listOf(WizardStep.SERVER, WizardStep.PEOPLE, WizardStep.CALORIES, WizardStep.DAY), f.leftForLater())
+        assertEquals(listOf(WizardStep.SERVER, WizardStep.PEOPLE, WizardStep.CALORIES, WizardStep.DAY, WizardStep.KITCHEN), f.leftForLater())
     }
 
     @Test fun `welcome can't be marked skipped and the flow stops at the end`() {
@@ -65,7 +65,7 @@ class FirstRunTest {
 
     @Test fun `progress counts the screens before the last`() {
         assertEquals(1, WizardFlow().position)
-        assertEquals(6, WizardFlow().count)
-        assertEquals(6, WizardFlow(WizardStep.TOUR).position)
+        assertEquals(7, WizardFlow().count)
+        assertEquals(7, WizardFlow(WizardStep.TOUR).position)
     }
 }
