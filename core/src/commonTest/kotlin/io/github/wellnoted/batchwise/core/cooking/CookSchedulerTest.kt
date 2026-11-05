@@ -2,6 +2,8 @@ package io.github.wellnoted.batchwise.core.cooking
 
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Step
+import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.steps.Phase
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -90,5 +92,54 @@ class CookSchedulerTest {
         val b = recipe("b", "Chop the carrots.", "Fry the carrots in a pan for 10 minutes.")
         assertEquals(30, CookScheduler.schedule(listOf(a, b)).totalMinutes)
         assertEquals(15, CookScheduler.schedule(listOf(a, b), KitchenSetup(cooks = 2)).totalMinutes)
+    }
+
+    @Test
+    fun twoDishesAtOneTemperatureGoInStaggeredSoTheyFinishTogether() {
+        val chicken = recipe("chicken", "Roast the chicken in the oven at 425°F for 25 minutes.")
+        val squash = recipe("squash", "Roast the squash in the oven at 425°F for 15 minutes.")
+        val s = CookScheduler.schedule(listOf(chicken, squash), KitchenSetup(ovens = 2))
+        val c = s.tasks.single { it.task.recipeId == "chicken" }
+        val q = s.tasks.single { it.task.recipeId == "squash" }
+        assertEquals(c.end, q.end, "both come out together")
+        assertEquals(10, q.start - c.start, "the squash goes in after the chicken has cooked 10 minutes")
+        assertTrue(c.note!!.startsWith("Preheat the double oven to 425°F"), c.note)
+        assertTrue(q.note!!.contains("10 min after chicken went in") && q.note!!.contains("finish together"), q.note)
+        // A one-oven household is told "oven", and different temperatures are not staggered.
+        assertTrue(CookScheduler.schedule(listOf(chicken, squash)).tasks.any { it.note?.startsWith("Preheat the oven to 425") == true })
+        val other = recipe("other", "Roast the potatoes in the oven at 350°F for 15 minutes.")
+        assertTrue(CookScheduler.schedule(listOf(chicken, other), KitchenSetup(ovens = 2)).tasks.all { it.note == null })
+    }
+
+    @Test
+    fun aPreheatStepIsNeverHeldBackToFinishWithABake() {
+        val a = recipe("a", "Preheat the oven to 425°F.", "Roast the chicken in the oven at 425°F for 25 minutes.")
+        val b = recipe("b", "Preheat the oven to 425°F.", "Roast the squash in the oven at 425°F for 15 minutes.")
+        val s = CookScheduler.schedule(listOf(a, b), KitchenSetup(ovens = 2))
+        assertTrue(s.tasks.filter { it.task.stepIndex == 0 }.all { it.start <= 2 }, "preheats start straight away")
+        assertEquals(s.tasks.single { it.task.recipeId == "a" && it.task.stepIndex == 1 }.end, s.tasks.single { it.task.recipeId == "b" && it.task.stepIndex == 1 }.end)
+    }
+
+    @Test
+    fun noMorePansThanLargeBurners() {
+        val pans = listOf("a", "b", "c").map { recipe(it, "Sear the meat in a large pan for 10 minutes.") }
+        fun overlap(s: CookSchedule) = s.tasks.maxOf { t -> s.tasks.count { o -> o.start < t.end && t.start < o.end } }
+        val two = CookScheduler.schedule(pans, KitchenSetup(cooks = 3, burners = 2))
+        assertEquals(2, overlap(two))
+        assertEquals(20, two.totalMinutes)
+        assertEquals(3, overlap(CookScheduler.schedule(pans, KitchenSetup(cooks = 3, burners = 4))))
+    }
+
+    @Test
+    fun theKitchenEquipmentSettingChangesAndUndoes() {
+        val before = Snapshot()
+        assertEquals(KitchenSetup().ovens, before.data.household.kitchen.ovens, "nothing is assumed about anyone's kitchen until they set it")
+        val change = Change.SetKitchenEquipment(2, 2)
+        val after = change.apply(before)
+        assertEquals(2, after.data.household.kitchen.ovens)
+        assertEquals(2, after.data.household.kitchen.burners)
+        assertEquals(KitchenSetup().cooks, after.data.household.kitchen.cooks, "the rest of the setup is kept")
+        val undone = change.inverse(before).fold(after) { acc, c -> c.apply(acc) }
+        assertEquals(before.data.household.kitchen, undone.data.household.kitchen)
     }
 }

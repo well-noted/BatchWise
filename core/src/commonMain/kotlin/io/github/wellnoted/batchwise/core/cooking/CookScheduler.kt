@@ -12,9 +12,11 @@ import kotlinx.serialization.Serializable
 data class KitchenSetup(
     /** People cooking at once. Each active task needs one. */
     val cooks: Int = 1,
+    /** Ovens (a double oven is 2). A household setting. */
     val ovens: Int = 1,
     /** Dishes that fit in one oven at the same temperature. */
     val ovenSlots: Int = 2,
+    /** Large burners: how many pans can be on the stovetop at once. A household setting. */
     val burners: Int = 4,
     val microwaves: Int = 1,
     /** Minutes of hands-on time to start a passive task (load the oven, set the timer). */
@@ -36,7 +38,11 @@ data class CookTask(
     val miseEnPlace: Boolean,
 )
 
-data class ScheduledTask(val task: CookTask, val start: Int, val end: Int, val handsOnUntil: Int)
+/**
+ * A step placed on the timeline. [note] is something to tell the cook at that moment that the step's own text
+ * doesn't say: which oven to preheat, or when to put a second dish in so both finish together.
+ */
+data class ScheduledTask(val task: CookTask, val start: Int, val end: Int, val handsOnUntil: Int, val note: String? = null)
 
 data class CookSchedule(
     val tasks: List<ScheduledTask>,
@@ -97,6 +103,7 @@ object CookScheduler {
         val running = mutableListOf<ScheduledTask>()
         val next = IntArray(chains.size) // index of the next unscheduled task in each chain
         val chainFreeAt = IntArray(chains.size)
+        fun bakes(t: CookTask) = Equipment.OVEN in t.annotation.equipment && t.annotation.tempF != null && !PREHEAT.containsMatchIn(t.text)
         // Critical path: the remaining minutes from each task to the end of its chain.
         val remaining = chains.map { c -> c.indices.map { i -> c.drop(i).sumOf { it.minutes } } }
 
@@ -131,6 +138,11 @@ object CookScheduler {
             for (ci in ready) {
                 val task = chains[ci][next[ci]]
                 val cook = cookBusy.indices.firstOrNull { cookBusy[it] <= t } ?: break
+                // Dishes at one temperature finish together: a shorter one waits until the longer has cooked long enough.
+                if (bakes(task)) {
+                    val finish = running.filter { bakes(it.task) && it.task.annotation.tempF == task.annotation.tempF && it.end > t }.maxOfOrNull { it.end }
+                    if (finish != null && finish - task.minutes > t) { chainFreeAt[ci] = finish - task.minutes; continue }
+                }
                 if (!equipmentFree(task.annotation, t, t + task.minutes)) continue
                 val handsOn = if (task.annotation.passive) minOf(kitchen.passiveSetupMinutes, task.minutes) else task.minutes
                 val s = ScheduledTask(task, t, t + task.minutes, t + handsOn)
@@ -146,6 +158,35 @@ object CookScheduler {
         }
 
         val end = scheduled.maxOfOrNull { it.end } ?: 0
-        return CookSchedule(scheduled.sortedWith(compareBy({ it.start }, { it.task.recipeTitle })), end, excluded)
+        return CookSchedule(withOvenNotes(scheduled, kitchen).sortedWith(compareBy({ it.start }, { it.task.recipeTitle })), end, excluded)
+    }
+
+    private val PREHEAT = Regex("""pre-?heat""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Tells the cook about oven dishes that share a temperature: the first says to preheat (the double oven, when the household
+     * has one), and each later one says when to go in, so they come out together. Dishes whose times overlap are one group.
+     */
+    private fun withOvenNotes(tasks: List<ScheduledTask>, kitchen: KitchenSetup): List<ScheduledTask> {
+        val notes = HashMap<ScheduledTask, String>()
+        val bakes = tasks.filter { Equipment.OVEN in it.task.annotation.equipment && it.task.annotation.tempF != null && !PREHEAT.containsMatchIn(it.task.text) }
+        for ((temp, same) in bakes.groupBy { it.task.annotation.tempF!! }) {
+            val groups = mutableListOf<MutableList<ScheduledTask>>()
+            for (b in same.sortedBy { it.start }) {
+                val g = groups.firstOrNull { grp -> grp.any { it.end > b.start } }
+                if (g != null) g += b else groups += mutableListOf(b)
+            }
+            for (g in groups.filter { it.size >= 2 }) {
+                val first = g.first()
+                val oven = if (kitchen.ovens >= 2) "double oven" else "oven"
+                notes[first] = "Preheat the $oven to $temp°F: ${g.size} dishes go in at this temperature."
+                for (later in g.drop(1)) {
+                    val wait = later.start - first.start
+                    val head = "Put this in the $oven" + if (wait > 0) " now, $wait min after ${first.task.recipeTitle} went in" else " with ${first.task.recipeTitle}"
+                    notes[later] = "$head, so they finish together. Leave that timer running."
+                }
+            }
+        }
+        return tasks.map { t -> notes[t]?.let { t.copy(note = it) } ?: t }
     }
 }

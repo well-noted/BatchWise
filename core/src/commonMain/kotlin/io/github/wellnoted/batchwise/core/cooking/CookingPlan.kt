@@ -148,6 +148,8 @@ data class CookPage(
     val ingredients: List<StepIngredient>,
     /** A step-specific picture (a path or URL) when there is one. Always null for now: see [CookingPlan.build]. */
     val imageRef: String? = null,
+    /** Something to tell the cook now that the step's text doesn't: preheat the double oven, or put this in after the other dish has cooked a while. */
+    val note: String? = null,
 ) {
     val id: String get() = "$recipeId/$stepIndex"
     val handsFree: Boolean get() = annotation.passive
@@ -254,18 +256,18 @@ class CookingPlan(val pages: List<CookPage>, val recipes: List<Pair<String, Stri
         ): CookingPlan {
             val byId = session.recipes.associate { it.recipe.id to it.recipe }
             val counts = byId.mapValues { it.value.steps.size }
-            fun page(task: CookTask, minutes: Int, start: Int, end: Int, lead: String?): CookPage {
+            fun page(task: CookTask, minutes: Int, start: Int, end: Int, lead: String?, note: String? = null): CookPage {
                 val r = byId.getValue(task.recipeId)
                 return CookPage(
                     task.recipeId, task.recipeTitle, task.stepIndex, counts.getValue(task.recipeId), task.text, task.annotation, minutes, start, end, lead,
                     StepScene.of(task.text, task.annotation),
                     StepIngredients.mentioned(task.text, r.ingredients).map { StepIngredient(it, amount(task.recipeId, it)) },
-                    stepImage(task.recipeId, task.stepIndex),
+                    stepImage(task.recipeId, task.stepIndex), note,
                 )
             }
             val s = session.schedule
             val pages = s.dayBefore.map { page(it, 0, 0, 0, "Day before") } +
-                s.tasks.map { page(it.task, it.end - it.start, it.start, it.end, null) } +
+                s.tasks.map { page(it.task, it.end - it.start, it.start, it.end, null, it.note) } +
                 s.overnightAfter.map { page(it, 0, s.totalMinutes, s.totalMinutes, "Overnight") }
             return CookingPlan(pages, session.recipes.map { it.recipe.id to it.recipe.title }, s.totalMinutes)
         }

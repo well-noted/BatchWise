@@ -55,6 +55,13 @@ class PlanView(
 ) {
     fun on(date: IsoDate) = entries.filter { it.entry.date == date }
 
+    /**
+     * [date]'s meals that [personId] is part of, for the Day screen's person chips. Meals shared with others stay
+     * (the card shows who else is tagged); meals only others eat don't. Null shows everything.
+     */
+    fun onFor(date: IsoDate, personId: String?) =
+        on(date).filter { personId == null || it.entry.attendees.any { a -> a.personId == personId } }
+
     fun avatar(personId: String): String = avatars[personId] ?: defaultAvatar(household, personId)
 
     /** A person's target for the whole day, from their day template and calorie balancing. */

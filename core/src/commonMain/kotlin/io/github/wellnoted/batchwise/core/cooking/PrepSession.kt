@@ -119,7 +119,7 @@ data class PrepSession(
                 }
                 .sortedWith(compareByDescending<PrepGroup> { g -> g.uses.size }.thenBy { it.name.lowercase() })
 
-            val schedule = CookScheduler.schedule(recipes.map { it.recipe })
+            val schedule = CookScheduler.schedule(recipes.map { it.recipe }, household.kitchen)
             val cookedNote = if (alreadyCooked > 0) listOf("$alreadyCooked planned meal${if (alreadyCooked == 1) " was" else "s were"} already cooked, so ${if (alreadyCooked == 1) "it's" else "they're"} left out.") else emptyList()
             return PrepSession(recipes, gather, prep, schedule, problems.map(::describe).distinct() + cookedNote + freshNote)
         }

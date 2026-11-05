@@ -1,0 +1,28 @@
+package io.github.wellnoted.batchwise.data
+
+import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.people.Person
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** The Day screen shows the highlighted person's meals; a meal shared with others stays and keeps its other attendees. */
+class DayPersonFilterTest {
+    private fun view(vararg meals: Pair<String, List<String>>) = PlanView(
+        Household(people = listOf(Person("t", "Thomas"), Person("a", "Ande"), Person("v", "Victoria"))), "2026-11-05", "2026-11-05",
+        meals.map { (id, who) -> EntryView(PlanEntry(id, "2026-11-05", "dinner", MealSource.FromRecipe("r"), who.map { Attendee(it) }), "r", id, null, null, emptyMap(), true) },
+        emptyMap(), emptySet(), emptySet(),
+    )
+
+    @Test
+    fun onlyTheHighlightedPersonsMealsShow() {
+        val v = view("alone" to listOf("t"), "together" to listOf("t", "a"), "theirs" to listOf("a"))
+        assertEquals(listOf("alone", "together"), v.onFor("2026-11-05", "t").map { it.entry.id })
+        assertEquals(listOf("together", "theirs"), v.onFor("2026-11-05", "a").map { it.entry.id })
+        assertEquals(emptyList(), v.onFor("2026-11-05", "v"))
+        assertEquals(listOf("t", "a"), v.onFor("2026-11-05", "t").last().entry.attendees.map { it.personId }, "the shared meal still lists who else is on it")
+        assertEquals(3, v.onFor("2026-11-05", null).size)
+    }
+}

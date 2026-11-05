@@ -119,7 +119,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         val members = ThisPhone.firstPeople(v.household.members(), v.me)
         // This phone's person unless someone else was picked.
         val who = members.firstOrNull { it.id == personId } ?: members.firstOrNull()
-        val meals = v.on(dateText).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
+        val meals = v.onFor(dateText, who?.id).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
         // A drink shows to the people it's for. The meal it goes with is its own entry, else the first meal at its occasion.
         val day = drinks ?: PlannedDrinks.Day.EMPTY
         val shown = day.drinks.filter { d -> who == null || who.id in d.people }
@@ -171,7 +171,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                 ))
             }
             if (meals.isEmpty()) item {
-                EmptyState("Nothing planned", "Tap + to add a meal, or plan the week from the Week tab.", Modifier.padding(top = 24.dp))
+                EmptyState("Nothing planned", (who?.let { "Nothing planned for ${it.name} today. " } ?: "") + "Tap + to add a meal, or plan the week from the Week tab.", Modifier.padding(top = 24.dp))
             }
             items(meals, key = { it.entry.id }) { e ->
                 MealCard(

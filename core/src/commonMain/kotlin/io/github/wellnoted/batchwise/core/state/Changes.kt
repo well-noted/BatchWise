@@ -1067,6 +1067,16 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = listOf(SetHomemadeBeans(before.data.household.homemadeBeans))
     }
 
+    /** How many ovens and large burners the household cooks with ([Household.kitchen]); prep sessions are timed around them. */
+    @Serializable @SerialName("set_kitchen_equipment")
+    data class SetKitchenEquipment(val ovens: Int, val burners: Int) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "Cook with ${if (ovens == 2) "a double oven" else if (ovens == 1) "one oven" else "$ovens ovens"} and $burners large burner${if (burners == 1) "" else "s"}"
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(household = s.data.household.copy(kitchen = s.data.household.kitchen.copy(ovens = ovens.coerceIn(1, 4), burners = burners.coerceIn(1, 8)))))
+        override fun keys(before: Snapshot) = setOf("kitchen-equipment")
+        override fun inverse(before: Snapshot) = listOf(SetKitchenEquipment(before.data.household.kitchen.ovens, before.data.household.kitchen.burners))
+    }
+
     @Serializable @SerialName("upsert_product")
     data class UpsertProduct(val product: Product, val position: Int? = null) : Change {
         override val domain get() = Domain.LISTS
