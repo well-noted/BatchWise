@@ -80,7 +80,9 @@ data class CookSchedule(
 object CookScheduler {
 
     /** Recipes that are ready to eat ([PrepStyle.READY_TO_EAT]) have nothing to cook, so none of their steps are scheduled or listed. */
-    fun schedule(recipes: List<Recipe>, kitchen: KitchenSetup = KitchenSetup()): CookSchedule {
+    fun schedule(recipes: List<Recipe>, kitchen: KitchenSetup = KitchenSetup(), order: List<String> = emptyList()): CookSchedule {
+        // The cook's own order (see [PlanOrder]) wins over the longest-chain-first default wherever steps could start together.
+        val rank = order.withIndex().associate { (i, k) -> k to i }
         val excluded = mutableListOf<CookTask>()
         val chains = recipes.filter { it.prep != PrepStyle.READY_TO_EAT }.map { r ->
             var seenCook = false
@@ -134,7 +136,7 @@ object CookScheduler {
         while (scheduled.size < total) {
             check(guard++ < 100_000) { "scheduler did not converge" }
             val ready = chains.indices.filter { next[it] < chains[it].size && chainFreeAt[it] <= t }
-                .sortedByDescending { remaining[it][next[it]] }
+                .sortedWith(compareBy<Int> { rank[PlanOrder.key(chains[it][next[it]])] ?: Int.MAX_VALUE }.thenByDescending { remaining[it][next[it]] })
             for (ci in ready) {
                 val task = chains[ci][next[ci]]
                 val cook = cookBusy.indices.firstOrNull { cookBusy[it] <= t } ?: break
