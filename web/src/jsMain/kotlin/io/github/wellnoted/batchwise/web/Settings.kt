@@ -208,6 +208,11 @@ class SettingsModel(private val api: BatchWiseApi) {
 
     suspend fun setAutoApprove(on: Boolean) = submit(Change.SetAutoApprove(on).describe(), listOf(Change.SetAutoApprove(on)))
 
+    suspend fun setAppliance(type: io.github.wellnoted.batchwise.core.cooking.ApplianceType, count: Int) =
+        submit(Change.SetAppliance(type, count).describe(), listOf(Change.SetAppliance(type, count)))
+
+    suspend fun setInstantPotBeans(on: Boolean) = submit(Change.SetInstantPotBeans(on).describe(), listOf(Change.SetInstantPotBeans(on)))
+
     suspend fun setHomemadeBeans(on: Boolean) = submit(Change.SetHomemadeBeans(on).describe(), listOf(Change.SetHomemadeBeans(on)))
 
     /** Comma- or line-separated words, lowercased, as the household's dislikes. */

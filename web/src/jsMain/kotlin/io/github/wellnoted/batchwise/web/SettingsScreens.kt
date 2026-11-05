@@ -36,6 +36,7 @@ import org.jetbrains.compose.web.dom.Option
 import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Select
 import org.jetbrains.compose.web.dom.Span
+import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.TextArea
 import org.jetbrains.compose.web.dom.Ul
@@ -331,6 +332,31 @@ private fun HouseholdTab(model: SettingsModel, h: Household) {
             Div(attrs = { classes("row") }) {
                 Button(attrs = { classes("chip"); if (!h.homemadeBeans) classes("on"); onClick { scope.launch { model.setHomemadeBeans(false) } } }) { Text("Buy canned") }
                 Button(attrs = { classes("chip"); if (h.homemadeBeans) classes("on"); onClick { scope.launch { model.setHomemadeBeans(true) } } }) { Text("Cook my own") }
+            }
+        }
+        Div(attrs = { classes("card", "stack") }) {
+            H3 { Text("Your kitchen") }
+            P(attrs = { classes("small", "muted") }) {
+                Text("What you cook with. Prep sessions are timed around it: a double oven takes two dishes at once, no more pans run than you have large burners, and an Instant Pot cooks one batch at a time. Until you list something, one oven and four burners are assumed.")
+            }
+            io.github.wellnoted.batchwise.core.cooking.ApplianceType.entries.forEach { type ->
+                val n = io.github.wellnoted.batchwise.core.cooking.Appliances.count(h.appliances, type)
+                Div(attrs = { classes("row") }) {
+                    Div(attrs = { classes("grow") }) {
+                        Text(type.label)
+                        if (type.hint.isNotEmpty()) P(attrs = { classes("small", "muted") }) { Text(type.hint) }
+                    }
+                    Button(attrs = { classes("btn", "text"); attr("aria-label", "Fewer ${type.label}"); if (model.busy || n == 0) disabled(); onClick { scope.launch { model.setAppliance(type, n - 1) } } }) { Text("−") }
+                    Span { Text("$n") }
+                    Button(attrs = { classes("btn", "text"); attr("aria-label", "More ${type.label}"); if (model.busy || n >= type.max) disabled(); onClick { scope.launch { model.setAppliance(type, n + 1) } } }) { Text("+") }
+                }
+            }
+            if (io.github.wellnoted.batchwise.core.cooking.Appliances.count(h.appliances, io.github.wellnoted.batchwise.core.cooking.ApplianceType.INSTANT_POT) > 0) {
+                P(attrs = { classes("small", "muted") }) { Text("Always cook beans in the Instant Pot: dried beans and lentils in recipes are timed as a hands-free pressure cook.") }
+                Div(attrs = { classes("row") }) {
+                    Button(attrs = { classes("chip"); if (!h.instantPotBeans) classes("on"); onClick { scope.launch { model.setInstantPotBeans(false) } } }) { Text("Recipe's way") }
+                    Button(attrs = { classes("chip"); if (h.instantPotBeans) classes("on"); onClick { scope.launch { model.setInstantPotBeans(true) } } }) { Text("Instant Pot") }
+                }
             }
         }
         Div(attrs = { classes("card", "stack") }) {

@@ -90,6 +90,26 @@ class UpcomingPrepToolsTest {
     }
 
     @Test
+    fun equipmentIsSetAndReadByAssistants() {
+        seeded().run { call, _, _ ->
+            val before = call("get_household", "{}").obj
+            assertEquals("false", before.str("equipmentSet"))
+            assertEquals("applied", call("set_appliance", """{"type":"double oven","count":1}""").obj["status"]?.jsonPrimitive?.content)
+            assertEquals("applied", call("set_appliance", """{"type":"instant_pot","count":1}""").obj["status"]?.jsonPrimitive?.content)
+            assertEquals("applied", call("set_instant_pot_beans", """{"on":true}""").obj["status"]?.jsonPrimitive?.content)
+            val h = call("get_household", "{}").obj
+            assertEquals("true", h.str("equipmentSet"))
+            assertEquals("true", h.str("instantPotBeans"))
+            val counts = h["equipment"]!!.jsonArray.associate { it.jsonObject.str("type") to it.jsonObject.str("count") }
+            assertEquals("1", counts["double_oven"])
+            assertEquals("1", counts["instant_pot"])
+            assertEquals("0", counts["oven"])
+            val times = call("cooking_times", """{"query":"black beans"}""").json.jsonArray.first().jsonObject
+            assertEquals("28", times.str("instant_pot_high_pressure_minutes"))
+        }
+    }
+
+    @Test
     fun upcomingPrepForAPlannedMeal() {
         seeded().run { call, _, _ ->
             val set = call("set_homemade_beans", """{"on":true}""")

@@ -81,6 +81,10 @@ import io.github.wellnoted.batchwise.server.listProcesses
 import io.github.wellnoted.batchwise.server.logProcess
 import io.github.wellnoted.batchwise.server.processAttention
 import io.github.wellnoted.batchwise.server.setHomemadeBeans
+import io.github.wellnoted.batchwise.server.setAppliance
+import io.github.wellnoted.batchwise.server.setInstantPotBeans
+import io.github.wellnoted.batchwise.server.equipmentJson
+import io.github.wellnoted.batchwise.server.cookingTimesJson
 import io.github.wellnoted.batchwise.server.upcomingPrep
 import io.github.wellnoted.batchwise.server.processTemplates
 import io.github.wellnoted.batchwise.server.startProcess
@@ -239,6 +243,7 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Thawing: thaw_plan lists what to move from the freezer to the fridge and by when (the evening before, earlier for a whole bird or a roast). Pass the user's local time as now. In the evening, or when asked "what do I need to take out?", tell them what's due; once they've moved it, apply each step with move_inventory (id, to, count). For a too_late step, pass on its quickThaw advice instead.
 - Things being made (kombucha, sauerkraut, kimchi, hot sauce, yogurt, sprouts, cures, a sourdough starter) are inventory items with a process. Start one with start_process: a template (process_templates), a recipe that makes one, or a kind with its stages (day ranges, where it sits, how often to check or feed it). Don't invent stages the user didn't describe when a template fits.
 - Once a day, or when asked "what needs doing?", run process_attention and mention what's due in one message: tasting, feeding, bottling, or anything past its longest time. Log what the user did with log_process (check, feed or note, with their taste words and pH if they give one; next_in_days for "try again in two days"), move it on with advance_process, and finish_process when it's done (it becomes ordinary stock in the fridge with a use-by). discard_process only when the user says it's gone wrong or is retired.
+- Equipment: get_household lists the household's appliances (equipment; equipmentSet false means the standard kitchen is assumed) and instantPotBeans. When the user says what they cook with ("we have a double oven and an Instant Pot, two big burners"), call set_appliance for each (double_oven is its own kind, never two ovens) and, if they have an Instant Pot and want it, set_instant_pot_beans. Prep sessions follow it. cooking_times answers "how long do black beans take" from a built-in table.
 - Homemade beans: if the household prefers cooking dried beans to buying canned (get_household: homemadeBeans, off unless a person turns it on; set_homemade_beans changes it only when the user asks), upcoming_prep lists the beans a planned meal will need and when to start them (start-by, an overnight soak included). Look at it when planning and once a day with process_attention, and tell the user what to start and when. Start one with the item's start_process call (template cook-dried-beans, a bean_type, the dry weight; no soak unless the user soaks, and pressure-cook times are typical Instant Pot times from dry), advance_process through the pressure cook, the release and the box, and finish_process only when the user says how much they got (amount, unit; food_id of the cooked beans; location fridge or freezer). Nothing is added to the inventory, or counted as eaten or used, until then. With it on, the shopping list leaves out canned beans a home batch covers and shows them under homeCooked; with it off nothing changes. Weights in upcoming_prep follow units (us default, or metric): use the user's.
 - A recipe that starts a process has a process field (save_recipe with "process": {"template": "kombucha"}, or a kind and stages); start_process with its recipe_id takes its ingredients out of the inventory like cooking.
 - Now and then (when planning, or when asked), run inventory_check and ask its few questions in one message. Apply the answers with mark_inventory_checked ("still have it"), set_inventory_level or adjust_inventory.
@@ -620,7 +625,7 @@ object BatchWiseMcp {
         return listOf(
             ToolDef(
                 "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, whether each is a child and avoids alcohol (never suggest them alcohol), " +
-                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), day templates (occasion ids), stores, dislikes (words that keep recipes out of generated plans), and homemadeBeans (the household prefers cooking dried beans to canned; off by default).",
+                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), day templates (occasion ids), stores, dislikes (words that keep recipes out of generated plans), homemadeBeans (the household prefers cooking dried beans to canned; off by default), and equipment (each appliance kind with its count and max, equipmentSet false while the standard kitchen of one oven and four burners is assumed) with instantPotBeans (always cook beans in the Instant Pot).",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
@@ -662,6 +667,8 @@ object BatchWiseMcp {
                     put("timeZone", h.timeZone?.let { JsonPrimitive(it) } ?: JsonNull)
                     put("effectiveTimeZone", service.zone().id); put("today", service.today())
                     put("homemadeBeans", h.homemadeBeans)
+                    put("equipment", equipmentJson(h)); put("instantPotBeans", h.instantPotBeans)
+                    put("equipmentSet", h.appliances.isNotEmpty())
                 }
             },
             ToolDef(
@@ -2061,6 +2068,27 @@ object BatchWiseMcp {
                 schema = { prop("on", "boolean", "true to prefer homemade beans, false to stop") },
                 required = listOf("on"),
             ) { a -> encodeResult(service.setHomemadeBeans(p, a.bool("on") ?: throw ToolInputException("on is true or false"))) },
+            ToolDef(
+                "set_appliance",
+                "Set how many of one appliance the household cooks with (get_household equipment lists the kinds and maximums): oven, double_oven (its own kind, not two ovens), large_burner, instant_pot, slow_cooker, air_fryer, microwave. 0 removes it. " +
+                    "Prep sessions are timed around it: a double oven takes two same-temperature dishes put in staggered so they finish together, no more pans run than large burners, one Instant Pot cooks one batch at a time. Only when the user says what they have.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("type", "string", "oven, double_oven, large_burner, instant_pot, slow_cooker, air_fryer or microwave"); prop("count", "integer", "How many they have (0 to remove)") },
+                required = listOf("type", "count"),
+            ) { a -> encodeResult(service.setAppliance(p, a.str("type"), a.int("count") ?: throw ToolInputException("count is a whole number"))) },
+            ToolDef(
+                "set_instant_pot_beans",
+                "Turn on or off 'always cook beans in the Instant Pot' for the household. On (it needs an Instant Pot in the equipment): dried beans and lentils in recipes are timed as a hands-free pressure cook in prep sessions, and the step says the pressure and release times. Only when the user asks.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("on", "boolean", "true to always use the Instant Pot for dried beans and lentils") },
+                required = listOf("on"),
+            ) { a -> encodeResult(service.setInstantPotBeans(p, a.bool("on") ?: throw ToolInputException("on is true or false"))) },
+            ToolDef(
+                "cooking_times",
+                "Typical cooking times from the built-in reference for beans, lentils, rice, grains and pasta: stovetop minutes, and Instant Pot high-pressure and natural-release minutes. Pass a food or kind ('black beans', 'brown rice', 'lentil', 'pasta'), or nothing for the whole table. Typical figures, not promises: the packet wins.",
+                Domain.RECIPES, Access.READ, readOnly = true,
+                schema = { prop("query", "string", "A food or kind to look up; empty for all") },
+            ) { a -> cookingTimesJson(a.strOrNull("query")) },
             ToolDef(
                 "start_process",
                 "Start something that takes days or weeks, as one undoable change: from a template, from a recipe that makes one (its ingredients come out of the inventory, like cooking), or a kind with its own stages. " +
