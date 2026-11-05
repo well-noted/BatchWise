@@ -57,6 +57,35 @@ object Inbox {
         val personId: String? = null, val personName: String? = null, val dismissable: Boolean = false,
     )
 
+    /** One line of the panel: a notice on its own, or several of a kind gathered under one parent. */
+    sealed interface Entry {
+        data class Single(val notice: Notice) : Entry
+        /** [children] sit beneath [title]; each child's title is just the item, without the parent's prefix. */
+        data class Group(val id: String, val kind: Kind, val title: String, val children: List<Notice>) : Entry
+    }
+
+    /** Prefix [Kind.CHECK] titles carry, which the parent group supplies instead. */
+    const val CHECK_PREFIX = "Quick check: "
+
+    /**
+     * Gathers the quick checks under one "Quick check" parent, placed where the first of them was, so the
+     * panel shows the question once and the items beneath it. Everything else stays as it was.
+     */
+    fun grouped(notices: List<Notice>): List<Entry> {
+        val checks = notices.filter { it.kind == Kind.CHECK }
+        if (checks.isEmpty()) return notices.map { Entry.Single(it) }
+        val out = mutableListOf<Entry>()
+        var placed = false
+        for (n in notices) {
+            if (n.kind != Kind.CHECK) out += Entry.Single(n)
+            else if (!placed) {
+                placed = true
+                out += Entry.Group("check-group", Kind.CHECK, "Quick check", checks.map { it.copy(title = it.title.removePrefix(CHECK_PREFIX)) })
+            }
+        }
+        return out
+    }
+
     fun notices(store: Store, catalog: FoodCatalog, today: IsoDate, now: IsoDateTime = Thaw.now()): List<Notice> {
         val out = mutableListOf<Notice>()
         val items = store.inventory().associateBy { it.id }

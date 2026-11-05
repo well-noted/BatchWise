@@ -218,19 +218,43 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
             listOf("New" to unread, "Earlier" to earlier).forEach { (title, list) ->
                 if (list.isNotEmpty()) item(key = title) {
                     SectionCard(title) {
-                        list.forEachIndexed { i, n ->
+                        Inbox.grouped(list).forEachIndexed { i, entry ->
                             if (i > 0) HorizontalDivider(Modifier.padding(start = 64.dp))
-                            NoticeRow(n, unread = n.id !in read, onDismiss = { scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }) {
+                            fun open(n: Inbox.Notice) {
                                 scope.launch {
                                     withContext(Dispatchers.IO) { Inbox.markRead(c.store, listOf(n.id), notices.map { it.id }) }
                                     // Prep opens its sheet here; the rest go to their screen.
                                     (n.target as? Inbox.Target.Prep)?.let { prep = it } ?: onOpen(n.target)
                                 }
                             }
+                            when (entry) {
+                                is Inbox.Entry.Single -> NoticeRow(entry.notice, unread = entry.notice.id !in read, onDismiss = { scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, entry.notice.id) } }) { open(entry.notice) }
+                                is Inbox.Entry.Group -> NoticeGroup(entry, read, onDismiss = { n -> scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }, onOpen = ::open)
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** A parent line ("Quick check", with how many) and each of its notices beneath, indented. */
+@Composable
+private fun NoticeGroup(g: Inbox.Entry.Group, read: Set<String>, onDismiss: (Inbox.Notice) -> Unit, onOpen: (Inbox.Notice) -> Unit) {
+    val anyUnread = g.children.any { it.id !in read }
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(Modifier.size(40.dp), shape = RoundedCornerShape(10.dp), color = if (anyUnread) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest) {
+                Box(contentAlignment = Alignment.Center) { Icon(g.kind.icon(), null, tint = if (anyUnread) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            Text("${g.title} · ${g.children.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = if (anyUnread) FontWeight.SemiBold else FontWeight.Normal)
+        }
+        g.children.forEach { n ->
+            Box(Modifier.padding(start = 52.dp)) { NoticeRow(n, unread = n.id !in read, onDismiss = { onDismiss(n) }) { onOpen(n) } }
         }
     }
 }

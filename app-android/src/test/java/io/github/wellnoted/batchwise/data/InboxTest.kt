@@ -82,4 +82,23 @@ class InboxTest {
         assertTrue(Inbox.notices(store, catalog, monday, morning).none { it.kind == Inbox.Kind.PROPOSAL })
         assertEquals(0, SyncClient.pendingCount(store))
     }
+
+    @Test
+    fun quickChecksGatherUnderOneParentWhereTheFirstWas() {
+        fun n(id: String, kind: Inbox.Kind, title: String) = Inbox.Notice(id, kind, title, "body", Inbox.Target.NameThis("x"))
+        val list = listOf(
+            n("t", Inbox.Kind.THAW, "Take out tonight: stew"),
+            n("c1", Inbox.Kind.CHECK, "Quick check: Sauerkraut"),
+            n("b", Inbox.Kind.BATCH, "Kimchi needs attention"),
+            n("c2", Inbox.Kind.CHECK, "Quick check: Ground turkey"),
+        )
+        val g = Inbox.grouped(list)
+        assertEquals(3, g.size)
+        val group = g[1] as Inbox.Entry.Group
+        assertEquals("Quick check", group.title)
+        assertEquals(listOf("Sauerkraut", "Ground turkey"), group.children.map { it.title })
+        assertEquals(listOf("c1", "c2"), group.children.map { it.id })
+        assertTrue(g[0] is Inbox.Entry.Single && g[2] is Inbox.Entry.Single)
+        assertTrue(Inbox.grouped(list.filter { it.kind != Inbox.Kind.CHECK }).all { it is Inbox.Entry.Single })
+    }
 }
