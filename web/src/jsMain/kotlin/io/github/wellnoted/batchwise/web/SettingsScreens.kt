@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.core.food.DietRule
 import io.github.wellnoted.batchwise.core.food.Severity
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
 import io.github.wellnoted.batchwise.core.macros.MacroSplit
 import io.github.wellnoted.batchwise.core.people.ActivityLevel
@@ -24,6 +25,7 @@ import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.disabled
+import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
@@ -75,7 +77,7 @@ fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router
     }
     when (tab) {
         SettingsTab.PEOPLE -> PeopleTab(model, h, me)
-        SettingsTab.HOUSEHOLD -> HouseholdTab(model, h)
+        SettingsTab.HOUSEHOLD -> HouseholdTab(model, h, me)
         SettingsTab.STORES -> StoresTab(model, h)
         SettingsTab.PRODUCTS -> ProductsTab(products, h)
         SettingsTab.DEVICES -> DevicesTab(model, h, me)
@@ -89,6 +91,9 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<PersonDraft?>(null) }
     var removing by remember { mutableStateOf<Person?>(null) }
+    var travelling by remember { mutableStateOf<String?>(null) }
+    // The person whose Travel dialog gave way to the guest form, so it comes back when the form closes.
+    var backToTravel by remember { mutableStateOf<String?>(null) }
     val groups = listOf(PersonKind.MEMBER to "Household", PersonKind.FRIEND to "Friends", PersonKind.GUEST to "Guests")
     Div(attrs = { classes("row") }) {
         P(attrs = { classes("grow", "muted", "small") }) { Text("Each person's calories, food and plan type. Portions are worked out from these.") }
@@ -114,16 +119,19 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
                                 if (p.restrictions.isNotEmpty()) add(p.restrictions.joinToString { it.rule.name })
                                 if (p.balancing.enabled) add("balancing on")
                                 if (p.child) add("child")
+                                if (p.tripId != null) add(if (p.kind == PersonKind.MEMBER) "travelling" else "on a trip")
                             }.joinToString(" · "))
                         }
                     }
+                    if (p.kind == PersonKind.MEMBER) Button(attrs = { classes("btn", "text"); onClick { travelling = p.id } }) { Text(if (p.tripId != null) "Trip" else "Travel") }
                     Button(attrs = { classes("btn", "text"); onClick { editing = PersonDraft.of(p, h) } }) { Text("Edit") }
                     Button(attrs = { classes("btn", "text"); onClick { removing = p } }) { Text("Remove") }
                 }
             }
         }
     }
-    editing?.let { d -> PersonDialog(model, h, d, onClose = { editing = null }) }
+    editing?.let { d -> PersonDialog(model, h, d, onClose = { editing = null; backToTravel?.let { travelling = it; backToTravel = null } }) }
+    travelling?.let { id -> if (h.person(id) != null) TripDialog(model, h, id, onClose = { travelling = null }, onAddGuest = { trip -> backToTravel = travelling; travelling = null; editing = PersonDraft(null, kind = PersonKind.FRIEND, tripId = trip) }) }
     removing?.let { p ->
         Dialog("Remove ${p.name}?", { removing = null }) {
             P { Text("${p.name} comes off the household. Meals already planned keep their records, and History can undo it.") }
@@ -135,12 +143,98 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
     }
 }
 
+/**
+ * One member's travel mode. Switching it on takes only them out of the household's plan, shopping and cooking
+ * (nobody else changes). Members who are also travelling can be joined to share one party, and the party's
+ * guests are added here: a generic "Guest A" at 2000 kcal, or someone by name (the person form, sized from
+ * their body, with their allergies and diets), or a friend already saved.
+ */
+@Composable
+private fun TripDialog(model: SettingsModel, h: Household, personId: String, onClose: () -> Unit, onAddGuest: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val p = h.person(personId) ?: return
+    val tripId = p.tripId
+    val trip = tripId?.let { Trips.trip(h, it) }
+    Dialog("Travel mode: ${p.name}", onClose) {
+        P(attrs = { classes("small", "muted") }) {
+            Text("With travel mode on, ${p.name} plans, shops and cooks apart from the household, on their own or with the people they travel with. Nobody else in the household changes.")
+        }
+        Div(attrs = { classes("row") }) {
+            Button(attrs = { classes("chip"); if (tripId == null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, false) } } }) { Text("At home") }
+            Button(attrs = { classes("chip"); if (tripId != null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, true) } } }) { Text("Travelling") }
+        }
+        if (trip != null && trip.travelers.singleOrNull()?.id == p.id && trip.guests.isNotEmpty()) {
+            P(attrs = { classes("small", "muted") }) {
+                Text("Coming home ends the trip: generic guests are removed and named guests stay in Friends. History can undo it.")
+            }
+        }
+        if (trip != null) {
+            H3 { Text("Travelling with") }
+            val companions = Trips.companions(h, p.id)
+            val joinable = Trips.joinable(h, p.id)
+            if (companions.isEmpty() && joinable.isEmpty()) {
+                P(attrs = { classes("small", "muted") }) { Text("Nobody else has travel mode on. When they do, you can say you're travelling together.") }
+            } else {
+                Div(attrs = { classes("row") }) {
+                    companions.forEach { c ->
+                        Button(attrs = {
+                            classes("chip", "on"); if (model.busy) disabled()
+                            attr("title", "Travel on your own again"); onClick { scope.launch { model.travelApart(p) } }
+                        }) { Text(c.name) }
+                    }
+                    joinable.forEach { o ->
+                        Button(attrs = { classes("chip"); if (model.busy) disabled(); onClick { scope.launch { model.travelWith(p, o) } } }) { Text(o.name) }
+                    }
+                }
+                P(attrs = { classes("small", "muted") }) { Text("Tap someone to travel together; tap again to travel apart.") }
+            }
+
+            H3 { Text("Guests") }
+            if (trip.guests.isEmpty()) P(attrs = { classes("small", "muted") }) { Text("Add the people you're planning for besides your party.") }
+            Ul(attrs = { classes("list") }) {
+                trip.guests.forEach { g ->
+                    Li {
+                        Div(attrs = { classes("grow") }) {
+                            P { Text(g.name) }
+                            P(attrs = { classes("muted", "small") }) {
+                                Text(buildList {
+                                    add("${g.dailyKcal().roundToInt()} kcal" + if (g.kind == PersonKind.GUEST) " (standard)" else "")
+                                    if (g.restrictions.isNotEmpty()) add(g.restrictions.joinToString { it.rule.name })
+                                }.joinToString(" · "))
+                            }
+                        }
+                        Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { scope.launch { model.removeGuest(g) } } }) { Text("Remove") }
+                    }
+                }
+            }
+            Div(attrs = { classes("row") }) {
+                Button(attrs = { classes("btn", "tonal"); if (model.busy) disabled(); onClick { scope.launch { tripId?.let { model.addGenericGuest(it) } } } }) {
+                    Text("Add ${Trips.genericGuest(h, tripId!!).name}")
+                }
+                Button(attrs = { classes("btn", "outlined"); onClick { tripId?.let(onAddGuest) } }) { Text("Add someone by name") }
+            }
+            val saved = h.people.filter { it.kind == PersonKind.FRIEND && it.tripId == null }
+            if (saved.isNotEmpty()) {
+                P(attrs = { classes("small", "muted") }) { Text("Or bring someone you've travelled with before:") }
+                Div(attrs = { classes("row") }) {
+                    saved.forEach { f ->
+                        Button(attrs = { classes("chip"); if (model.busy) disabled(); onClick { scope.launch { tripId?.let { model.addSavedGuest(it, f) } } } }) { Text(f.name) }
+                    }
+                }
+            }
+        }
+        model.error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
+        Div(attrs = { classes("row") }) { Button(attrs = { classes("btn"); onClick { onClose() } }) { Text("Done") } }
+    }
+}
+
 @Composable
 private fun PersonDialog(model: SettingsModel, h: Household, start: PersonDraft, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var d by remember { mutableStateOf(start) }
     var workingOut by remember { mutableStateOf(false) }
-    Dialog(if (start.id == null) "Add a person" else "Edit ${start.name}", onClose) {
+    val guestOnTrip = start.id == null && start.tripId != null
+    Dialog(if (guestOnTrip) "Add a guest to the trip" else if (start.id == null) "Add a person" else "Edit ${start.name}", onClose) {
         val shown = d.shownAvatar(h)
         Div(attrs = { classes("row"); attr("role", "group"); attr("aria-label", "Avatar") }) {
             io.github.wellnoted.batchwise.core.people.Avatars.CHOICES.forEach { e ->
@@ -155,8 +249,11 @@ private fun PersonDialog(model: SettingsModel, h: Household, start: PersonDraft,
             Label(forId = "p-name") { Text("Name") }
             Input(InputType.Text, attrs = { id("p-name"); value(d.name); onInput { d = d.copy(name = it.value) } })
         }
+        if (guestOnTrip) P(attrs = { classes("small", "muted") }) {
+            Text("They're saved as a friend, so a later trip can bring them along. Their calories come from their height, weight and sex: use Work out calories.")
+        }
         Div(attrs = { classes("row") }) {
-            listOf(PersonKind.MEMBER to "Household member", PersonKind.FRIEND to "Friend", PersonKind.GUEST to "Guest").forEach { (k, label) ->
+            if (!guestOnTrip) listOf(PersonKind.MEMBER to "Household member", PersonKind.FRIEND to "Friend", PersonKind.GUEST to "Guest").forEach { (k, label) ->
                 Button(attrs = { classes("chip"); if (d.kind == k) classes("on"); onClick { d = d.copy(kind = k) } }) { Text(label) }
             }
             Button(attrs = { classes("chip"); if (d.child) classes("on"); onClick { d = d.copy(child = !d.child) }; attr("title", "Never offered alcohol") }) { Text("Child") }
@@ -310,7 +407,7 @@ private fun WorkOutDialog(d: PersonDraft, onUse: (io.github.wellnoted.batchwise.
 // ---- Household ----
 
 @Composable
-private fun HouseholdTab(model: SettingsModel, h: Household) {
+private fun HouseholdTab(model: SettingsModel, h: Household, me: WebMe) {
     val scope = rememberCoroutineScope()
     var zone by remember(h.timeZone) { mutableStateOf(h.timeZone ?: "") }
     var dislikes by remember(h.dislikes) { mutableStateOf(h.dislikes.joinToString(", ")) }
@@ -359,6 +456,7 @@ private fun HouseholdTab(model: SettingsModel, h: Household) {
                 }
             }
         }
+        ExportCard(h, me)
         Div(attrs = { classes("card", "stack") }) {
             H3 { Text("Time zone") }
             P(attrs = { classes("small", "muted") }) { Text("Decides what \"today\" is for dates the server stamps. Empty uses the server's own.") }
@@ -376,6 +474,55 @@ private fun HouseholdTab(model: SettingsModel, h: Household) {
             TextArea(attrs = { attr("aria-label", "Dislikes"); attr("rows", "3"); value(dislikes); onInput { dislikes = it.value } })
             Div(attrs = { classes("row") }) {
                 Button(attrs = { classes("btn", "tonal"); if (model.busy) disabled(); onClick { scope.launch { model.setDislikes(dislikes) } } }) { Text("Save") }
+            }
+        }
+    }
+}
+
+/**
+ * Meals and ingredients as spreadsheet files (CSV) for the days picked: the household's, or a trip's party when
+ * somebody is travelling. It opens on this week and on the signed-in person's own plan.
+ */
+@Composable
+private fun ExportCard(h: Household, me: WebMe) {
+    val model = remember { ExportModel(me.today, me.tripIn(h), ExportModel.prefersUs(window.navigator.language)) }
+    val trips = Trips.trips(h)
+    var other by remember { mutableStateOf(false) }
+    Div(attrs = { classes("card", "stack") }) {
+        H3 { Text("Export to a spreadsheet") }
+        P(attrs = { classes("small", "muted") }) { Text("Meals and ingredients for the days you pick.") }
+        Div(attrs = { classes("row") }) {
+            Div(attrs = { classes("field") }) {
+                Label(forId = "x-from") { Text("From") }
+                Input(InputType.Date, attrs = { id("x-from"); value(model.from); onInput { model.pickFrom(it.value) } })
+            }
+            Div(attrs = { classes("field") }) {
+                Label(forId = "x-to") { Text("To") }
+                Input(InputType.Date, attrs = { id("x-to"); value(model.to); onInput { model.pickTo(it.value) } })
+            }
+        }
+        if (trips.isNotEmpty()) Div(attrs = { classes("row"); attr("role", "group"); attr("aria-label", "Whose meals") }) {
+            Button(attrs = { classes("chip"); if (model.trip == null) classes("on"); onClick { model.trip = null } }) { Text("Household") }
+            trips.forEach { t -> Button(attrs = { classes("chip"); if (model.trip == t.id) classes("on"); onClick { model.trip = t.id } }) { Text(Trips.label(t)) } }
+        }
+        Div(attrs = { classes("row"); attr("role", "group"); attr("aria-label", "Units") }) {
+            Button(attrs = { classes("chip"); if (model.us) classes("on"); onClick { model.us = true } }) { Text("oz and lb") }
+            Button(attrs = { classes("chip"); if (!model.us) classes("on"); onClick { model.us = false } }) { Text("grams") }
+        }
+        model.problem?.let { msg -> P(attrs = { classes("error", "small") }) { Text(msg) } }
+        Div(attrs = { classes("row") }) {
+            if (model.valid) A(href = model.workbookHref(), attrs = { classes("btn", "tonal"); attr("download", model.workbookName(h)) }) { Text("Download spreadsheet") }
+            else Button(attrs = { classes("btn", "tonal"); disabled() }) { Text("Download spreadsheet") }
+            Button(attrs = { classes("btn", "text"); attr("aria-expanded", other.toString()); onClick { other = !other } }) { Text(if (other) "Other formats ▴" else "Other formats ▾") }
+        }
+        P(attrs = { classes("small", "muted") }) { Text("One file with a sheet each for the meals, the ingredients for each meal, each person's portion and the totals, ready to open in Excel, Numbers or Google Sheets.") }
+        if (other) {
+            P(attrs = { classes("small", "muted") }) { Text("Plain CSV text files, one table each. The Grams columns are always grams.") }
+            Div(attrs = { classes("row") }) {
+                io.github.wellnoted.batchwise.core.export.ExportSheet.entries.forEach { sheet ->
+                    if (model.valid) A(href = model.href(sheet), attrs = { classes("btn", "outlined"); attr("download", model.fileName(sheet, h)) }) { Text(sheet.title + " (CSV)") }
+                    else Button(attrs = { classes("btn", "outlined"); disabled() }) { Text(sheet.title + " (CSV)") }
+                }
             }
         }
     }

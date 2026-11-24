@@ -79,10 +79,22 @@ data class Person(
     /** The emoji they picked ([Avatars.CHOICES]), the same on every device; null until they pick. Left out of the JSON while null. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val avatar: String? = null,
+    /**
+     * The trip this person is on, or null at home. For a household member it is their travel mode: set while
+     * it's on, so they and everyone sharing the id plan, shop and cook apart from the household
+     * ([io.github.wellnoted.batchwise.core.household.Trips]). For a guest or friend it's the trip they're
+     * travelling in. Only that person's own record changes when a member turns travel on or off. Left out
+     * of the JSON while null, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tripId: String? = null,
 ) {
     init {
         require(body != null || kcalOverride != null) { "person needs a body or an explicit kcal target" }
     }
+
+    /** Travel mode is on (a member), or this guest or friend is on a trip. */
+    val onTrip: Boolean get() = tripId != null
 
     /** True for a child, or when a restriction rules out alcohol (No alcohol, Halal). Drinks with alcohol are never suggested or planned for them. */
     val avoidsAlcohol: Boolean get() = child || restrictions.any { FoodTrait.ALCOHOL in it.rule.forbidden }

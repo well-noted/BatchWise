@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -246,6 +247,7 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     val info by rememberPhoneInfo()
     var choosingMe by remember { mutableStateOf(false) }
     var exportingMeals by remember { mutableStateOf(false) }
+    var exportingSheets by remember { mutableStateOf(false) }
     var exportingRecipes by remember { mutableStateOf(false) }
     val hasDebug = remember { debugTools(context) != null }
     val loaded = info
@@ -260,6 +262,8 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
         item {
             SettingsGroup {
                 SettingRow(Icons.Filled.Summarize, Tint.Amber, "Export my meals", "What was eaten, as a file for a doctor or a dietitian") { exportingMeals = true }
+                GroupDivider()
+                SettingRow(Icons.Filled.Summarize, Tint.Green, "Export to a spreadsheet", "Meals and ingredients for the days you pick, as files for Excel, Numbers or Sheets") { exportingSheets = true }
                 GroupDivider()
                 SettingRow(Icons.Filled.IosShare, Tint.Pink, "Export recipes", "Every recipe, for another phone with BatchWise") { exportingRecipes = true }
             }
@@ -288,6 +292,7 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     val (h, avatars, me) = loaded ?: return
     if (choosingMe) WhosePhoneDialog(h?.members().orEmpty(), me, avatars, h) { choosingMe = false }
     if (exportingMeals) ExportMealsDialog(h, me) { exportingMeals = false }
+    if (exportingSheets) ExportSheetsDialog(h) { exportingSheets = false }
     if (exportingRecipes) ShareRecipesDialog(null) { exportingRecipes = false }
 }
 
@@ -364,7 +369,8 @@ fun HouseholdSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
                             Text(p.name + if (p.id == me) "  ·  this phone" else "", style = MaterialTheme.typography.titleMedium, fontWeight = if (p.id == me) FontWeight.SemiBold else null)
                             Text(
                                 "${p.dailyKcal().roundToInt()} kcal · ${p.macroProfile.name} · ${h.dayTemplates.firstOrNull { it.id == (h.schedules[p.id]?.defaultTemplateId ?: "standard") }?.name ?: "Standard"}" +
-                                    if (p.restrictions.isNotEmpty()) " · " + p.restrictions.joinToString { it.rule.name } else "",
+                                    (if (p.restrictions.isNotEmpty()) " · " + p.restrictions.joinToString { it.rule.name } else "") +
+                                    if (p.tripId != null) " · travelling" else "",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -628,6 +634,121 @@ private fun ExportMealsDialog(h: Household?, me: String?, onDone: () -> Unit) {
         confirmButton = { TextButton(onClick = ::export, enabled = problem == null && !busy) { Text(if (busy) "Exporting…" else "Export") } },
         dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
     )
+}
+
+/**
+ * "Export to a spreadsheet": meals and ingredients for a week or any days, as one formatted workbook (xlsx) offered to
+ * the share sheet; CSV files sit behind "Other formats". The days come from a calendar range picker. It opens on this
+ * week and on this person's own plan (their trip while their travel mode is on), with a choice of the household's or a
+ * trip's when somebody is travelling. Amounts follow the phone's measurement system; the grams columns are always grams.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ExportSheetsDialog(h: Household?, onDone: () -> Unit) {
+    val c = appContainer()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val today = Dates.today()
+    val trips = h?.let { io.github.wellnoted.batchwise.core.household.Trips.trips(it) }.orEmpty()
+    val mine by rememberQuery { store.myScope().tripId }
+    var picked by remember { mutableStateOf<String?>(null) }
+    var pickedSomething by remember { mutableStateOf(false) }
+    val tripId = if (pickedSomething) picked else mine
+    var from by remember { mutableStateOf(Dates.monday(today)) }
+    var to by remember { mutableStateOf(Dates.monday(today).plusDays(6)) }
+    var choosingDays by remember { mutableStateOf(false) }
+    var other by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val problem = daysProblem(from, to)
+
+    fun share(asWorkbook: Boolean) {
+        busy = true
+        scope.launch {
+            val files = withContext(Dispatchers.IO) {
+                runCatching {
+                    val export = io.github.wellnoted.batchwise.data.MealsExportFiles.build(
+                        c.store, c.catalog, from.toString(), to.toString(), io.github.wellnoted.batchwise.core.household.PlanScope.of(tripId),
+                        if (WeightUnits.of(c.store) == WeightUnits.OUNCES) io.github.wellnoted.batchwise.core.units.UnitSystem.US else io.github.wellnoted.batchwise.core.units.UnitSystem.METRIC,
+                    )
+                    val dir = java.io.File(context.cacheDir, "exports")
+                    if (asWorkbook) listOf(io.github.wellnoted.batchwise.data.MealsExportFiles.writeWorkbook(dir, export))
+                    else io.github.wellnoted.batchwise.data.MealsExportFiles.write(dir, export)
+                }
+            }
+            busy = false
+            files.onSuccess { fs ->
+                val uris = fs.map { FileProvider.getUriForFile(context, context.packageName + ".files", it) }
+                val type = if (asWorkbook) "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" else "text/csv"
+                val send = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)))
+                    .setType(type)
+                    .putExtra(Intent.EXTRA_SUBJECT, "Meals ${Dates.range(from, to)}")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(Intent.createChooser(send, if (asWorkbook) "Share the spreadsheet" else "Share the CSV files"))
+                onDone()
+            }.onFailure { context.toast("Couldn't export: ${it.message}") }
+        }
+    }
+
+    if (choosingDays) DaysRangeDialog(from, to, onDismiss = { choosingDays = false }) { f, t -> from = f; to = t; choosingDays = false }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Export to a spreadsheet") },
+        text = {
+            Column {
+                Text(
+                    "One file with the meals, each meal's ingredients, each person's portion and the totals, ready for Excel, Numbers or Google Sheets.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (trips.isNotEmpty()) {
+                    Text("Whose", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelLarge)
+                    androidx.compose.foundation.layout.FlowRow {
+                        FilterChip(tripId == null, { picked = null; pickedSomething = true }, label = { Text("Household") }, modifier = Modifier.padding(end = 6.dp))
+                        trips.forEach { t ->
+                            FilterChip(tripId == t.id, { picked = t.id; pickedSomething = true }, label = { Text(io.github.wellnoted.batchwise.core.household.Trips.label(t)) }, modifier = Modifier.padding(end = 6.dp))
+                        }
+                    }
+                }
+                Text("Days", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelLarge)
+                androidx.compose.material3.OutlinedButton(onClick = { choosingDays = true }, modifier = Modifier.fillMaxWidth()) { Text(Dates.range(from, to)) }
+                problem?.let { Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                TextButton(onClick = { other = !other }, Modifier.padding(top = 4.dp)) { Text(if (other) "Other formats ▴" else "Other formats ▾") }
+                if (other) TextButton(onClick = { share(false) }, enabled = problem == null && !busy) { Text("Share as CSV files (meals, ingredients, totals)") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { share(true) }, enabled = problem == null && !busy) { Text(if (busy) "Making it…" else "Share spreadsheet") } },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+/** Why the days can't be exported (a year at most, the first before the last), or null. */
+internal fun daysProblem(from: LocalDate, to: LocalDate): String? = when {
+    to < from -> "The last day is before the first."
+    ChronoUnit.DAYS.between(from, to) >= 366 -> "That's more than a year. Pick 366 days or fewer."
+    else -> null
+}
+
+/** One calendar popup for the first and last day. Confirm waits for both days and for a range that can be exported. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun DaysRangeDialog(from: LocalDate, to: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate, LocalDate) -> Unit) {
+    fun millis(d: LocalDate) = d.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+    val state = androidx.compose.material3.rememberDateRangePickerState(initialSelectedStartDateMillis = millis(from), initialSelectedEndDateMillis = millis(to))
+    val start = state.selectedStartDateMillis?.let(::day)
+    val end = state.selectedEndDateMillis?.let(::day)
+    val problem = if (start != null && end != null) daysProblem(start, end) else null
+    androidx.compose.material3.DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = { onPick(start!!, end!!) }, enabled = start != null && end != null && problem == null) { Text("Done") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) {
+        Column {
+            androidx.compose.material3.DateRangePicker(state, modifier = Modifier.weight(1f, fill = false).heightIn(max = 520.dp))
+            problem?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
 }
 
 @Composable

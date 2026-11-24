@@ -112,4 +112,34 @@ class ShoppingModelTest {
         assertTrue(text.startsWith("Walmart\n  Produce\n  - Spinach: 1 bag"), text)
         assertTrue("  - Black beans: 2 cans ✓" in text)
     }
+
+    @Test
+    fun aTripsListAddsItsOwnItemsAndSendsItsOwnCart() = runTest {
+        val s = server()
+        s.answers["POST /api/tools/walmart_cart_links"] = HttpResult(200, """{"result":{"urls":["https://walmart.example/cart"],"lines":[],"unmapped":[],"notes":[]}}""")
+        s.answers["POST /api/tools/kroger_cart"] = HttpResult(200, """{"result":{"status":"added","lines":[],"unmapped":[],"notes":[],"authorize_url":"https://kroger.example/connect"}}""")
+        var trip: String? = "trip-ande"
+        val checks = MemoryChecks()
+        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04", checks) { trip }
+        model.load()
+        assertEquals("/api/shopping-list?from=2026-11-02&to=2026-11-08&trip=trip-ande", s.calls.last().second)
+
+        model.addExtra("Sunscreen", null)
+        assertTrue(s.calls.any { it.first == "POST" && it.second == "/api/lists/extras?trip=trip-ande" }, "the item goes on the trip's list")
+
+        model.walmart()
+        val walmart = Json.parseToJsonElement(s.calls.last { it.second == "/api/tools/walmart_cart_links" }.third!!).jsonObject
+        assertEquals("trip-ande", walmart["trip"]!!.jsonPrimitive.content)
+        val kroger = model.kroger()
+        val sent = Json.parseToJsonElement(s.calls.last { it.second == "/api/tools/kroger_cart" }.third!!).jsonObject
+        assertEquals("trip-ande", sent["trip"]!!.jsonPrimitive.content)
+        assertEquals("https://kroger.example/connect", kroger!!.connectUrl, "the sign-in link comes back whichever way the server spells it")
+
+        // Back home the same screen asks for the household's list and sends no trip.
+        trip = null
+        model.walmart()
+        assertFalse("trip" in Json.parseToJsonElement(s.calls.last { it.second == "/api/tools/walmart_cart_links" }.third!!).jsonObject)
+        model.addExtra("Paper towels", null)
+        assertTrue(s.calls.any { it.first == "POST" && it.second == "/api/lists/extras" })
+    }
 }

@@ -23,7 +23,7 @@ object PrepWarnings {
         val household = store.household() ?: return emptyList()
         if (!household.homemadeBeans) return emptyList()
         val from: IsoDate = now.take(10)
-        val entries = store.planEntries(from, IsoDates.plusDays(from, daysAhead))
+        val entries = store.scopedPlanEntries(from, IsoDates.plusDays(from, daysAhead), io.github.wellnoted.batchwise.core.household.PlanScope.Home)
             .filter { it.source is MealSource.FromRecipe && it.cookedOn == null }
         val calc = PlanCalculator(household, store::recipe, catalog, plan = entries)
         val needs = UpcomingPrep.needs(

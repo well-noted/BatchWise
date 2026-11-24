@@ -113,7 +113,7 @@ private object ShoppingSelection {
 /** The whole range's list, the one shown (narrowed to the selected recipes), and what's ticked. */
 private class Built(val full: RangeList, val shown: RangeList, val checked: Set<String>, val putAway: Set<String>) {
     /** Ticked as bought and not put away yet: things that go in the kitchen, not staples kept at home or pantry checks. */
-    fun toPutAway(): List<ListItem> = full.list.items.filter { it.key in checked && it.key !in putAway && !it.pantryCheck && it.storeId != Stores.HOME }
+    fun toPutAway(): List<ListItem> = if (full.tripId != null) emptyList() else full.list.items.filter { it.key in checked && it.key !in putAway && !it.pantryCheck && it.storeId != Stores.HOME }
 }
 
 /**
@@ -146,7 +146,8 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
     val fmt: (Quantity) -> String = { Measures.amount(it, units) }
     var puttingAway by remember { mutableStateOf<List<ListItem>?>(null) }
-    val rangeKey = RangeList.listKey(fromText, toText)
+    val tripId by rememberQuery { store.myScope().tripId }
+    val rangeKey = RangeList.listKey(fromText, toText, tripId)
     var selected by remember(rangeKey) { mutableStateOf(ShoppingSelection.get(rangeKey)) }
     fun select(ids: Set<String>) { selected = ids; ShoppingSelection.set(rangeKey, ids) }
 

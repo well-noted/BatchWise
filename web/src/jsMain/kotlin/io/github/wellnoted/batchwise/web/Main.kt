@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.people.Avatars
 import kotlinx.browser.document
 import kotlinx.browser.window
@@ -107,11 +108,12 @@ fun Icon(name: String) = Span(attrs = { classes("icon", name); attr("aria-hidden
 @Composable
 private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: Router) {
     val scope = rememberCoroutineScope()
-    val overview = remember { OverviewModel(api) }
-    val plan = remember { PlanModel(api, me.today) }
+    // Someone whose travel mode is on sees their trip's plan, list and people; everyone else, the household's.
+    val overview = remember { OverviewModel(api, tripFor = { h -> me.tripIn(h) }) }
+    val plan = remember { PlanModel(api, me.today, trip = { overview.household?.let(me::tripIn) }) }
     val calendar = remember { CalendarModel(api) }
     val kitchen = remember { KitchenModel(api) }
-    val shopping = remember { ShoppingModel(api, me.today) }
+    val shopping = remember { ShoppingModel(api, me.today, trip = { overview.household?.let(me::tripIn) }) }
     val inbox = remember { InboxModel(api) }
     val proposals = remember { ProposalsModel(api) }
     val history = remember { HistoryModel(api) }
@@ -134,7 +136,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 if (router.place == Place.Proposals && proposals.proposals != null) proposals.load()
                 if (router.place == Place.History && history.events != null) history.load()
                 if (router.place == Place.Settings && settings.household != null && head.keys.any { it.startsWith("household") || it.startsWith("person") || it.startsWith("store") }) settings.load()
-                if (router.place == Place.Day && water.date != null) water.date?.let { d -> water.load(d, overview.household?.members()?.map { it.id }.orEmpty()) }
+                if (router.place == Place.Day && water.date != null) water.date?.let { d -> water.load(d, overview.household?.shownTo(me)?.members()?.map { it.id }.orEmpty()) }
                 if (plan.week != null && plan.touchedBy(head.keys, head.truncated)) plan.load()
                 if (router.place == Place.Shopping && shopping.list != null) shopping.load()
                 if (router.place == Place.Kitchen && (head.truncated || head.keys.any { it.startsWith("inventory") || it.startsWith("item") })) kitchen.load()
@@ -176,7 +178,8 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             }
         }
         Main(attrs = { classes("content") }) {
-            val household = overview.household
+            // The plan screens and recipe flags read people from this: the household at home, or the traveller's party.
+            val household = overview.household?.shownTo(me)
             when {
                 router.place == Place.Home -> HomeScreen(api, me, overview, router)
                 (router.place == Place.Day || router.place == Place.Week) && household != null ->
@@ -235,16 +238,30 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
                 }
             }
         }
+        val trip = me.tripIn(o.household)?.let { Trips.trip(o.household, it) }
         Div(attrs = { classes("card") }) {
-            H3 { Text("Household") }
+            H3 { Text(if (trip != null) "Your trip" else "Household") }
             Ul(attrs = { classes("list") }) {
-                o.household.people.filter { it.kind.name == "MEMBER" }.forEach { p ->
+                o.household.shownTo(me).members().forEach { p ->
                     Li {
                         Span(attrs = { classes("avatar"); attr("aria-hidden", "true") }) { Text(Avatars.of(o.household, p.id)) }
                         Text(p.name)
                         if (p.id == me.personId) Span(attrs = { classes("chip", "on") }) { Text("You") }
+                        if (p.kind.name != "MEMBER") Span(attrs = { classes("chip") }) { Text("Guest") }
                     }
                 }
+            }
+            if (trip == null) {
+                // Who is away from the household, so nobody wonders where they are.
+                val away = Trips.trips(o.household)
+                if (away.isNotEmpty()) P(attrs = { classes("muted", "small") }) {
+                    Text("Away: " + away.joinToString("; ") { Trips.label(it) })
+                }
+            } else {
+                P(attrs = { classes("muted", "small") }) { Text("Plan, shopping and cooking here are for your trip. The household's carry on without you.") }
+            }
+            if (me.personId != null) Div(attrs = { classes("row") }) {
+                Button(attrs = { classes("btn", "text"); onClick { router.go(Place.Settings, "people") } }) { Text(if (trip != null) "Trip settings" else "Travel mode") }
             }
         }
         Div(attrs = { classes("card", "filled") }) {

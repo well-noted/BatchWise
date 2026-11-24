@@ -9,6 +9,7 @@ import io.github.wellnoted.batchwise.core.food.Severity
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.Schedule
 import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.household.WaterSettings
 import io.github.wellnoted.batchwise.core.inventory.CategoryList
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
@@ -21,6 +22,7 @@ import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.TripChanges
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
@@ -93,6 +95,11 @@ data class PersonDraft(
     val water: WaterSettings = WaterSettings(),
     /** Their picked emoji; null shows their default ([shownAvatar]). */
     val avatar: String? = null,
+    /**
+     * The trip a new person joins as a guest. Only used when adding; someone already saved keeps the trip
+     * they're on, so saving a stale form never switches their travel mode back.
+     */
+    val tripId: String? = null,
 ) {
     val valid: Boolean get() = name.isNotBlank() && (kcal.toDoubleOrNull() ?: 0.0) > 0
 
@@ -118,6 +125,9 @@ data class PersonDraft(
             name = name.trim(), kind = kind, kcalOverride = kcal.toDouble(), body = body, goal = goal, macroProfile = profile,
             restrictions = restrictions, child = child, balancing = balancing.normalized(), water = water.normalized(),
             avatar = if (existing == null) shownAvatar(h) else avatar,
+            // Saving the form never flips travel mode (the record's own value, not the form's), unless it turns a member into a guest or back:
+            // then they leave the trip they were on, since members and guests join trips differently.
+            tripId = if (existing == null) tripId else if ((existing.kind == PersonKind.MEMBER) != (kind == PersonKind.MEMBER)) null else existing.tripId,
         )
         val schedule = (h.schedules[personId] ?: Schedule()).copy(defaultTemplateId = templateId)
         return listOfNotNull(
@@ -203,6 +213,28 @@ class SettingsModel(private val api: BatchWiseApi) {
     }
 
     suspend fun removePerson(p: Person) = submit("Remove ${p.name}", listOf(Change.DeletePerson(p.id)))
+
+    // Travel mode (core Trips): a member's own switch, who they travel with, and the guests on the trip.
+
+    private suspend fun trip(summary: String, build: (Household) -> List<Change>): Boolean {
+        val h = household ?: return false
+        val changes = try { build(h) } catch (e: IllegalArgumentException) { error = e.message; return false }
+        return submit(summary, changes)
+    }
+
+    suspend fun setTravel(p: Person, on: Boolean) =
+        trip(if (on) "${p.name} is travelling" else "${p.name} is home") { h -> if (on) TripChanges.start(h, p.id) else TripChanges.leave(h, p.id) }
+
+    suspend fun travelWith(p: Person, other: Person) = trip("${p.name} travels with ${other.name}") { TripChanges.travelWith(it, p.id, other.id) }
+
+    suspend fun travelApart(p: Person) = trip("${p.name} travels on their own") { TripChanges.apart(it, p.id) }
+
+    /** A guest nothing is known about: "Guest A", planned at 2000 kcal a day. */
+    suspend fun addGenericGuest(tripId: String) = trip("Bring a guest") { h -> TripChanges.addGuest(h, tripId, Trips.genericGuest(h, tripId)) }
+
+    suspend fun addSavedGuest(tripId: String, friend: Person) = trip("Bring ${friend.name}") { TripChanges.addSaved(it, tripId, friend.id) }
+
+    suspend fun removeGuest(guest: Person) = trip("Take ${guest.name} off the trip") { TripChanges.removeGuest(it, guest.id) }
 
     // Household preferences
 

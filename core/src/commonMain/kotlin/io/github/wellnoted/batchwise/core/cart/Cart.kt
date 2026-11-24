@@ -91,6 +91,12 @@ data class CartPush(
 
 object CartPushes {
     /**
+     * Identifies a list for [CartPush.listKey] and the checked-off marks: the dates, plus the trip for a trip's list, so what was
+     * sent for a trip and what was sent for the household over the same dates never subtract from each other.
+     */
+    fun listKey(from: String, to: String, tripId: String? = null) = if (tripId.isNullOrBlank()) "$from..$to" else "$from..$to@$tripId"
+
+    /**
      * The lines still to send. Store carts keep their contents and add up
      * quantities, so sending a list twice would double it. Reductions can't be
      * sent by link and come back in the second list so the UI can say so.

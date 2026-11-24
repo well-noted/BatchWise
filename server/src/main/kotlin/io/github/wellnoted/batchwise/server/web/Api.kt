@@ -1,5 +1,9 @@
 package io.github.wellnoted.batchwise.server.web
 
+import io.github.wellnoted.batchwise.server.exportMeals
+import io.github.wellnoted.batchwise.server.exportWorkbook
+import io.github.wellnoted.batchwise.server.parseUnitSystem
+import io.ktor.http.withCharset
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.StockLevel
@@ -693,14 +697,15 @@ fun Application.batchWiseModule(
             get("/plan") {
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
-                call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: service.today(), q["to"] ?: q["from"] ?: service.today()), ListSerializer(PlanEntry.serializer()))
+                // `trip` names a trip's plan (an id from the household's people); without it, the household at home.
+                call.respondJson(HttpStatusCode.OK, service.plan(q["from"] ?: service.today(), q["to"] ?: q["from"] ?: service.today(), service.scope(q["trip"])), ListSerializer(PlanEntry.serializer()))
             }
             // The Week and Day screens: meals with each person's portion, and day totals.
             get("/days") {
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
                 val from = q["from"] ?: service.today()
-                call.respondJson(HttpStatusCode.OK, service.planDays(from, q["to"] ?: from))
+                call.respondJson(HttpStatusCode.OK, service.planDays(from, q["to"] ?: from, service.scope(q["trip"])))
             }
             post("/plan/generate") {
                 call.respondJson(HttpStatusCode.OK, service.createPlan(call.principal, call.receiveJson(CreatePlanBody.serializer())))
@@ -849,17 +854,44 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.PLAN)
                 val q = call.request.queryParameters
                 val from = q["from"] ?: service.today()
-                val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false")
+                val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false", service.scope(q["trip"]))
                 call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
+            }
+            // Meals and ingredients as CSV for a spreadsheet: /export/meals.csv, /export/ingredients.csv or /export/totals.csv, for
+            // from..to (default today) as the household at home or, with trip=<trip id>, one trip's party. units=us|metric.
+            // The same as one formatted workbook (xlsx): Meals, Ingredients, Per person, Totals and Info sheets.
+            get("/export/workbook.xlsx") {
+                service.requireRead(call.principal, Domain.PLAN)
+                service.requireRead(call.principal, Domain.RECIPES)
+                val q = call.request.queryParameters
+                val from = q["from"] ?: service.today()
+                val (name, bytes) = service.exportWorkbook(from, q["to"] ?: from, service.scope(q["trip"]), parseUnitSystem(q["units"]))
+                call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"$name\"")
+                call.respondBytes(bytes, ContentType.parse("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), HttpStatusCode.OK)
+            }
+            get("/export/{file}") {
+                service.requireRead(call.principal, Domain.PLAN)
+                service.requireRead(call.principal, Domain.RECIPES)
+                val sheet = io.github.wellnoted.batchwise.core.export.ExportSheet.parse(call.parameters["file"]?.removeSuffix(".csv"))
+                    ?: throw NotFoundException("export ${call.parameters["file"]}; meals.csv, ingredients.csv or totals.csv")
+                val q = call.request.queryParameters
+                val from = q["from"] ?: service.today()
+                val export = service.exportMeals(from, q["to"] ?: from, service.scope(q["trip"]), parseUnitSystem(q["units"]))
+                call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"${export.fileName(sheet)}\"")
+                call.respondText(export.sheet(sheet), ContentType.Text.CSV.withCharset(Charsets.UTF_8), HttpStatusCode.OK)
             }
             // Things to buy that no recipe asks for. The list endpoints above include them.
             get("/lists/extras") {
                 service.requireRead(call.principal, Domain.LISTS)
-                call.respondJson(HttpStatusCode.OK, service.snapshot.data.extras, ListSerializer(ExtraItem.serializer()))
+                // The household's hand-added items, or a trip's own with `trip=<trip id>`.
+                val scope = service.scope(call.request.queryParameters["trip"])
+                call.respondJson(HttpStatusCode.OK, service.snapshot.data.extras.filter { it.isOn(scope) }, ListSerializer(ExtraItem.serializer()))
             }
             post("/lists/extras") {
                 val items = call.receiveJson(ListSerializer(ExtraItem.serializer())).map { if (it.id.isBlank()) it.copy(id = service.newExtraId()) else it }
-                call.respondJson(HttpStatusCode.OK, service.addExtras(call.principal, items).second)
+                // `trip=<trip id>` puts every item on that trip's list; without it each item keeps its own `tripId` (the household's when none).
+                val scope = call.request.queryParameters["trip"]?.let(service::scope)
+                call.respondJson(HttpStatusCode.OK, service.addExtras(call.principal, items, scope).second)
             }
             delete("/lists/extras/{id}") {
                 val id = call.parameters["id"]!!
@@ -943,8 +975,10 @@ fun Application.batchWiseModule(
                 val q = call.request.queryParameters
                 val from = q["from"] ?: service.today()
                 val to = q["to"] ?: from
-                if (q["reset"] == "true") service.resetCartPushes(from, to)
-                when (val h = service.walmartLinks(call.principal, from, to, onlyNew = q["onlyNew"] != "false", markPushed = q["markPushed"] != "false")) {
+                // A trip's list is its own: `trip=<trip id>` builds, records and resets under the trip's key.
+                val scope = service.scope(q["trip"])
+                if (q["reset"] == "true") service.resetCartPushes(from, to, scope)
+                when (val h = service.walmartLinks(call.principal, from, to, onlyNew = q["onlyNew"] != "false", markPushed = q["markPushed"] != "false", scope = scope)) {
                     is CartHandoff.OpenUrls -> call.respondJson(HttpStatusCode.OK, buildJsonObject {
                         put("urls", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.urls))
                         put("unmapped", ApiJson.encodeToJsonElement(ListSerializer(String.serializer()), h.unmapped))

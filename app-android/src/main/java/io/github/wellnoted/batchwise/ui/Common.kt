@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.AppContainer
 import io.github.wellnoted.batchwise.container
 import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import kotlinx.coroutines.Dispatchers
@@ -157,6 +158,14 @@ object Dates {
 
 /** Members first, in household order. */
 fun Household.members() = people.filter { it.kind == PersonKind.MEMBER }
+
+/**
+ * The people the person on this phone ([me]) plans for: their travelling party (members plus guests) while their
+ * travel mode is on, else the members at home. Not every member: someone who is away isn't at the household's
+ * table, and the household isn't at theirs. A phone with no person sees the household at home.
+ */
+fun Household.party(me: String?): List<Person> =
+    io.github.wellnoted.batchwise.core.household.Trips.people(this, io.github.wellnoted.batchwise.core.household.Trips.scopeOf(this, me)).ifEmpty { members() }
 
 /** The occasions on a date across every member's template, in template order. */
 fun Household.occasionsOn(date: String): List<Pair<String, String>> {

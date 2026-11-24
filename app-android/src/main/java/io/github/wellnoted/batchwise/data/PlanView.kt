@@ -94,7 +94,7 @@ class PlanView(
             val household = store.household() ?: Household()
             // Portions on the plate follow calorie balancing for those who have it on.
             val balances = Balance.forHousehold(store, catalog, household)
-            val raw = store.planEntries(from, to)
+            val raw = store.scopedPlanEntries(from, to)
             val inventory = store.inventory().filter { it.batch != null }
             val eatenNow = store.eaten(from, to)
             val calc = if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog, plan = raw)

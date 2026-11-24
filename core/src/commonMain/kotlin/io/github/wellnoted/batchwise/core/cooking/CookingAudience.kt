@@ -4,7 +4,8 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
-import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.household.PlanScope
+import io.github.wellnoted.batchwise.core.household.Trips
 
 /**
  * Who a recipe is being cooked for in Cooking Mode: the planned meal's
@@ -33,7 +34,9 @@ data class CookingAudience(val entries: List<PlanEntry>, val label: String) {
                 attendees.size == 1 -> "${name(people.single())}'s portion"
                 people.size == 1 -> "${attendees.size} portions"
                 else -> {
-                    val members = household.people.filter { it.kind == PersonKind.MEMBER }.map { it.id }
+                    // Everyone is everyone in the party eating: the household's members at home, or a trip's travellers.
+                    val tripId = Trips.sharedTrip(household, people)
+                    val members = if (tripId == null) Trips.homeMembers(household).map { it.id } else Trips.people(household, PlanScope.OnTrip(tripId)).map { it.id }
                     if (members.isNotEmpty() && people.containsAll(members)) "everyone" else names(people.map(::name))
                 }
             }

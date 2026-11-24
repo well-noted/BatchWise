@@ -619,6 +619,26 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun planEntries(from: IsoDate, to: IsoDate): List<PlanEntry> =
         q.planEntriesBetween(from, to).executeAsList().map { AppJson.decodeFromString(PlanEntry.serializer(), it) }
 
+    /**
+     * Whose plan this phone shows: its person's trip when their travel mode is on, else the household at
+     * home (see core [io.github.wellnoted.batchwise.core.household.Trips]). A phone with no person shows the household's.
+     */
+    fun myScope(): io.github.wellnoted.batchwise.core.household.PlanScope {
+        val h = household() ?: return io.github.wellnoted.batchwise.core.household.PlanScope.Home
+        return io.github.wellnoted.batchwise.core.household.Trips.scopeOf(h, ThisPhone.personId(this, h))
+    }
+
+    /**
+     * The meals in the range that [scope] (default [myScope]) sees: a trip's own meals, or the household's without
+     * the people who are away. For showing plans and building lists; code that adds or changes meals reads [planEntries],
+     * so it never misses an entry that's on another plan.
+     */
+    fun scopedPlanEntries(from: IsoDate, to: IsoDate, scope: io.github.wellnoted.batchwise.core.household.PlanScope = myScope()): List<PlanEntry> {
+        val raw = planEntries(from, to)
+        val h = household() ?: return raw
+        return io.github.wellnoted.batchwise.core.household.Trips.inScope(h, raw, scope)
+    }
+
     fun planEntry(id: String): PlanEntry? = q.planEntryJson(id).executeAsOneOrNull()?.let { AppJson.decodeFromString(PlanEntry.serializer(), it) }
 
     /** Drinks on the plan in the range, by date. */

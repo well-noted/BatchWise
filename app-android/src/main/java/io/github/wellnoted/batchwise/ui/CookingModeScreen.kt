@@ -108,7 +108,7 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
         val units = WeightUnits.of(store)
         val photos = recipeIds.mapNotNull { id -> store.imagePath(id)?.let { id to it } }.toMap()
         if (session) {
-            val s = PrepSession.build(recipeIds, from!!, to!!, store.planEntries(from, to), store::recipe, household, catalog, io.github.wellnoted.batchwise.data.PrepOrder.load(store, recipeIds, from))
+            val s = PrepSession.build(recipeIds, from!!, to!!, store.scopedPlanEntries(from, to), store::recipe, household, catalog, io.github.wellnoted.batchwise.data.PrepOrder.load(store, recipeIds, from))
             val lines = s.recipes.associate { r -> r.recipe.id to r.lines.associateBy { ShoppingListBuilder.normalizeName(it.name) } }
             val plan = CookingPlan.forSession(s, amount = { rid, ing -> lines[rid]?.get(ShoppingListBuilder.normalizeName(ing.name))?.quantity })
             CookData(plan, units, photos, "the whole batch")
@@ -117,7 +117,7 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             val calculator = PlanCalculator(household, store::recipe, catalog)
             val today = Dates.today()
             // The plan decides who it is for: today's meal of this recipe, else the next one planned.
-            val audience = CookingAudience.choose(recipeIds.first(), store.planEntries(today.toString(), today.plusDays(60).toString()), today.toString(), household)
+            val audience = CookingAudience.choose(recipeIds.first(), store.scopedPlanEntries(today.toString(), today.plusDays(60).toString()), today.toString(), household)
             val planned = audience?.let { a -> a.entries.mapNotNull { runCatching { calculator.portions(it) }.getOrNull() } }.orEmpty()
             // Everyone's amounts added up, line by line: the whole meal for the attendees.
             val together = HashMap<RecipeIngredient, Quantity?>()

@@ -32,7 +32,8 @@ object Thaw {
     fun load(store: Store, catalog: FoodCatalog, from: IsoDate, to: IsoDate, now: IsoDateTime = now()): ThawSchedule {
         val today = now.take(10)
         val start = minOf(today, from)
-        val plan = if (start <= to) store.planEntries(start, to) else emptyList()
+        // Thawing is the household's freezer: its own meals, not a trip's.
+        val plan = if (start <= to) store.scopedPlanEntries(start, to, io.github.wellnoted.batchwise.core.household.PlanScope.Home) else emptyList()
         val recipes = plan.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
         val eaten = if (start <= to) store.eaten(start, to) else emptySet()
         val dates = plan.associate { it.id to it.date }

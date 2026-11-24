@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.PrepStyle
@@ -117,7 +118,10 @@ object Cooking {
 
         val calc = PlanCalculator(s.data.household, recipes::get, catalog, plan = s.data.plan)
         val problems = mutableListOf<PlanProblem>()
-        val demands = calc.demands(entries, problems)
+        // A trip's meals are cooked away from the household's kitchen, so only the household's own come out of its stock.
+        val atHome = entries.filter { Trips.tripOf(s.data.household, it) == null }
+        if (atHome.size < entries.size) notes += "Meals cooked on a trip take nothing out of the household's kitchen."
+        val demands = calc.demands(atHome, problems)
         problems.mapTo(notes) { it.describe() }
         val used = deduct(demands, on, s.data.inventory, catalog, s.data.household, s.data.ingredientMatches)
 

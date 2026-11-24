@@ -111,6 +111,13 @@ data class PlanEntry(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val weight: Double = 1.0,
+    /**
+     * The trip this meal belongs to, or null for the household at home. Stamped when the meal is saved
+     * from who is eating it ([Trips.stamp]) so it stays on that trip's plan after the trip ends. Left out
+     * of the JSON while null, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tripId: String? = null,
 ) {
     init {
         require(weight > 0 && weight.isFinite()) { "a meal's weight is more than 0" }

@@ -5,6 +5,8 @@ import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlin.math.ceil
 
@@ -38,6 +40,7 @@ data class Demand(
  * Something to buy that no recipe asks for: decaf coffee, toilet paper,
  * birthday candles. Synced like the rest of the household's data.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ExtraItem(
     val id: String,
@@ -55,9 +58,18 @@ data class ExtraItem(
     /** Only on lists whose dates include this day. Null puts it on every list until it's bought. */
     val forDate: String? = null,
     val addedBy: String? = null,
+    /**
+     * The trip whose list this is on (a traveller's own hand-added item), or null for the household's list.
+     * A trip's list and the household's never share items. Left out of the JSON while null, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tripId: String? = null,
 ) {
     /** Whether a list for [from]..[to] (ISO dates) includes it. */
     fun appliesTo(from: String, to: String) = forDate == null || forDate in from..to
+
+    /** Whether it's on the list of [scope]: the household's at home, or the one trip's. */
+    fun isOn(scope: io.github.wellnoted.batchwise.core.household.PlanScope) = tripId == scope.tripId
 
     fun toDemand() = Demand(name, foodId, quantity, "extra:$id", explicit = true, storeId = storeId, section = section, note = note)
 }

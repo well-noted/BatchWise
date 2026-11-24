@@ -19,7 +19,11 @@ object Extras {
      * already matched to a food is linked to it, so it merges with recipe needs
      * and uses that food's products and store.
      */
-    fun add(store: Store, catalog: AppCatalog, items: List<ExtraItem>, addedBy: String = "phone"): Pair<List<ExtraItem>, Long?> {
+    fun add(
+        store: Store, catalog: AppCatalog, items: List<ExtraItem>, addedBy: String = "phone",
+        /** Whose list they go on: this phone's person's by default (their trip's, or the household's). */
+        scope: io.github.wellnoted.batchwise.core.household.PlanScope = store.myScope(),
+    ): Pair<List<ExtraItem>, Long?> {
         require(items.isNotEmpty()) { "no items given" }
         val stores = (store.household() ?: Household()).knownStores().map { it.id }.toSet() + Stores.HOME
         val matches = store.confirmedMatches()
@@ -32,6 +36,8 @@ object Extras {
                 name = item.name.trim(),
                 foodId = item.foodId ?: matches[ShoppingListBuilder.normalizeName(item.name)]?.takeIf { it != IngredientMatcher.NOT_FOOD },
                 addedBy = item.addedBy ?: addedBy,
+                // A traveller's hand-added items are on their trip's list, not the household's.
+                tripId = item.tripId ?: scope.tripId,
             )
         }
         val summary = if (ready.size == 1) "Add ${ready[0].name} to the list" else "Add ${ready.size} items to the list"

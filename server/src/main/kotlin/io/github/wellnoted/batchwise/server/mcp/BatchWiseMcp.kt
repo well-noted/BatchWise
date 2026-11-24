@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.server.mcp
 
+import io.github.wellnoted.batchwise.server.exportMeals
+import io.github.wellnoted.batchwise.server.exportWorkbook
+import io.github.wellnoted.batchwise.server.parseUnitSystem
 import io.github.wellnoted.batchwise.core.cart.CartHandoff
 import io.github.wellnoted.batchwise.core.cart.ProductQuote
 import io.github.wellnoted.batchwise.core.inventory.BeanPrep
@@ -11,6 +14,12 @@ import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.planning.MealMoves
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlanScope
+import io.github.wellnoted.batchwise.core.household.Trips
+import io.github.wellnoted.batchwise.core.state.TripChanges
+import io.github.wellnoted.batchwise.core.food.DietRule
+import io.github.wellnoted.batchwise.core.food.Restriction
+import io.github.wellnoted.batchwise.core.food.Severity
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.inventory.CheckQuestion
@@ -229,6 +238,8 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - How much to make is the user's choice, not the plan's. A one-off bake or cook (a cake, a pizza) goes on the plan once, as one set_meal with split or share, which shops for and cooks exactly one batch. Spreading a recipe over several days is something the user opts into: ask, or follow what they said, and then use create_plan with portions_per_cook (batch=spread) or set one meal per day. Never default to a week of one recipe.
 - An occasion can hold several meals for the same people (a main and a dessert, two snacks). set_meal and set_meals always add a meal beside what's there; nothing is replaced or pushed out. Each meal can carry a weight: the share of the occasion's calories it is sized to, against the other meals there (equal when unset, so two meals split it evenly). To swap a meal pass replaces=its entry id, or use remove_meal. move_meal puts a planned meal at another food occasion (dinner to a snack, lunch to breakfast) on the same or another day, keeping what was cooked, eaten and boxed; never into or out of drinks.
 - Writes return status "applied" or "proposed". A proposal waits for a person to approve it in the app, so tell the user it's pending. A household can choose to approve assistants' changes automatically, so go by each result's status, not by your token.
+- Travel mode (set_travel_mode, add_trip_guest, remove_trip_guest): a household member can plan, shop and cook apart from the household, alone or with the members who travel with them. get_household shows each person's tripId and travelMode and the parties under trips. A party's meals, shopping list, hand-added items and store-cart record are its own: pass trip=<trip id> to get_plan, build_shopping_list, prep_session, add_to_list, list_extra_items, walmart_cart_links and kroger_cart for a trip, and leave it out for the household (whose plan, list, thaw reminders and prep prompts leave the travellers out). Plan a trip's meals with only its party (the members travelling and its guests): a meal can't mix someone away with people at home or on another trip, and the write is refused. Guests: add_trip_guest (traveler is the member bringing them) with a count adds "Guest A", "Guest B" at a standard 2000 kcal; for someone known, give a name with sex, height_cm, weight_kg (calories come from the body) and any allergies or diets, and they're saved as a friend a later trip can bring back with saved_person. Switch travel mode on or off only when the user says so; turning it off for the last traveller ends the trip and removes its generic guests (Undo brings them back).
+- A spreadsheet of the meals and ingredients for a date range ("send me the week as a spreadsheet", a trip's meals for the family): export_meals_csv returns CSV text with a file name for each table (meals, ingredients, totals; pass sheet for one). Pass trip for a travelling party, leave it out for the household. Amounts are oz and fl oz (units=us, the default) or g and ml, with a grams column always. Give the text as it is (it starts with a byte order mark for Excel); it is read-only and the portions are the ones the app shows. For a real spreadsheet file use export_meals_xlsx (formatted workbook, base64 in the result; only for tools that can save a file), or point the person to Settings > Export to a spreadsheet, whose one Download button makes it.
 - Imported recipes must have ingredients linked to foods before they can be portioned. Run match_ingredients, then resolve what it can't decide with search_foods and confirm_ingredient_match.
 - Recipes use the BatchWise JSON format: ingredient quantities are for the recipe's full `servings`, units are enum names (G, ML, TSP, TBSP, CUP, ITEM, CLOVE, …), and roles (PROTEIN, CARB, FAT, VEG, FLAVOR, FIXED) drive macro balancing.
 - Recipe steps say what to do, never how much: "toast the bread", "crack the eggs", not "toast 2 slices". Amounts live only in the ingredient list, because each person's portion is scaled to their targets. Don't change servings or amounts to make the steps fit. Keep steps short, one action each.
@@ -315,6 +326,15 @@ private class Args(private val o: JsonObject) {
     fun obj(k: String): JsonObject? = o[k] as? JsonObject
     fun array(k: String): JsonArray? = o[k] as? JsonArray
     val all: JsonObject get() = o
+}
+
+/** A diet or allergy by id or name ("peanuts", "allergen_peanut", "gluten free"); allergens are allergies, diets are preferences. */
+private fun restrictionNamed(text: String): Restriction {
+    fun norm(x: String) = x.trim().lowercase().replace('_', ' ').replace('-', ' ').removeSuffix("s")
+    val key = norm(text)
+    val rule = DietRule.PRESETS.firstOrNull { norm(it.id) == key || norm(it.name) == key || norm(it.id.removePrefix("allergen_")) == key }
+        ?: throw ToolInputException("unknown restriction '$text'; use one of: " + DietRule.PRESETS.joinToString { it.id })
+    return Restriction(rule, if (rule.id.startsWith("allergen_")) Severity.ALLERGY else Severity.PREFERENCE)
 }
 
 private fun JsonObjectBuilder.prop(name: String, type: String, description: String) =
@@ -464,6 +484,7 @@ object BatchWiseMcp {
         "get_inventory", "update_inventory", "adjust_inventory", "set_inventory_level", "move_inventory", "list_areas", "add_area", "rename_area", "remove_area",
         "expiring_soon", "add_purchase", "lookup_barcode", "what_can_i_cook", "record_cooking", "weigh_batch", "mark_eaten", "thaw_plan",
         "build_shopping_list", "add_to_list", "list_extra_items", "remove_from_list",
+        "set_travel_mode", "add_trip_guest", "remove_trip_guest",
     )
 
     /**
@@ -522,6 +543,9 @@ object BatchWiseMcp {
     private fun tools(service: BatchWiseService, fetcher: PageFetcher, images: ImageStore?, importImages: java.nio.file.Path): List<ToolDef> {
         suspend fun Caller.submit(summary: String, vararg changes: Change) =
             ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.submit(p, summary, changes.toList()))
+
+        // The plan a tool's `trip` argument names: a trip's, else the household at home.
+        fun scopeOf(a: Args): PlanScope = try { service.scope(a.strOrNull("trip")) } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "unknown trip") }
 
         // Maps products and, in the same change set, gives each food that has no picture the product's image.
         suspend fun Caller.mapWithPictures(summary: String, products: List<Product>, fetchImages: Boolean): JsonElement {
@@ -625,7 +649,8 @@ object BatchWiseMcp {
         return listOf(
             ToolDef(
                 "get_household", "People in the household with their daily calorie and macro targets, diets and allergens, whether each is a child and avoids alcohol (never suggest them alcohol), " +
-                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), day templates (occasion ids), stores, dislikes (words that keep recipes out of generated plans), homemadeBeans (the household prefers cooking dried beans to canned; off by default), and equipment (each appliance kind with its count and max, equipmentSet false while the standard kitchen of one oven and four burners is assumed) with instantPotBeans (always cook beans in the Instant Pot).",
+                    "calorie balancing (on or off, spread, lowest day, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), day templates (occasion ids), stores, dislikes (words that keep recipes out of generated plans), homemadeBeans (the household prefers cooking dried beans to canned; off by default), and equipment (each appliance kind with its count and max, equipmentSet false while the standard kitchen of one oven and four burners is assumed) with instantPotBeans (always cook beans in the Instant Pot). " +
+                    "A member with travel mode on has a tripId and is planned for apart from the household (see trips, set_travel_mode and add_trip_guest): the household's plan and shopping list leave them out, and a trip has its own.",
                 Domain.HOUSEHOLD, Access.READ, readOnly = true, schema = {},
             ) {
                 val h = service.snapshot.data.household
@@ -640,6 +665,8 @@ object BatchWiseMcp {
                                 put("macroProfile", person.macroProfile.name)
                                 put("restrictions", person.restrictions.joinToString { "${it.rule.name} (${it.severity.name.lowercase()})" })
                                 put("child", person.child); put("avoidsAlcohol", person.avoidsAlcohol)
+                                person.tripId?.let { put("tripId", it) }
+                                if (person.kind == PersonKind.MEMBER) put("travelMode", person.tripId != null)
                                 put("defaultDayTemplate", h.schedules[person.id]?.defaultTemplateId ?: "standard")
                                 person.suggestedKcal()?.let { put("suggestedKcal", it.round()) }
                                 if (person.kind == PersonKind.MEMBER) putJsonObject("balancing") {
@@ -654,6 +681,16 @@ object BatchWiseMcp {
                                     val w = person.water.normalized()
                                     put("on", w.enabled); put("goalMl", w.goalFor(person).round()); put("glassMl", w.glassMl.round()); put("bottleMl", w.bottleMl.round())
                                 }
+                            }
+                        }
+                    }
+                    // Parties travelling away from the household: pass a trip's id as `trip` to get_plan, build_shopping_list and prep_session.
+                    putJsonArray("trips") {
+                        Trips.trips(h).forEach { t ->
+                            addJsonObject {
+                                put("id", t.id); put("name", Trips.label(t))
+                                putJsonArray("travelers") { t.travelers.forEach { m -> addJsonObject { put("id", m.id); put("name", m.name) } } }
+                                putJsonArray("guests") { t.guests.forEach { g -> addJsonObject { put("id", g.id); put("name", g.name); put("dailyKcal", g.dailyKcal().round()) } } }
                             }
                         }
                     }
@@ -749,6 +786,118 @@ object BatchWiseMcp {
                     put("dailyKcal", guest.dailyKcal().round())
                     put("result", submit("Add ${guest.name}", Change.UpsertPerson(guest)))
                 }
+            },
+            ToolDef(
+                "set_travel_mode",
+                "Turn travel mode on or off for one household member. On, they're planned for apart from the household: the household's plan and shopping list leave them out, and they get a trip with its own plan, shopping list, hand-added items and cart record (get_plan, build_shopping_list, prep_session, add_to_list, list_extra_items, walmart_cart_links and kroger_cart take the trip id). " +
+                    "Nobody else changes. Give travel_with (another member whose travel mode is on) to put them in that member's party. Turning it off brings them home; when the last traveller returns, generic guests (Guest A) go and saved friends stay. " +
+                    "Plan a trip's meals with only its party's people (get_household trips); a meal can't mix a traveller with people at home.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("person", "string", "Household member id")
+                    prop("on", "boolean", "true (default) to travel, false to come home")
+                    prop("travel_with", "string", "Another member, already travelling, whose party to join")
+                },
+                required = listOf("person"),
+            ) { a ->
+                val id = a.str("person")
+                val on = a.bool("on") != false
+                val with = a.strOrNull("travel_with")
+                if (!on && with != null) throw ToolInputException("travel_with only goes with on=true")
+                val changes = try {
+                    val h = service.snapshot.data.household
+                    if (!on) TripChanges.leave(h, id) else {
+                        val started = TripChanges.start(h, id)
+                        if (with == null) started
+                        else started + TripChanges.travelWith(started.fold(service.snapshot) { acc, c -> c.apply(acc) }.data.household, id, with)
+                    }
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "can't change travel mode")
+                }
+                if (changes.isEmpty()) {
+                    buildJsonObject { put("status", "unchanged"); put("personId", id); put("tripId", service.snapshot.data.household.person(id)?.tripId?.let { JsonPrimitive(it) } ?: JsonNull) }
+                } else {
+                    val name = service.snapshot.data.household.person(id)?.name ?: id
+                    val result = submit(if (on) "$name travels" + (with?.let { " with ${service.snapshot.data.household.person(it)?.name ?: it}" } ?: "") else "$name is home", *changes.toTypedArray())
+                    buildJsonObject { put("personId", id); put("travelMode", on); put("result", result) }
+                }
+            },
+            ToolDef(
+                "add_trip_guest",
+                "Bring a guest on a trip, so the party can be planned for. Give traveler (a member with travel mode on, from get_household). " +
+                    "With no name, count generic guests are added as Guest A, Guest B and so on, each planned at the standard 2000 kcal a day. " +
+                    "With a name, sex, height_cm and weight_kg, the guest is sized from their body like any person (age and activity optional) and keeps their restrictions and allergies; they're saved as a friend, so a later trip can bring them with saved_person. " +
+                    "Guests are planned with the trip's other people and leave with the trip.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = {
+                    prop("traveler", "string", "A household member with travel mode on, who's bringing them")
+                    prop("name", "string", "Their name; leave out for a generic Guest A, B, ...")
+                    prop("count", "integer", "How many generic guests (default 1, up to 10); ignored with a name")
+                    prop("sex", "string", "male, female or unspecified (with a name)")
+                    prop("height_cm", "number", "Height in centimetres (with a name)")
+                    prop("weight_kg", "number", "Weight in kilograms (with a name)")
+                    prop("age", "integer", "Age in years, 12 to 110 (default 35)")
+                    prop("activity", "string", "sedentary, light, moderate, active or very_active (default light)")
+                    stringArray("restrictions", "Allergies and diets by id or name, e.g. ['peanuts', 'vegetarian', 'gluten_free']; allergens are treated as allergies")
+                    prop("child", "boolean", "A child: never offered alcohol")
+                    prop("saved_person", "string", "Bring a friend already saved in the household (their id) instead")
+                },
+                required = listOf("traveler"),
+            ) { a ->
+                val start = service.snapshot
+                val traveler = start.data.household.person(a.str("traveler")) ?: throw ToolInputException("no person '${a.str("traveler")}'; get_household lists the household")
+                val tripId = traveler.tripId ?: throw ToolInputException("${traveler.name} doesn't have travel mode on; turn it on with set_travel_mode first")
+                val added = mutableListOf<Person>()
+                val changes = try {
+                    val saved = a.strOrNull("saved_person")
+                    val name = a.strOrNull("name")
+                    when {
+                        saved != null -> TripChanges.addSaved(start.data.household, tripId, saved).also { added += start.data.household.person(saved)!! }
+                        name != null -> {
+                            val sex = a.strOrNull("sex")?.let { runCatching { Sex.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputException("sex is male, female or unspecified") }
+                                ?: throw ToolInputException("a named guest needs sex, height_cm and weight_kg so their calories can be worked out; leave the name out for a generic guest")
+                            val activity = a.strOrNull("activity")?.let { runCatching { ActivityLevel.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputException("activity is sedentary, light, moderate, active or very_active") } ?: ActivityLevel.LIGHT
+                            val body = Trips.bodyFor(sex, a.num("height_cm"), a.num("weight_kg"), a.int("age"), activity)
+                                ?: throw ToolInputException("height_cm (90 to 250), weight_kg (25 to 350) and age (12 to 110) are needed to work out calories")
+                            val guest = Trips.namedGuest(start.data.household, tripId, name, body, a.strings("restrictions").map(::restrictionNamed), a.bool("child") == true)
+                            added += guest
+                            TripChanges.addGuest(start.data.household, tripId, guest)
+                        }
+                        else -> {
+                            val count = (a.int("count") ?: 1).also { if (it !in 1..10) throw ToolInputException("count is 1 to 10") }
+                            var h = start.data.household
+                            buildList {
+                                repeat(count) {
+                                    val guest = Trips.genericGuest(h, tripId)
+                                    added += guest
+                                    addAll(TripChanges.addGuest(h, tripId, guest))
+                                    h = h.copy(people = h.people + guest)
+                                }
+                            }
+                        }
+                    }
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "can't add that guest")
+                }
+                if (changes.isEmpty()) buildJsonObject { put("status", "unchanged") } else buildJsonObject {
+                    put("tripId", tripId)
+                    putJsonArray("guests") { added.forEach { g -> addJsonObject { put("id", g.id); put("name", g.name); put("kind", g.kind.name.lowercase()); put("dailyKcal", g.dailyKcal().round()) } } }
+                    put("result", submit("Bring ${added.joinToString { it.name }} on ${traveler.name}'s trip", *changes.toTypedArray()))
+                }
+            },
+            ToolDef(
+                "remove_trip_guest",
+                "Take a guest off their trip. A generic guest (Guest A) is removed; a saved friend stays in the household's friends, off the trip. Meals already planned keep their records.",
+                Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
+                schema = { prop("person", "string", "The guest's id from get_household trips") },
+                required = listOf("person"),
+            ) { a ->
+                val changes = try {
+                    TripChanges.removeGuest(service.snapshot.data.household, a.str("person"))
+                } catch (e: IllegalArgumentException) {
+                    throw ToolInputException(e.message ?: "can't remove that guest")
+                }
+                if (changes.isEmpty()) buildJsonObject { put("status", "unchanged") } else submit("Take ${service.snapshot.data.household.person(a.str("person"))?.name ?: a.str("person")} off the trip", *changes.toTypedArray())
             },
             ToolDef(
                 "search_recipes",
@@ -1615,11 +1764,14 @@ object BatchWiseMcp {
             ToolDef(
                 "get_plan", "Planned meals between two dates (inclusive), including past days.",
                 Domain.PLAN, Access.READ, readOnly = true,
-                schema = { prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)") },
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    prop("trip", "string", "A trip id from get_household trips, for that travelling party's meals. Leave out for the household at home, which doesn't include anyone who is travelling")
+                },
                 required = listOf("from"),
             ) { a ->
                 val from = a.str("from")
-                ApiJson.encodeToJsonElement(ListSerializer(PlanEntry.serializer()), service.plan(from, a.strOrNull("to") ?: from))
+                ApiJson.encodeToJsonElement(ListSerializer(PlanEntry.serializer()), service.plan(from, a.strOrNull("to") ?: from, scopeOf(a)))
             },
             ToolDef(
                 "set_meal",
@@ -1806,12 +1958,13 @@ object BatchWiseMcp {
                     stringArray("recipe_ids", "Recipes to cook together")
                     prop("from", "string", "yyyy-MM-dd first day of the meals being cooked for")
                     prop("to", "string", "yyyy-MM-dd last day (default from + 6 days)")
+                    prop("trip", "string", "A trip id from get_household trips, to cook for that party; leave out for the household at home")
                 },
                 required = listOf("recipe_ids", "from"),
             ) { a ->
                 service.requireRead(p, Domain.RECIPES)
                 val from = a.str("from")
-                val session = service.prepSession(a.strings("recipe_ids"), from, a.strOrNull("to") ?: IsoDates.plusDays(from, 6))
+                val session = service.prepSession(a.strings("recipe_ids"), from, a.strOrNull("to") ?: IsoDates.plusDays(from, 6), scopeOf(a))
                 ApiJson.encodeToJsonElement(PrepSessionView.serializer(), PrepSessionView.of(session))
             },
             ToolDef(
@@ -2307,12 +2460,80 @@ object BatchWiseMcp {
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
                     prop("subtract_inventory", "boolean", "Subtract what's already at home (default true)")
+                    prop("trip", "string", "A trip id from get_household trips, for that party's list: just its meals, nothing taken off for what's at home. Leave out for the household's list")
                 },
                 required = listOf("from"),
             ) { a ->
                 service.requireRead(p, Domain.PLAN)
                 val from = a.str("from")
-                ApiJson.encodeToJsonElement(ShoppingListView.serializer(), ShoppingListView.of(service.shoppingList(from, a.strOrNull("to") ?: from, a.bool("subtract_inventory") != false)))
+                ApiJson.encodeToJsonElement(ShoppingListView.serializer(), ShoppingListView.of(service.shoppingList(from, a.strOrNull("to") ?: from, a.bool("subtract_inventory") != false, scopeOf(a))))
+            },
+            ToolDef(
+                "export_meals_csv",
+                "Meals and ingredients for a date range as CSV text for a spreadsheet, for the household at home or, with trip, one travelling party's own meals (people and meals follow the trip, as get_plan does). " +
+                    "Three tables: meals (one row per meal and person: date, occasion, meal, recipe_id, person, kcal, protein_g, carbs_g, fat_g, servings, cooked_on, eaten, note), " +
+                    "ingredients (one row per meal, person and ingredient: amount, unit, and grams) and totals (each ingredient's total over the range, like the shopping list before anything at home is taken off). " +
+                    "Portions are the ones the app shows. Amounts are in oz and fl oz (units=us, the default) or g and ml (units=metric); the grams column is always grams. " +
+                    "Each file starts with a UTF-8 byte order mark so Excel reads accents: save `csv` as it is under `file_name`. Give sheet for one table; leave it out for all three.",
+                Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    prop("trip", "string", "A trip id from get_household trips, for that party's meals. Leave out for the household's")
+                    prop("sheet", "string", "meals, ingredients or totals; leave out for all three")
+                    prop("units", "string", "us (default; oz and fl oz) or metric (g and ml)")
+                },
+                required = listOf("from"),
+            ) { a ->
+                service.requireRead(p, Domain.PLAN)
+                service.requireRead(p, Domain.RECIPES)
+                val from = a.str("from")
+                val sheets = a.strOrNull("sheet")?.let { listOf(io.github.wellnoted.batchwise.core.export.ExportSheet.parse(it) ?: throw ToolInputException("sheet is meals, ingredients or totals")) }
+                    ?: io.github.wellnoted.batchwise.core.export.ExportSheet.entries
+                val system = try { parseUnitSystem(a.strOrNull("units")) } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "units is us or metric") }
+                val export = try { service.exportMeals(from, a.strOrNull("to") ?: from, scopeOf(a), system) } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "can't export that range") }
+                buildJsonObject {
+                    put("from", export.from); put("to", export.to)
+                    if (export.scopeLabel.isNotEmpty()) put("scope", export.scopeLabel)
+                    putJsonArray("files") {
+                        sheets.forEach { s ->
+                            addJsonObject {
+                                val csv = export.sheet(s)
+                                put("sheet", s.key); put("file_name", export.fileName(s))
+                                put("rows", csv.trimEnd().lines().size - 1)
+                                put("csv", csv)
+                            }
+                        }
+                    }
+                }
+            },
+            ToolDef(
+                "export_meals_xlsx",
+                "The same meals and ingredients as export_meals_csv, as one formatted spreadsheet file (xlsx) that opens clean in Excel, Google Sheets and Numbers with nothing to resize or colour: " +
+                    "sheets Meals, Ingredients (each meal's ingredients added up for everyone at it), Per person, Totals (each ingredient over the range in one unit) and Info, with frozen coloured header rows, filters, real dates and numbers. " +
+                    "A tool result is text, so the file comes back as base64 in `base64` with its `file_name`: decode it and save it under that name. Only a tool that can write files can use that; otherwise give the person `download`, " +
+                    "the path on this server (same sign-in as these tools) or tell them Settings > Export to a spreadsheet. Same `from`, `to`, `trip` and `units` (us default, or metric) as export_meals_csv; amounts follow units and every Grams column is grams.",
+                Domain.PLAN, Access.READ, readOnly = true, needsFoods = true,
+                schema = {
+                    prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
+                    prop("trip", "string", "A trip id from get_household trips, for that party's meals. Leave out for the household's")
+                    prop("units", "string", "us (default; oz, lb, cups) or metric (g, kg, ml, l)")
+                },
+                required = listOf("from"),
+            ) { a ->
+                service.requireRead(p, Domain.PLAN)
+                service.requireRead(p, Domain.RECIPES)
+                val from = a.str("from")
+                val to = a.strOrNull("to") ?: from
+                val system = try { parseUnitSystem(a.strOrNull("units")) } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "units is us or metric") }
+                val scope = scopeOf(a)
+                val (name, bytes) = try { service.exportWorkbook(from, to, scope, system) } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "can't export that range") }
+                buildJsonObject {
+                    put("file_name", name)
+                    put("content_type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                    put("size_bytes", bytes.size)
+                    put("download", "/api/export/workbook.xlsx?from=$from&to=$to&units=${if (system == io.github.wellnoted.batchwise.core.units.UnitSystem.US) "us" else "metric"}" + (scope.tripId?.let { "&trip=$it" } ?: ""))
+                    put("base64", java.util.Base64.getEncoder().encodeToString(bytes))
+                }
             },
             ToolDef(
                 "add_to_list",
@@ -2325,9 +2546,11 @@ object BatchWiseMcp {
                         put("description", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}")
                         putJsonObject("items") { put("type", "object") }
                     }
+                    prop("trip", "string", "A trip id from get_household trips, to add the items to that party's own shopping list (the household's list never shows them). Leave out for the household's list")
                 },
                 required = listOf("items"),
             ) { a ->
+                val scope = scopeOf(a)
                 val items = a.array("items").orEmpty().map { el ->
                     val o = Args(el as? JsonObject ?: throw ToolInputException("each item is an object"))
                     val unit = o.strOrNull("unit")?.let { MeasureUnit.parse(it) ?: throw ToolInputException("unknown unit '$it'") } ?: MeasureUnit.ITEM
@@ -2338,16 +2561,17 @@ object BatchWiseMcp {
                         keep = o.bool("keep") == true, forDate = o.strOrNull("for_date"),
                     )
                 }
-                val (added, result) = service.addExtras(p, items)
+                val (added, result) = service.addExtras(p, items, scope)
                 buildJsonObject {
                     put("added", ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), added))
                     put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), result))
                 }
             },
             ToolDef(
-                "list_extra_items", "Everything added to the shopping list by hand, with ids, including items kept between trips and ones for later dates.",
-                Domain.LISTS, Access.READ, readOnly = true, schema = {},
-            ) { ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), service.snapshot.data.extras) },
+                "list_extra_items", "Everything added to the household's shopping list by hand, with ids, including items kept between trips and ones for later dates. With `trip`, the items on that trip's own list instead.",
+                Domain.LISTS, Access.READ, readOnly = true,
+                schema = { prop("trip", "string", "A trip id from get_household trips, for that party's hand-added items. Leave out for the household's") },
+            ) { a -> val scope = scopeOf(a); ApiJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), service.snapshot.data.extras.filter { it.isOn(scope) }) },
             ToolDef(
                 "remove_from_list", "Take hand-added items off the shopping list by id (from list_extra_items or a list line's extraIds), as one change.",
                 Domain.LISTS, Access.PROPOSE, readOnly = false,
@@ -2402,6 +2626,7 @@ object BatchWiseMcp {
                     }
                     prop("only_new", "boolean", "Leave out quantities already sent for this date range (default true). Walmart adds to the existing cart, so re-sending doubles items.")
                     prop("mark_pushed", "boolean", "Record these links as sent (default true)")
+                    prop("trip", "string", "A trip id from get_household trips, for that party's own list and cart record: what was sent for a trip and for the household over the same dates never subtract from each other. Leave out for the household's")
                 },
                 required = listOf("from"),
             ) { a ->
@@ -2411,7 +2636,7 @@ object BatchWiseMcp {
                     (v as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it >= 0 && it == Math.floor(it) }?.toInt()
                         ?: throw ToolInputException("quantities.$k must be a whole number of packages")
                 }.orEmpty()
-                when (val h = service.walmartLinks(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, markPushed = a.bool("mark_pushed") != false, overrides = overrides)) {
+                when (val h = service.walmartLinks(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, markPushed = a.bool("mark_pushed") != false, overrides = overrides, scope = scopeOf(a))) {
                     is CartHandoff.OpenUrls -> buildJsonObject {
                         putJsonArray("urls") { h.urls.forEach { add(JsonPrimitive(it)) } }
                         putJsonArray("lines") {
@@ -2441,6 +2666,7 @@ object BatchWiseMcp {
                     prop("only_new", "boolean", "Leave out quantities already sent for this date range (default true)")
                     prop("dry_run", "boolean", "Show what would be added without touching the cart (default false)")
                     prop("mark_pushed", "boolean", "Record what was sent (default true)")
+                    prop("trip", "string", "A trip id from get_household trips, for that party's own list and cart record: what was sent for a trip and for the household over the same dates never subtract from each other. Leave out for the household's")
                 },
                 required = listOf("from"),
             ) { a ->
@@ -2453,7 +2679,7 @@ object BatchWiseMcp {
                 val dryRun = a.bool("dry_run") == true
                 // Filling a real cart is an outside effect: a token below direct access may only preview it.
                 if (!dryRun && !p.can(Domain.LISTS, Access.DIRECT)) throw ToolInputException("this token may only preview the Kroger cart (dry_run=true); sending it needs direct access to lists")
-                val r = service.krogerCart(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, record = a.bool("mark_pushed") != false, dryRun = dryRun, overrides = overrides)
+                val r = service.krogerCart(p, from, a.strOrNull("to") ?: from, onlyNew = a.bool("only_new") != false, record = a.bool("mark_pushed") != false, dryRun = dryRun, overrides = overrides, scope = scopeOf(a))
                 buildJsonObject {
                     put("status", r.status)
                     putJsonArray("lines") {

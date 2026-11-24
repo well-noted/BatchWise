@@ -17,6 +17,7 @@ import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
 import io.github.wellnoted.batchwise.core.inventory.CategoryList
 import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.household.Water
 import io.github.wellnoted.batchwise.core.household.WaterDay
 import io.github.wellnoted.batchwise.core.household.mayHave
@@ -339,7 +340,9 @@ sealed interface Change {
             val who = entry.attendees.joinToString { a -> if (a.servings == 1.0) a.personId else "${a.personId} ×${a.servings}" }
             return "Plan ${entry.date} ${entry.occasionId}: $what for $who"
         }
-        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(entry, position) { it.id }))
+        // A meal is stamped with the trip its people are on, so it stays on that trip's plan once they are home.
+        override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(Trips.stamp(s.data.household, entry), position) { it.id }))
+        override fun wholeRecords(before: Snapshot): List<Change> = listOf(copy(entry = Trips.stamp(before.data.household, entry)))
         override fun keys(before: Snapshot) = setOf("plan:${entry.id}")
         override fun inverse(before: Snapshot) =
             listOf(before.data.plan.firstOrNull { it.id == entry.id }?.let(::UpsertPlanEntry) ?: DeletePlanEntry(entry.id))

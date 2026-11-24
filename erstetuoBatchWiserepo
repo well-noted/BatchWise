@@ -1,0 +1,59 @@
+  claude/appearance-accessibility-93b1c7[m 34bc448 Custom accent from a colour wheel, and the same wheel for Advanced colours
+  claude/approve-on-card-5e21a7         [m 3c3eb9f Approve and Dismiss on proposal cards, with Undo, and the approve-automatically switch
+  claude/background-colours-73a3f8      [m 72330c8 Cool grey background by default, and a Background choice on the Appearance page
+  claude/bean-no-soak                   [m 0f2425f Cook beans straight from dry: no soak by default, typical Instant Pot times, a pressure release step, and lead time counted to when the recipe starts
+  claude/bean-prep-dc236d               [m 1000a86 Add bulk cook beans: Cook dried beans process, upcoming_prep warnings, homemade beans setting and shopping list cover
+  claude/bulk-swap-c9836e               [m cf3c3b8 Add swap_ingredient: replace one food with another across many recipes as one change set, with dry run, exclusions and skip reasons
+  claude/calorie-balancing-d3bdb9       [m 73b5ae7 Calorie balancing on the phone: Profile page, Day chip, working out calories, and a notice when running over
+  claude/cooking-finish-09626f          [m b4e1189 Finishing Cooking Mode: celebrate batches before weighing, ask Eat it now? for a single portion, and decide between them in core
+  claude/drinks-declutter-b30252        [m 1c275e6 A drink is one person's own, not the household's
++ [36mclaude/expiry-rules                   [m 200c241 ([36mC:/Users/tetuo/BatchWise/repo/.claude/worktrees/expiry-rules[m) Add kinds, indefinite keep and freezes-well to the expiry rules
+  claude/first-run-wizard-67cec1        [m d4a0134 Merge the simpler portion control: one sheet from the meal card, with the extra options tucked away
+  claude/inventory-images-2a9f43        [m 5e9e750 Add automatic inventory pictures from mapped store products: imageUrl on products, fetch on map, fill_inventory_photos, category tile fallback
+  claude/inventory-photos-994449        [m e8e1974 Expect the inventory photo list in the photos endpoint test
+  claude/inventory-review-47ccc2        [m 319efee Add inventory and shopping review: classification, expiry, shared category taxonomy, shopping mapping, images and kitchen panel proposal
+  claude/kitchen-panel-423ff0           [m f1e1754 Kitchen screen: top panel with layout switch, what to cook, in progress and Settings, category filter chips, and a category row in the item sheet
++ [36mclaude/kroger-store-b44ed1            [m 7dd15bf ([36mC:/Users/tetuo/BatchWise/repo/.claude/worktrees/inventory-photos-994449[m) Add Kroger as a second store: product search, store lookup, account sign-in and cart, a Stores sheet in Settings, and a cart button per shopping-list store
+  claude/mcp-errors-a71885              [m 6d13354 Make MCP tool errors carry the exception type, root cause and a restart hint for linkage failures, and log the stack trace
+  claude/meal-record-export-7eb611      [m 1a99daa Export my meals on the phone: pick the days, then share the record as a file
+  claude/move-swapped-meals-0984f0      [m 8a4b763 Move a planned meal to a later day when something else takes its slot
+  claude/photo-sync-gap-21a246          [m 6bbaede Upload photos that exist only on one phone, and back-fill imported recipe pictures on the server
+  claude/planned-drinks-85230b          [m 81a4078 Add drink recipes to the plan as drink cards, not as meals
+  claude/portion-mismatch-d34e31        [m 60748d0 Test the recipe screen's portions before and after a meal is added and swapped
+  claude/portion-modal-9f6ff2           [m 7fd0fae Merge shared containers: several portions stored in one container, with the percent to eat and a two-step split and combine
+  claude/prep-session-fixes-3677a2      [m 5b0312c Prep session steps as cards, and no more Later list
+  claude/recipe-export-03d4d3           [m 38d65bf Share recipes from the phone as a file and import recipe files, with keep-both or replace and one undo
+  claude/recipe-guests-8880e9           [m 6b79607 Count guests on the recipe screen: a Days in week row per guest and a headcount that names them, so quantities show who they are for
+  claude/server-ops-7f2b1d              [m 60dbb13 Run the server from versioned release copies and make it container-ready: env port validation, /health, graceful shutdown, health command, Dockerfile healthcheck, launcher script and docs
+  claude/settings-reorg-db21cb          [m 7635df7 Give new imports from the other app's export a neutral id prefix
+  claude/shared-containers-eb662d       [m d4a0134 Merge the simpler portion control: one sheet from the meal card, with the extra options tucked away
+  claude/shopping-mapping-56edf3        [m 6fb843d Add store-aware unmapped foods, food families, cooked and brand demotion in the matcher, and a suggest_products batch tool with caller-chosen ranking rules
+  claude/step-ingredients-73f0aa        [m d4a0134 Merge the simpler portion control: one sheet from the meal card, with the extra options tucked away
+  claude/store-categories-c4b7e0        [m ef94140 Add household store categories: add, rename, reorder, hide and remove categories, and move items between them in one change set
++ [36mclaude/synced-avatars                 [m d59f5a1 ([36mC:/Users/tetuo/BatchWise/repo/.claude/worktrees/synced-avatars[m) Sync avatar picks on the person so every phone and the browser show them
+  claude/timer-notifications-52c65c     [m d4a0134 Merge the simpler portion control: one sheet from the meal card, with the extra options tucked away
+  claude/tz-opened-4557e2               [m 77c2b50 Give the household a time zone and use it for the server's today and now, with a set_time_zone tool
+  claude/unit-pricing-febc5a            [m c138402 Add normalized unit pricing, stock, staleness, sort and size grouping to search_products
+  claude/voice-actions-2c3a2b           [m 33f79ec Speak to the assistant from a recipe or a prep session
+  claude/voice-mic-25e597               [m 9f9e8c4 Hold-to-talk voice mic with a slim button, voice engine settings and provider abstractions, and docs/VOICE.md
+  claude/walmart-quantities-93c0b4      [m 9ff2f93 Say when a Walmart cart is split across several links, with per-link and total counts, and document the cart quantities
+  claude/water-tracking-664e15          [m 1273851 Water card on the Day screen with a glass and a bottle, and a Water page in Profile
+  claude/wizardly-hopper-oisn0a         [m 70b174e [[34morigin/claude/wizardly-hopper-oisn0a[m: gone] Add handoff instructions for local Android and data tasks
+  local/android-and-data                [m f884d21 [[34morigin/local/android-and-data[m] Merge the photo download fix: each distinct photo is fetched once with a time budget and progress, missing files are re-fetched, and the Photos line shows how many remain
+  local/batch-share                     [m a84b7b1 Merge local/android-and-data into local/batch-share
+  local/first-run-wizard                [m d7e9f9d Call the setup server step Your household
+  local/meal-slots                      [m e4677b0 Phone: add another meal, move a meal to another occasion, quick portion chips with part-of-recipe shares, Make once or Spread over days, and portion amounts typed in the chosen unit system
+  local/photo-reconcile                 [m d127e54 Check recipe photos against the server after an upgrade and on demand, and fix the photo download address
+  local/photo-sync                      [m 93e9876 Download recipe photos the server sets, replaces or removes during sync
+  local/portion-modal                   [m 8bd6878 Replace the portion stepper with a ring to drag, with ingredients and a fixed share tucked under Adjust ingredients
+  local/portion-sheet                   [m 0954af6 Simplify the portion control on the day screen: the card shows only the result and one tap opens a single sheet with a stepper, a fixed-share switch and a closed one-ingredient section
+  local/shared-containers               [m 3f9f13c Store several portions together in one container, with the percent to eat and a two-step split and combine
+  local/shopping-list                   [m f235937 [[34morigin/local/shopping-list[m] Show plan-quality notes on the recipe screen and Profile instead of the list
+  local/smoothness                      [m ea377a7 [[34morigin/local/smoothness[m] Open the app database with write-ahead logging so reads don't wait for sync writes
+  local/step-ingredients                [m 02a59eb Match recipe ingredients to cooking steps by the ingredient's head name, so steps no longer miss 'marinara' or 'mozzarella' or pick up oil through its purpose text
+  local/storage-areas                   [m 01760de Pick and manage storage areas in the app, and in the phone assistant's inventory tools
+  local/timer-notifications             [m 11ccbb3 Cooking Mode follows the plan for who a recipe is cooked for: the planned attendees' amounts and a label naming them
+  oauth-gemini                          [m 7bf9657 List BATCHWISE_OAUTH_BASE_URL in the TrueNAS settings
+  photo-ande-missing                    [m f33b9a5 Download each shared photo once, in parallel with progress and a time budget, re-fetch lost files, and re-check the server for photos regularly
+* [32mweb-app                               [m d736b73 Add assistant tools and web settings for the household's equipment and Instant Pot beans, and a cooking-times lookup
+  worktree-cooking-mode                 [m 77e790e Add Cooking Mode with a step timeline, and kitchen timers that ring when the app is closed

@@ -8,6 +8,8 @@ import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlanScope
+import io.github.wellnoted.batchwise.core.state.inScope
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageArea
 import io.github.wellnoted.batchwise.core.household.StorageAreas
@@ -562,7 +564,8 @@ suspend fun BatchWiseService.cook(p: Principal, body: CookBody): CookResult {
                 val from = body.from?.let(::requireIsoDate) ?: on
                 val to = body.to?.let(::requireIsoDate) ?: IsoDates.plusDays(from, 6)
                 body.recipeIds.forEach { recipe(it) }
-                plan(from, to).filter { (it.source as? MealSource.FromRecipe)?.recipeId in body.recipeIds && it.cookedOn == null }.map { it.id }
+                // Whoever's plan a meal is on, cooking its recipe cooks it: this reads the whole plan, not one scope's.
+                s.data.plan.filter { it.date in from..to && (it.source as? MealSource.FromRecipe)?.recipeId in body.recipeIds && it.cookedOn == null }.map { it.id }
             }
             require(ids.isNotEmpty()) { "no uncooked planned meals of those recipes in that range" }
             val titles = ids.mapNotNull { id -> s.data.plan.firstOrNull { it.id == id }?.source as? MealSource.FromRecipe }
@@ -636,7 +639,7 @@ fun BatchWiseService.thawPlan(p: Principal, from: IsoDate? = null, to: IsoDate? 
     val end = to?.let(::requireIsoDate) ?: IsoDates.plusDays(start, 2)
     require(start <= end) { "from must not be after to" }
     require(IsoDates.daysBetween(start, end) < MAX_THAW_DAYS) { "a thaw plan covers at most $MAX_THAW_DAYS days" }
-    val s = snapshot
+    val s = snapshot.inScope(PlanScope.Home)
     return ThawPlan.forRange(start, end, s, catalog(s), at)
 }
 

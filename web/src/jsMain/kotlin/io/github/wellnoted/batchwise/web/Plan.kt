@@ -121,7 +121,7 @@ object Week {
  * same tools the agents use (`set_meal`, `move_meal`, …), so the browser gets
  * their checks and behaviour, and is recorded as this browser's change.
  */
-class PlanModel(private val api: BatchWiseApi, today: String) {
+class PlanModel(private val api: BatchWiseApi, today: String, private val trip: () -> String? = { null }) {
     var today by mutableStateOf(today)
         private set
     var monday by mutableStateOf(Week.monday(today))
@@ -138,7 +138,7 @@ class PlanModel(private val api: BatchWiseApi, today: String) {
     suspend fun load() {
         try {
             val days = Week.days(monday)
-            val view = api.days(days.first(), days.last())
+            val view = api.days(days.first(), days.last(), trip())
             week = view
             today = view.today
         } catch (e: ApiException) {

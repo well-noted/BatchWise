@@ -172,6 +172,9 @@ a { color: var(--primary); }
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
 .list li:last-child { border-bottom: none; }
+p + .row.tabs { margin-top: 8px; }
+/* A small tag after a name ("You"), not a full-height chip. */
+.list p > .chip:not(button) { height: 22px; padding: 0 8px; margin-left: 8px; font-size: 0.75rem; }
 .list .occasion { width: 6.5rem; flex: none; color: var(--on-surface-variant); font-size: 0.875rem; }
 .avatar { width: 40px; height: 40px; border-radius: 20px; flex: none; display: flex; align-items: center; justify-content: center;
   background: var(--primary-container); color: var(--on-primary-container); font-weight: 600; }

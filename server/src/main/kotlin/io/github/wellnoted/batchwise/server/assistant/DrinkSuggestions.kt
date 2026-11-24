@@ -74,7 +74,7 @@ class DrinkSuggestions(private val assistant: AssistantService, private val serv
     suspend fun suggest(principal: Principal, recipeId: String, req: PairingSuggestRequest): PairingSuggestResponse {
         val recipe = service.recipe(recipeId)
         val household = service.snapshot.data.household
-        val eating = if (req.people.isEmpty()) household.people.filter { it.kind == PersonKind.MEMBER }
+        val eating = if (req.people.isEmpty()) io.github.wellnoted.batchwise.core.household.Trips.homeMembers(household)
         else req.people.distinct().map { id -> household.person(id) ?: throw IllegalArgumentException("there's no person $id") }
         require(req.alcohol) { "Drink pairings are drinks with alcohol, and alcohol is switched off on this phone" }
         val drinking = eating.filterNot { it.avoidsAlcohol }

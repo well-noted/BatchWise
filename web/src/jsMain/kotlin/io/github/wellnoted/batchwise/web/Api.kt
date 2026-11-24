@@ -114,14 +114,19 @@ class BatchWiseApi(private val transport: Transport) {
 
     suspend fun household(): Household = get("/api/household", Household.serializer())
 
-    suspend fun plan(from: String, to: String): List<PlanEntry> = get("/api/plan?from=$from&to=$to", ListSerializer(PlanEntry.serializer()))
+    /** The plan from [from] to [to]: a trip's when [trip] names one, else the household's at home. */
+    suspend fun plan(from: String, to: String, trip: String? = null): List<PlanEntry> =
+        get("/api/plan?from=$from&to=$to${tripParam(trip)}", ListSerializer(PlanEntry.serializer()))
 
     suspend fun recipe(id: String): Recipe = get("/api/recipes/${enc(id)}", Recipe.serializer())
 
     /** The plan from [from] to [to], with each person's portion and day totals. */
-    suspend fun days(from: String, to: String): PlanDaysView = get("/api/days?from=$from&to=$to", PlanDaysView.serializer())
+    suspend fun days(from: String, to: String, trip: String? = null): PlanDaysView = get("/api/days?from=$from&to=$to${tripParam(trip)}", PlanDaysView.serializer())
 
-    suspend fun shoppingList(from: String, to: String): ShoppingList = get("/api/shopping-list?from=$from&to=$to", ShoppingList.serializer())
+    suspend fun shoppingList(from: String, to: String, trip: String? = null): ShoppingList =
+        get("/api/shopping-list?from=$from&to=$to${tripParam(trip)}", ShoppingList.serializer())
+
+    private fun tripParam(trip: String?) = if (trip.isNullOrBlank()) "" else "&trip=${enc(trip)}"
 
     suspend fun areas(): List<AreaView> = get("/api/areas", ListSerializer(AreaView.serializer()))
 

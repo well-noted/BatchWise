@@ -77,7 +77,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     var orderTick by rememberSaveable { mutableStateOf(0) }
     var planning by rememberSaveable { mutableStateOf(false) }
     val data by rememberQuery(recipeIds, from, to, orderTick) {
-        val entries = store.planEntries(from, to)
+        val entries = store.scopedPlanEntries(from, to)
         // Core leaves cooked meals out of the session; the phone lists those recipes as ticked off.
         val portioned = entries.filter { it.cookedOn != null }.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }
             .distinct().filter { it in recipeIds }.mapNotNull(store::recipe)

@@ -39,6 +39,8 @@ import io.github.wellnoted.batchwise.core.planning.RecipeCandidate
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlanScope
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.household.Attendee
@@ -437,6 +439,7 @@ class BatchWiseService(
             if (c is Change.SetAutoApprove && !principal.admin) throw ForbiddenException("only household devices can change how assistants' changes are approved")
         }
         checkAmounts(changes)
+        checkTrips(changes)
         val described = changes.map { it.describe() }
         val direct = !alwaysPropose && changes.all { principal.can(it.domain, Access.DIRECT) }
         return if (direct || snapshot.data.household.autoApprove) {
@@ -446,6 +449,26 @@ class BatchWiseService(
             val p = Proposal(UUID.randomUUID().toString(), principal.id, principal.name, summary, changes, createdAt = now(), baseSeq = store.lastSeq)
             store.updateProposals { it + p }
             SubmitResult("proposed", proposalId = p.id, changes = described)
+        }
+    }
+
+    /**
+     * Refuses a meal that puts someone who is travelling at the same table as someone at home, or on another trip: a
+     * trip plans, shops and cooks apart from the household. A meal already planned that way, and not changed
+     * in who eats it, is left alone, so a trip starting under it breaks nothing.
+     */
+    private fun checkTrips(changes: List<Change>) {
+        if (changes.none { it is Change.UpsertPlanEntry } || Trips.travelers(snapshot.data.household).isEmpty() && changes.none { it is Change.UpsertPerson }) return
+        var s = snapshot
+        for (c in changes) {
+            if (c is Change.UpsertPlanEntry) {
+                val ids = c.entry.attendees.map { it.personId }
+                val was = s.data.plan.firstOrNull { it.id == c.entry.id }
+                if (was == null || was.attendees.map { it.personId }.toSet() != ids.toSet()) {
+                    Trips.cannotShare(s.data.household, ids)?.let { throw IllegalArgumentException(it) }
+                }
+            }
+            s = c.apply(s)
         }
     }
 
@@ -802,7 +825,7 @@ class BatchWiseService(
         val day = requireIsoDate(entry?.date ?: date ?: throw IllegalArgumentException("say which meal (entry_id) or which day (date)"))
         val occasion = entry?.occasionId ?: occasionId?.trim()?.ifEmpty { null } ?: PlannedDrink.ON_ITS_OWN
         val household = s.data.household
-        val couldBe = entry?.attendees?.map { it.personId } ?: household.people.filter { it.kind == PersonKind.MEMBER }.map { it.id }
+        val couldBe = entry?.attendees?.map { it.personId } ?: Trips.homeMembers(household).map { it.id }
         val id = person?.trim()?.ifEmpty { null } ?: couldBe.singleOrNull()
             ?: throw IllegalArgumentException("say whose drink it is (person): each person keeps their own drinks")
         val who = household.person(id) ?: throw IllegalArgumentException("there's no person $id")
@@ -1138,8 +1161,10 @@ class BatchWiseService(
      * without a food is linked to one when its name was matched before, so
      * it merges with recipe needs. Checks foods and stores exist.
      */
-    suspend fun addExtras(principal: Principal, items: List<ExtraItem>): Pair<List<ExtraItem>, SubmitResult> {
+    suspend fun addExtras(principal: Principal, items: List<ExtraItem>, scope: PlanScope? = null): Pair<List<ExtraItem>, SubmitResult> {
         require(items.isNotEmpty()) { "no items given" }
+        // [scope] puts every item on that trip's list (or the household's); without it each item keeps its own tripId.
+        items.forEach { item -> if (scope == null && item.tripId != null) scope(item.tripId) }
         val s = snapshot
         val catalog = catalog(s)
         val stores = s.data.household.knownStores().map { it.id }.toSet() + ShoppingListBuilder.HOME_STORE
@@ -1149,6 +1174,7 @@ class BatchWiseService(
             item.storeId?.let { require(it in stores) { "no store '$it' for '${item.name}'; list_stores shows the household's stores" } }
             item.forDate?.let(::requireIsoDate)
             item.copy(
+                tripId = if (scope != null) scope.tripId else item.tripId?.takeIf { it.isNotBlank() },
                 name = item.name.trim(),
                 foodId = item.foodId ?: s.data.ingredientMatches[ShoppingListBuilder.normalizeName(item.name)],
                 addedBy = item.addedBy ?: principal.name,
@@ -1440,19 +1466,34 @@ class BatchWiseService(
         return submit(principal, "Plan ${recipe.title} for $occasionId on ${entries.size} day${if (entries.size == 1) "" else "s"}", changes)
     }
 
-    /** A cooking session for [recipeIds] planned between [from] and [to] (see core PrepSession). */
-    fun prepSession(recipeIds: List<String>, from: IsoDate, to: IsoDate): PrepSession {
+    /** A cooking session for [recipeIds] planned between [from] and [to] (see core PrepSession), from the meals [scope] sees. */
+    fun prepSession(recipeIds: List<String>, from: IsoDate, to: IsoDate, scope: PlanScope = PlanScope.Home): PrepSession {
         require(recipeIds.isNotEmpty()) { "recipe_ids is empty" }
         requireIsoDate(from); requireIsoDate(to)
         val s = snapshot
         val byId = s.library.recipes.associateBy { it.id }
         recipeIds.forEach { if (it !in byId) throw NotFoundException("recipe $it") }
-        return PrepSession.build(recipeIds, from, to, s.data.plan, byId::get, s.data.household, catalog(s))
+        return PrepSession.build(recipeIds, from, to, Trips.inScope(s.data.household, s.data.plan, scope), byId::get, s.data.household, catalog(s))
     }
 
-    fun plan(from: IsoDate, to: IsoDate): List<PlanEntry> {
+    /**
+     * The meals planned from [from] to [to] that [scope] sees: the household at home (the default, without
+     * anyone who is away), or one trip's party. See core [Trips.inScope].
+     */
+    fun plan(from: IsoDate, to: IsoDate, scope: PlanScope = PlanScope.Home): List<PlanEntry> {
         requireIsoDate(from); requireIsoDate(to)
-        return snapshot.data.plan.filter { it.date in from..to }.sortedWith(compareBy({ it.date }, { it.occasionId }))
+        val s = snapshot
+        return Trips.inScope(s.data.household, s.data.plan.filter { it.date in from..to }, scope).sortedWith(compareBy({ it.date }, { it.occasionId }))
+    }
+
+    /** [scope] named by a trip id that has someone travelling (or home), else an error saying so. */
+    fun scope(trip: String?): PlanScope {
+        val scope = PlanScope.parse(trip)
+        if (scope is PlanScope.OnTrip && Trips.trip(snapshot.data.household, scope.tripId) == null) {
+            val known = Trips.trips(snapshot.data.household).joinToString { it.id }
+            throw IllegalArgumentException("no trip '${scope.tripId}' has anyone travelling" + if (known.isEmpty()) "; nobody has travel mode on" else "; trips: $known")
+        }
+        return scope
     }
 
     /**
@@ -1461,18 +1502,21 @@ class BatchWiseService(
      * offsets recipe needs (see core InventoryStock) and meals already cooked
      * are left out, since their ingredients are used.
      */
-    fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true): PlanShoppingList {
+    fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true, scope: PlanScope = PlanScope.Home): PlanShoppingList {
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
-        val planned = plan(from, to)
+        val planned = plan(from, to, scope)
         val entries = if (subtractInventory) planned.filter { it.cookedOn == null } else planned
+        // A trip is away from the household's kitchen: its list is its meals and its own hand-added items, with nothing
+        // taken off for what's at home, and none of the household's hand-added items or regulars.
+        val atHome = scope == PlanScope.Home
         val demands = calculator(s).demands(entries, problems) +
-            s.data.extras.filter { it.appliesTo(from, to) }.map { it.toDemand() } +
-            InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches)
+            s.data.extras.filter { it.isOn(scope) && it.appliesTo(from, to) }.map { it.toDemand() } +
+            (if (atHome) InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches) else emptyList())
         val catalog = catalog(s)
-        val stock = InventoryStock.of(s.data.inventory, catalog, s.data.ingredientMatches)
+        val stock = InventoryStock.of(if (atHome) s.data.inventory else emptyList(), catalog, s.data.ingredientMatches)
         // Households that cook their own beans don't buy canned ones a batch can cover; the lines stay on the list as covered.
-        val beans = HomemadeBeans.split(demands, s.data.household.homemadeBeans, catalog, UpcomingPrep.stock(s.data.inventory, s.data.ingredientMatches, catalog))
+        val beans = HomemadeBeans.split(demands, s.data.household.homemadeBeans && atHome, catalog, UpcomingPrep.stock(if (atHome) s.data.inventory else emptyList(), s.data.ingredientMatches, catalog))
         val list = ShoppingListBuilder(catalog).build(
             beans.demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
         ).copy(homeCooked = beans.lines)
@@ -1484,17 +1528,18 @@ class BatchWiseService(
     /**
      * Walmart add-to-cart links for a date range. With [onlyNew], quantities
      * already sent for the same range are subtracted, because Walmart adds to
-     * the existing cart. With [markPushed], what these links add is recorded.
+     * the existing cart. With [markPushed], what these links add is recorded. A trip's list ([scope]) is its own
+     * and is recorded under its own key, so its sends and the household's never subtract from each other.
      */
     suspend fun walmartLinks(
         principal: Principal, from: IsoDate, to: IsoDate,
         onlyNew: Boolean = true, markPushed: Boolean = true, config: WalmartLinkConfig = WalmartLinkConfig(),
-        overrides: Map<String, Int> = emptyMap(),
+        overrides: Map<String, Int> = emptyMap(), scope: PlanScope = PlanScope.Home,
     ): CartHandoff {
         val cart = WalmartLinkCart(config)
-        val listKey = "$from..$to"
+        val listKey = CartPushes.listKey(from, to, scope.tripId)
         val walmartStores = snapshot.data.household.stores.filter { it.cartProviderId == cart.id }.map { it.id }.toSet()
-        val items = shoppingList(from, to).list.items.filter { it.storeId in walmartStores }
+        val items = shoppingList(from, to, scope = scope).list.items.filter { it.storeId in walmartStores }
         val (wanted, unmapped) = cart.linesFor(items, overrides)
         val previous = snapshot.data.cartPushes.firstOrNull { it.providerId == cart.id && it.listKey == listKey }
         val (lines, alreadyOver) = if (onlyNew) CartPushes.delta(wanted, previous) else wanted to emptyList()
@@ -1523,18 +1568,18 @@ class BatchWiseService(
     suspend fun krogerCart(
         principal: Principal, from: IsoDate, to: IsoDate,
         onlyNew: Boolean = true, record: Boolean = true, dryRun: Boolean = false,
-        overrides: Map<String, Int> = emptyMap(),
+        overrides: Map<String, Int> = emptyMap(), scope: PlanScope = PlanScope.Home,
     ): KrogerCartResult {
         val kroger = kroger ?: throw NotFoundException(
             "Kroger isn't set up on this server. Set KROGER_CLIENT_ID and KROGER_CLIENT_SECRET (an app from developer.kroger.com) and restart it",
         )
         val cart = io.github.wellnoted.batchwise.core.cart.KrogerCart()
-        val listKey = "$from..$to"
+        val listKey = CartPushes.listKey(from, to, scope.tripId)
         val krogerStores = snapshot.data.household.stores.filter { it.cartProviderId == cart.id }.map { it.id }.toSet()
         if (krogerStores.isEmpty()) {
             return KrogerCartResult("kroger_off", emptyList(), emptyList(), listOf("Kroger is turned off for this household. Turn it on under Settings > Stores in the app."))
         }
-        val items = shoppingList(from, to).list.items.filter { it.storeId in krogerStores }
+        val items = shoppingList(from, to, scope = scope).list.items.filter { it.storeId in krogerStores }
         val (wanted, unmapped) = cart.linesFor(items, overrides)
         val previous = snapshot.data.cartPushes.firstOrNull { it.providerId == cart.id && it.listKey == listKey }
         val (lines, alreadyOver) = if (onlyNew) CartPushes.delta(wanted, previous) else wanted to emptyList()
@@ -1559,9 +1604,10 @@ class BatchWiseService(
         return KrogerCartResult("added", merged, unmapped, notes)
     }
 
-    /** Forgets what was sent for a range, e.g. after the user emptied their Walmart cart. */
-    suspend fun resetCartPushes(from: IsoDate, to: IsoDate) {
-        store.update { s -> s.copy(data = s.data.copy(cartPushes = s.data.cartPushes.filterNot { it.listKey == "$from..$to" })) to Unit }
+    /** Forgets what was sent for a range (a trip's own list when [scope] is a trip), e.g. after the user emptied their Walmart cart. */
+    suspend fun resetCartPushes(from: IsoDate, to: IsoDate, scope: PlanScope = PlanScope.Home) {
+        val key = CartPushes.listKey(from, to, scope.tripId)
+        store.update { s -> s.copy(data = s.data.copy(cartPushes = s.data.cartPushes.filterNot { it.listKey == key })) to Unit }
     }
 }
 

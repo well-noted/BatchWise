@@ -116,7 +116,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
         },
     ) { pad ->
         val v = view ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        val members = ThisPhone.firstPeople(v.household.members(), v.me)
+        val members = ThisPhone.firstPeople(v.household.party(v.me), v.me)
         // This phone's person unless someone else was picked.
         val who = members.firstOrNull { it.id == personId } ?: members.firstOrNull()
         val meals = v.onFor(dateText, who?.id).sortedBy { e -> v.household.occasionsOn(dateText).indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }

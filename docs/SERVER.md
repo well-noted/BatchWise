@@ -759,10 +759,13 @@ The server lists only the tools a token's scopes allow.
 
 | Tool | Does |
 | --- | --- |
-| `get_household` | People, daily targets, diets, whether each is a `child` and `avoidsAlcohol` (a child, or a restriction like No alcohol or Halal), calorie balancing and today's balanced target, calories worked out from body details (`suggestedKcal`), day templates (occasion ids), stores, dislikes |
+| `get_household` | People, daily targets, diets, whether each is a `child` and `avoidsAlcohol` (a child, or a restriction like No alcohol or Halal), calorie balancing and today's balanced target, calories worked out from body details (`suggestedKcal`), day templates (occasion ids), stores, dislikes, and each person's `tripId` and `travelMode` with the `trips` that are away (id, name, travellers, guests) |
 | `set_balancing` | A person's calorie balancing: on or off (off by default), a spread of 4 to 14 days (default 7) and a lowest day of 0 to 80% of their target (default 75%; days never go above 125%). With only `person_id` it shows today's balanced target, what's coming and whether they've been running over for two weeks. Only portion sizes change, never recipes or batches. |
 | `set_dislikes` | Replace the household's dislikes (synced words like `mushroom` that keep recipes out of generated plans). Only at the user's request. |
 | `add_guest` | Quick-add a guest or friend from sex/height/weight. No account needed. |
+| `set_travel_mode` | Travel mode for one member: `person`, `on` (default true), and `travel_with` (another member who is already travelling) to share a party. It changes only that member's record; the household's plan, shopping list, thaw reminders and prep prompts leave them out. Turning it off brings them home, and when the last traveller returns the trip's generic guests go while saved friends stay. See [Travel mode](#travel-mode). |
+| `add_trip_guest` | Bring a guest on a trip: `traveler` (a member with travel mode on), then either nothing else (generic `Guest A`, `Guest B`, each at the standard 2000 kcal; `count` adds several), or `name` with `sex`, `height_cm`, `weight_kg` (and optionally `age`, `activity`, `restrictions`, `child`) to size them from their body and keep their allergies, or `saved_person` for a friend saved on an earlier trip. |
+| `remove_trip_guest` | Take a guest off their trip: a generic guest is removed, a saved friend stays in the household's friends. |
 | `search_foods`, `match_ingredients`, `confirm_ingredient_match` | Link recipe ingredients to foods so they can be portioned |
 | `list_pending_matches`, `confirm_ingredient_matches` | The decisions queue: names still needing a food, from recipes and the inventory together, with candidates' kcal, protein and category; confirm many at once. A confirmed name fills in every recipe line and inventory item with that name. |
 | `swap_ingredient` | Replace one food with another across many recipes, as one change set (a series of recipe saves, so older phones need nothing new). `old_food` and `new_food` are food ids or exact names (an inexact name is refused with candidates). Scope is exactly one of `all`, `recipe_ids` or `search`. Lines using the old food, linked or not, are relinked to the new food with their amount and unit; with `rename_text` (default true) the line name, the title and step mentions take the new name (`new_name` overrides how it is written). `exclude_recipe_ids` and `exclude_text` leave recipes alone (a pattern in a title skips the recipe, in a line name skips that line). `dry_run` defaults to true and only reports: `recipes_changed`, `lines_changed`, `recipes` (lines and `text_edits`), and `skipped` with reasons (two old-food lines, a different thing like "spaghetti sauce", an amount the new food can't use, the new food already there). With `dry_run=false` it is applied or proposed like any write (`result.status`). |
@@ -793,10 +796,12 @@ The server lists only the tools a token's scopes allow.
 | `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
 | `record_cooking`, `weigh_batch`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
-| `build_shopping_list` | Any date range, past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
-| `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. |
-| `walmart_cart_links` | Add-to-cart links for the Walmart part of the list, with `lines` (sku, quantity in packages, `quantity_uncertain` when the count is a guess) and optional `quantities` overrides. Long lists are split into several links, with a note giving totals |
-| `kroger_cart` | Add the Kroger part of the list to the connected Kroger cart (`dry_run` first). `status` is `added`, `dry_run`, `nothing_new`, `not_connected` (with `authorize_url`) or `kroger_off`; `lines` as for `walmart_cart_links` |
+| `build_shopping_list` | Any date range (`trip` takes a trip id for that party's list: just its meals, nothing taken off for what's at home),  past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
+| `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. `trip` puts them on that trip's own list (`list_extra_items` with `trip` shows it; without, the household's): the two never share items. |
+| `walmart_cart_links` | Add-to-cart links for the Walmart part of the list, with `lines` (sku, quantity in packages, `quantity_uncertain` when the count is a guess) and optional `quantities` overrides. Long lists are split into several links, with a note giving totals. `trip` builds the trip's own list and records what was sent under the trip's own key |
+| `kroger_cart` | Add the Kroger part of the list to the connected Kroger cart (`dry_run` first). `status` is `added`, `dry_run`, `nothing_new`, `not_connected` (with `authorize_url`) or `kroger_off`; `lines` as for `walmart_cart_links`; `trip` as there |
+| `export_meals_csv` | Meals and ingredients for `from`..`to` as CSV text for a spreadsheet (read-only): `files` has `sheet`, `file_name`, `rows` and `csv` for each of `meals` (one row per meal and person: date, occasion, meal, recipe_id, person, kcal, protein_g, carbs_g, fat_g, servings, cooked_on, eaten, note), `ingredients` (one row per meal, person and ingredient: amount, unit, grams) and `totals` (each ingredient added up over the range). `sheet` picks one; `trip` exports a travelling party's own meals, else the household's (without anyone away); `units` is `us` (default, oz and fl oz) or `metric` (g and ml), and the `grams` column is always grams. Portions are the ones the Day and Week screens show, balancing included. Each file starts with a UTF-8 byte order mark so Excel reads accents; text that a spreadsheet would read as a formula gets a leading apostrophe. At most 366 days |
+| `export_meals_xlsx` | The same export as one formatted workbook (xlsx), for a spreadsheet that opens clean in Excel, Google Sheets and Numbers with nothing to resize or colour. Sheets: `Meals` (a row per meal and person: day as a real date, meal time, meal, who, kcal and macros as numbers, cooked, eaten, note), `Ingredients` (each meal's ingredients added up for everyone at it, with who), `Per person` (the same, a row per person), `Totals` (each ingredient over the range in one unit: teaspoons, tablespoons and cups add into one amount; grams blank only when a part has no known weight; a sum row) and `Info` (whose meals, days, people, units, when). Frozen coloured header rows, filters, widths sized to the content, wrapped notes, each day's rows shaded, landscape and one page wide when printed. Same `from`, `to`, `trip`, `units` and 366-day cap. **Handing a file over:** a tool result is text, so the result is `file_name`, `content_type`, `size_bytes` and `base64` (a year of meals is well under a megabyte); an agent that can write files decodes it and saves it under `file_name`. `download` is the REST path for the same file (`GET /export/workbook.xlsx`), which needs the same bearer token, so it is for clients that can fetch with a header; there is no unauthenticated or signed link, so a person with the app uses Settings instead. |
 | `search_products` | Search Walmart or Kroger (`store`; default the household's primary enabled store, normally Walmart; when configured) with size, price, unit price normalized per oz, lb, fl oz or count (`units`: us or metric), in-stock, store-brand flag, when the price was recorded and a `stale` flag (older than 14 days); `sort=unit_price`, `group_sizes` (every size of a product line together, best value marked) and `food_id` (adds prices the household recorded for that food) |
 | `map_product`, `map_products` | Remember the product to buy for a food (a link, an item id, or store `home` for staples you never buy). `map_products` takes many mappings as one change, so one approval |
 | `list_unmapped_foods` | Foods recipes use that have no product yet, most-used first |
@@ -822,15 +827,17 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
 | Products | `GET /products/search?q=&store=` · `GET /foods/unmapped?from=&to=` |
 | Foods | `GET /foods/search?q=` · `GET /foods/{id}` · `POST /match?apply=&recipe=` · `POST /match/confirm {"name": …, "foodId": …}` |
-| Plan | `GET /plan?from=&to=` · `PUT /plan/{id}` · `DELETE /plan/{id}` · `POST /plan/generate` (see [Create plan](#create-plan)) |
+| Plan | `GET /plan?from=&to=&trip=` · `GET /days?from=&to=&trip=` · `PUT /plan/{id}` · `DELETE /plan/{id}` · `POST /plan/generate` (see [Create plan](#create-plan)) |
 | Inventory | `GET /inventory` (the items as stored) · `GET /inventory/view?location=&within=&includeOut=` (with use-by estimates, soonest first) · `PUT /inventory/{id}` · `DELETE /inventory/{id}` · `POST /inventory/{id}/adjust {"by": -1}` · `POST /inventory/{id}/level {"level": "opened"}` · `POST /inventory/{id}/move {"to": "freezer", "count": 2}` · `POST /inventory/{id}/expiry {"expires": "2026-11-02", "estimated": false}` · `POST /inventory/checked {"ids": […]}` · `POST /inventory/purchases {"items": […]}` · `POST /inventory/link?apply=` · `GET /inventory/check?limit=` · `GET /inventory/expiring?days=` · `GET /thaw-plan?from=&to=&now=` |
 | Processes | `GET /processes?all=` · `GET /processes/attention?within=` · `GET /processes/templates` · `POST /processes` (the `start_process` body) · `POST /processes/{id}/log {"type": "check", "taste": "tart", "ph": 3.2, "next_in_days": 2}` · `POST /processes/{id}/advance {"stage": "Second ferment", "amount": 6}` · `POST /processes/{id}/finish {"location": "fridge"}` · `POST /processes/{id}/discard {"reason": "mould"}` |
 | Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
 | Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
-| Shopping | `GET /shopping-list?from=&to=&subtractInventory=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
+| Shopping | `GET /shopping-list?from=&to=&subtractInventory=&trip=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=&trip=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
-| Lists | `GET /lists/extras` · `POST /lists/extras` (array of items) · `DELETE /lists/extras/{id}` |
+| Lists | `GET /lists/extras[?trip=]` · `POST /lists/extras[?trip=]` (array of items; `trip` puts them all on that trip's list) · `DELETE /lists/extras/{id}` |
+| Export | `GET /export/meals.csv` · `/export/ingredients.csv` · `/export/totals.csv` with `?from=&to=&trip=&units=us\|metric` (CSV download with a `Content-Disposition` file name; needs plan and recipe read access) |
+| Workbook | `GET /export/workbook.xlsx?from=&to=&trip=&units=us\|metric` (the formatted xlsx, a `Content-Disposition` download with its file name; same access and 366-day cap as the CSV routes) |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
 | Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
@@ -908,6 +915,40 @@ containers nobody has planned yet before anything new is cooked: a
 container sized for the one person eating (or anyone's), only on days it
 still keeps, and at most `portions_per_cook` days from one frozen batch.
 Without inventory access a token plans as if the kitchen were bare.
+
+### Travel mode
+
+A household member can switch travel mode on for themselves (`set_travel_mode`, or Settings > People > Travel in
+the browser). It changes only that member's record (`tripId` on the person); nobody else in the household is
+touched. Members who are travelling can say they travel together, which puts them in one party that shares a
+`tripId`; `get_household` lists the parties under `trips`. A party plans, shops and cooks apart from the household:
+
+- **Plan.** A meal is stamped with the trip its people are on when it is saved (`tripId` on the plan entry), so
+  it stays on that trip's plan after everyone is home. `GET /plan`, `GET /days`, `get_plan` and `prep_session`
+  show the household's meals (without anyone who is away) unless given `trip=<trip id>`. A meal can't put someone
+  who is away at the table with people at home, or with another party; the write is refused with the reason.
+- **Shopping list.** `GET /shopping-list?trip=` and `build_shopping_list` with `trip` give the party's list: just
+  its meals, with nothing taken off for what's in the household's kitchen and none of the household's hand-added
+  items or regulars. It does include the trip's own hand-added items (`add_to_list` with `trip`; `ExtraItem.tripId`,
+  left out of the JSON while null, so older apps see the household's items as before; the household's list never
+  shows them).
+- **Store carts.** `walmart_cart_links` (`GET /carts/walmart?trip=`) and `kroger_cart` take `trip` and build from the
+  trip's list. What was sent is recorded under a key that includes the trip (`2026-11-10..2026-11-16@trip-ande`, the
+  household's stays `2026-11-10..2026-11-16`), so a trip's sends and the household's never subtract from each other,
+  and `reset=true` with `trip` forgets only the trip's. The trip uses the household's stores, routing and product
+  mappings; a store choice per trip is not offered. `POST /kroger/cart` sends the lines it is given and keeps no
+  record; a phone keeps its own sent-record under the same trip-aware key. "Put away" (bought things into the
+  household's kitchen) is not offered on a trip, and a trip never touches the household's inventory.
+- **Household.** Thaw reminders, prep prompts (dried beans) and the default people for drink suggestions leave the
+  travellers and the trip's meals out. Cooking a recipe (`record_cooking`) still marks every planned meal of it
+  cooked, on whichever plan. Meals cooked on a trip take nothing out of the household's inventory; leftover
+  containers it boxes are still stored in the one shared inventory (a party has no kitchen of its own yet).
+- **Guests.** `add_trip_guest` brings people along: generic `Guest A`, `Guest B` at the standard 2000 kcal, or a
+  named guest sized from sex, height and weight (calories from the body, as for any person) with their allergies
+  and diets. Named guests are saved as friends, so a later trip can bring them with `saved_person`. A trip with
+  no travellers left ends: its generic guests are removed and its friends are kept. Undo (History) brings them back.
+
+Phones that don't know travel mode yet ignore `tripId` (on people, meals and hand-added items), so they show everyone and every item together as before.
 
 ## Inventory
 

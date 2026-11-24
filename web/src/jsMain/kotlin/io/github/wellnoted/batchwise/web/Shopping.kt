@@ -77,7 +77,7 @@ class LocalCheckStore : CheckStore {
  * The Shopping screen: the list for a range of days, built by the server from the
  * plan and what's at home, grouped by store and section as on the phone.
  */
-class ShoppingModel(private val api: BatchWiseApi, today: String, private val checks: CheckStore = LocalCheckStore()) {
+class ShoppingModel(private val api: BatchWiseApi, today: String, private val checks: CheckStore = LocalCheckStore(), private val trip: () -> String? = { null }) {
     var from by mutableStateOf(Week.monday(today))
         private set
     var to by mutableStateOf(IsoDates.plusDays(Week.monday(today), 6))
@@ -91,7 +91,10 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
     var busy by mutableStateOf(false)
         private set
 
-    private val checkKey get() = "bw-checked:$from:$to"
+    /** The list is a trip's, not the household's: its meals and its own hand-added items, with nothing taken off for what's at home. */
+    val onTrip: Boolean get() = trip() != null
+
+    private val checkKey get() = "bw-checked:$from:$to${trip()?.let { ":$it" } ?: ""}"
 
     /** Every line, store and section included, in the list's order. */
     val lines: List<Triple<String, String, ListLine>>
@@ -99,7 +102,7 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
 
     suspend fun load() {
         checked = checks.read(checkKey)
-        guard { list = api.shoppingList(from, to) }
+        guard { list = api.shoppingList(from, to, trip()) }
     }
 
     suspend fun range(newFrom: String, newTo: String) {
@@ -139,14 +142,15 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
         busy = false
         if (ok) {
             note = done
-            guard { list = api.shoppingList(from, to) }
+            guard { list = api.shoppingList(from, to, trip()) }
         }
         return ok
     }
 
     /** Something to buy that no recipe asks for ("paper towels"). */
     suspend fun addExtra(name: String, note: String?) = act("Added $name") {
-        api.post("/api/lists/extras", buildJsonObject { put("id", ""); put("name", name.trim()); note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) } }.let { "[$it]" })
+        // On a trip the item goes on the trip's own list, which the household's never shows.
+        api.post("/api/lists/extras" + (trip()?.let { "?trip=${BatchWiseApi.enc(it)}" } ?: ""), buildJsonObject { put("id", ""); put("name", name.trim()); note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) } }.let { "[$it]" })
     }
 
     suspend fun removeExtras(line: ListLine) = act("Removed ${line.name}") { line.extraIds.forEach { api.delete("/api/lists/extras/${BatchWiseApi.enc(it)}") } }
@@ -179,7 +183,7 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
         var out: CartOutcome? = null
         busy = true
         guard {
-            val r = api.tool("walmart_cart_links", buildJsonObject { put("from", from); put("to", to) }).jsonObject
+            val r = api.tool("walmart_cart_links", cartArgs()).jsonObject
             out = CartOutcome(
                 "Walmart cart", r.strings("urls"),
                 r["lines"]?.jsonArray?.map { l -> l.jsonObject.let { "${it["quantity"]?.jsonPrimitive?.content} × ${it["name"]?.jsonPrimitive?.content}" } }.orEmpty(),
@@ -195,17 +199,20 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
         var out: CartOutcome? = null
         busy = true
         guard {
-            val r = api.tool("kroger_cart", buildJsonObject { put("from", from); put("to", to) }).jsonObject
+            val r = api.tool("kroger_cart", cartArgs()).jsonObject
             out = CartOutcome(
                 "Kroger cart", emptyList(),
                 r["lines"]?.jsonArray?.map { l -> l.jsonObject.let { "${it["quantity"]?.jsonPrimitive?.content} × ${it["name"]?.jsonPrimitive?.content}" } }.orEmpty(),
                 r.strings("unmapped"), r.strings("notes"),
-                connectUrl = r["authorizeUrl"]?.jsonPrimitive?.content,
+                connectUrl = (r["authorize_url"] ?: r["authorizeUrl"])?.jsonPrimitive?.content,
             )
         }
         busy = false
         return out
     }
+
+    /** The dates and, on a trip, the trip: its list and its cart record are its own. */
+    private fun cartArgs() = buildJsonObject { put("from", from); put("to", to); trip()?.let { put("trip", it) } }
 
     private fun JsonObject.strings(key: String): List<String> = (this[key] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty()
 }

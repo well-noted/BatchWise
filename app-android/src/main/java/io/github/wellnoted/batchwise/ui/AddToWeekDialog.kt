@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.ui
 
+import io.github.wellnoted.batchwise.data.ThisPhone
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -84,7 +85,8 @@ fun AddToWeekDialog(
     var occasion by remember { mutableStateOf(if (drink) io.github.wellnoted.batchwise.data.PlannedDrinks.DRINKS else initialOccasion) }
     var choosingPeople by remember { mutableStateOf(false) }
     val servings = remember { mutableStateMapOf<String, Double>().apply { initialAttendees.forEach { put(it.personId, it.servings) } } }
-    val people = household.members().ifEmpty { household.people }
+    val me = appContainer().let { c -> remember(household) { ThisPhone.personId(c.store, household) } }
+    val people = household.party(me).ifEmpty { household.people }
     val occasions = household.occasionsOn(days.minOrNull()?.toString() ?: initialDate)
     val today = Dates.today()
 

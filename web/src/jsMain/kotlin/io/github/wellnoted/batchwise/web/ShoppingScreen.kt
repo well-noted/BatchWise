@@ -51,13 +51,16 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
         Button(attrs = { classes("btn", "outlined"); onClick { picking = true } }) { Text("Dates") }
         Button(attrs = { classes("btn", "text"); onClick { scope.launch { model.shiftWeeks(1) } } }) { Text("Next ›") }
     }
+    if (model.onTrip) P(attrs = { classes("muted", "small") }) {
+        Text("Your trip's list: the meals planned for your party and what you add here. It leaves out what's at home and the household's items.")
+    }
     Div(attrs = { classes("row", "tabs") }) {
         Button(attrs = { classes("btn", "tonal"); onClick { adding = true } }) { Text("Add an item") }
         if ("walmart" in providers) Button(attrs = { classes("btn", "outlined"); if (model.busy) disabled(); onClick { scope.launch { cart = model.walmart() } } }) { Icon("i-shopping"); Text("Walmart cart") }
         if ("kroger" in providers) Button(attrs = { classes("btn", "outlined"); if (model.busy) disabled(); onClick { scope.launch { cart = model.kroger() } } }) { Icon("i-shopping"); Text("Kroger cart") }
         Button(attrs = { classes("btn", "text"); onClick { asText = true } }) { Text("As text") }
         if (model.checked.isNotEmpty()) {
-            Button(attrs = { classes("btn"); if (model.busy) disabled(); onClick { scope.launch { model.putAwayChecked() } } }) { Text("Put away ${model.checked.size} checked") }
+            if (!model.onTrip) Button(attrs = { classes("btn"); if (model.busy) disabled(); onClick { scope.launch { model.putAwayChecked() } } }) { Text("Put away ${model.checked.size} checked") }
             Button(attrs = { classes("btn", "text"); onClick { model.clearChecks() } }) { Text("Uncheck all") }
         }
     }

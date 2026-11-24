@@ -137,7 +137,7 @@ data class Overview(
 )
 
 /** The household overview: proof the browser reads live data. Reloads whenever the change feed moves. */
-class OverviewModel(private val api: BatchWiseApi) {
+class OverviewModel(private val api: BatchWiseApi, private val tripFor: (Household) -> String? = { null }) {
     var overview: Overview? by mutableStateOf(null)
         private set
 
@@ -155,7 +155,7 @@ class OverviewModel(private val api: BatchWiseApi) {
             val household = api.household().also { this.household = it }
             val health = api.health()
             val pending = api.head(Long.MAX_VALUE).pendingProposals
-            val entries = api.plan(today, today)
+            val entries = api.plan(today, today, tripFor(household))
             overview = Overview(household, entries.map { meal(household, it) }.sortedBy { it.order }.map { it.meal }, health.recipes, pending, health.warnings)
             error = null
         } catch (e: ApiException) {

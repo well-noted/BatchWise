@@ -33,8 +33,11 @@ import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
 import kotlin.math.roundToInt
 
-/** The household's members, for names and initials. */
-internal fun Household.members() = people.filter { it.kind.name == "MEMBER" }
+/**
+ * The people the plan screens show, for names and initials: the household's members, or on a trip the whole
+ * party, guests included (see [scopedTo], which narrows a household to one or the other).
+ */
+internal fun Household.members() = people.filter { it.kind.name == "MEMBER" || it.tripId != null }
 
 internal fun kcal(v: Double?) = v?.roundToInt()?.toString() ?: "–"
 

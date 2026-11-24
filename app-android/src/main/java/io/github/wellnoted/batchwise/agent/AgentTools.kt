@@ -4,7 +4,11 @@ import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.AreaEdits
 import io.github.wellnoted.batchwise.data.Balance
 import io.github.wellnoted.batchwise.data.WaterLog
+import io.github.wellnoted.batchwise.core.household.PlanScope
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.household.Water
+import io.github.wellnoted.batchwise.core.state.TripChanges
+import io.github.wellnoted.batchwise.data.ThisPhone
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import io.github.wellnoted.batchwise.core.planning.Balancing
@@ -106,6 +110,31 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "get_household", "People in the household with their daily calorie and macro targets, diets and allergies, calorie balancing (on or off, and today's balanced target when it's on), water tracking (on or off, daily goal, glass and bottle in ml), and the occasion ids of their days (breakfast, lunch, dinner, snack1…). Call this first when you need person ids or occasions.",
         ) {},
         spec(
+            "set_travel_mode",
+            "Turn travel mode on or off for one household member. On, they're planned for apart from the household: its plan and shopping list leave them out, and they get a trip with its own plan, shopping list and hand-added items " +
+                "(get_plan, build_shopping_list, add_to_list and list_extra_items take the trip id). Nobody else changes. Give travel_with (another member whose travel mode is on) to put them in that member's party. " +
+                "Turning it off brings them home; when the last traveller returns, generic guests (Guest A) go and saved friends stay. A trip's meals are planned with only its party's people: a meal can't mix a traveller with people at home. " +
+                "Only when the user asks.",
+        ) {
+            str("person", "Household member id", required = true); bool("on", "true (default) to travel, false to come home")
+            str("travel_with", "Another member, already travelling, whose party to join")
+        },
+        spec(
+            "add_trip_guest",
+            "Bring a guest on a trip. Give traveler (a member with travel mode on). With no name, count generic guests are added as Guest A, Guest B and so on at the standard 2000 kcal a day. " +
+                "With a name, sex, height_cm and weight_kg, the guest is sized from their body like any person (age and activity optional), keeps their allergies and diets, and is saved as a friend so a later trip can bring them with saved_person.",
+        ) {
+            str("traveler", "A household member with travel mode on, who's bringing them", required = true)
+            str("name", "Their name; leave out for a generic Guest A, B, ..."); int("count", "How many generic guests (default 1, up to 10); ignored with a name")
+            str("sex", "male, female or unspecified (with a name)"); num("height_cm", "Height in centimetres (with a name)"); num("weight_kg", "Weight in kilograms (with a name)")
+            int("age", "Age in years, 12 to 110 (default 35)"); str("activity", "sedentary, light, moderate, active or very_active (default light)")
+            strArray("restrictions", "Allergies and diets by id or name, e.g. ['peanuts', 'vegetarian']"); bool("child", "A child: never offered alcohol")
+            str("saved_person", "Bring a friend already saved in the household (their id) instead")
+        },
+        spec("remove_trip_guest", "Take a guest off their trip. A generic guest (Guest A) is removed; a saved friend stays in the household's friends, off the trip.") {
+            str("person", "The guest's id from get_household trips", required = true)
+        },
+        spec(
             "set_balancing",
             "Calorie balancing for one person: when it's on, a day they go over (or under) their target is evened out over the coming days by making their portions smaller (or bigger), so their average stays on target. " +
                 "Only portion sizes change, never recipes or batches. Off unless the person asks for it. With only person_id it shows their balancing, including whether they've been running over for two weeks " +
@@ -192,6 +221,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         },
         spec("get_plan", "Planned and logged meals between two dates (inclusive), past days allowed.") {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
+            str("trip", "A trip id from get_household trips, for that party's own plan; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
         },
         spec(
             "set_portion",
@@ -209,8 +239,20 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "Take a planned or logged meal off for good, by its entry id (from get_plan); nothing moves into its place. A meal already cooked stays in the inventory as leftover containers; " +
                 "one not cooked just leaves the plan and the shopping list. When they only can't have it then, use set_meal for what they do have, and the planned meal moves to a later day.",
         ) { str("entry_id", "Entry id", required = true) },
-        spec("build_shopping_list", "The shopping list for meals planned between two dates, grouped by store and aisle, with mapped products and prices.") {
+        spec(
+            "export_meals_csv",
+            "Meals and ingredients for a date range as CSV text for a spreadsheet, for the household or one travelling party's own meals. Three tables: meals (one row per meal and person: date, occasion, meal, recipe_id, person, kcal, " +
+                "protein_g, carbs_g, fat_g, servings, cooked_on, eaten, note), ingredients (one row per meal, person and ingredient: amount, unit, grams) and totals (each ingredient's total over the range). " +
+                "Amounts are in this phone's measurement system (units overrides: us or metric); the grams column is always grams. Give sheet for one table, or leave it out for all three. " +
+                "This is text only: for a formatted spreadsheet file (xlsx) point the person to Settings > Export to a spreadsheet, which shares one.",
+        ) {
             str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
+            str("trip", "A trip id from get_household trips, for that party's own meals; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
+            str("sheet", "meals, ingredients or totals; leave out for all three"); str("units", "us or metric (default: this phone's setting)")
+        },
+        spec("build_shopping_list", "The shopping list for meals planned between two dates, grouped by store and aisle, with mapped products and prices. A trip's list is its own meals and hand-added items, with nothing taken off for what's at home.") {
+            str("from", "yyyy-MM-dd", required = true); str("to", "yyyy-MM-dd (default = from)")
+            str("trip", "A trip id from get_household trips, for that party's own list; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
         },
         spec("list_pending_matches", "Ingredient names in recipes that have no food yet, most-used first, with candidate foods.") { int("limit", "Max names (default 30)") },
         spec("confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe line with that name that has no food yet, and is remembered.") {
@@ -257,9 +299,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "Add things to buy that no recipe asks for (decaf coffee, toilet paper, birthday candles), as one change. They show on the shopping list with recipe needs. " +
                 "Give a food_id (search_foods, or add_food for household goods) when it should merge with recipe needs and use mapped products for cart links.",
         ) {
+            str("trip", "A trip id from get_household trips, for that party's own list; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
             arr("items", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}", required = true)
         },
-        spec("list_extra_items", "Everything added to the shopping list by hand, with ids, including items kept between trips and ones for later dates.") {},
+        spec("list_extra_items", "Everything added to the shopping list by hand (the household's, or a trip's own with trip), with ids, including items kept between trips and ones for later dates.") {
+            str("trip", "A trip id from get_household trips, for that party's own hand-added items; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
+        },
         spec("remove_from_list", "Take hand-added items off the shopping list by id (from list_extra_items), as one change.") {
             strArray("ids", "Extra item ids", required = true)
         },
@@ -362,6 +407,10 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     fun execute(name: String, input: JsonObject): ToolOutcome = try {
         when (name) {
             "get_household" -> household()
+            "export_meals_csv" -> exportMealsCsv(input)
+            "set_travel_mode" -> setTravelMode(input)
+            "add_trip_guest" -> addTripGuest(input)
+            "remove_trip_guest" -> removeTripGuest(input)
             "set_balancing" -> setBalancing(input)
             "log_water" -> logWater(input)
             "get_water" -> getWater(input)
@@ -432,7 +481,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             "add_store" -> addStore(input)
             "route_food" -> routeFood(input)
             "add_to_list" -> addToList(input)
-            "list_extra_items" -> ToolOutcome(AppJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), store.extras()), "Listed hand-added items")
+            "list_extra_items" -> scopeOf(input).let { scope -> ToolOutcome(AppJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), store.extras().filter { it.isOn(scope) }), "Listed hand-added items") }
             "remove_from_list" -> {
                 val ids = input.strings("ids").ifEmpty { throw ToolInputError("ids is empty") }
                 val undo = runCatching { Extras.remove(store, ids) }.getOrElse { throw ToolInputError(it.message ?: "couldn't remove") }
@@ -510,6 +559,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                         put("id", p.id); put("name", p.name); put("kind", p.kind.name.lowercase())
                         put("dailyKcal", t.kcal.roundToInt()); put("proteinG", t.proteinG.roundToInt()); put("carbsG", t.carbsG.roundToInt()); put("fatG", t.fatG.roundToInt())
                         put("macroProfile", p.macroProfile.name)
+                        p.tripId?.let { put("tripId", it) }
+                        if (p.kind == PersonKind.MEMBER) put("travelMode", p.tripId != null)
                         putJsonArray("restrictions") { p.restrictions.forEach { r -> add("${r.rule.name} (${r.severity.name.lowercase()})") } }
                         putJsonArray("occasionsToday") { h.templateFor(p.id, today).occasions.forEach { o -> add("${o.id}: ${o.label}") } }
                         p.suggestedKcal()?.let { put("suggestedKcal", it.roundToInt()) }
@@ -528,7 +579,149 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     })
                 }
             }
+            // Parties travelling away from the household: pass a trip's id as `trip` to get_plan, build_shopping_list, add_to_list and list_extra_items.
+            putJsonArray("trips") {
+                Trips.trips(h).forEach { t ->
+                    addJsonObject {
+                        put("id", t.id); put("name", Trips.label(t))
+                        putJsonArray("travelers") { t.travelers.forEach { m -> addJsonObject { put("id", m.id); put("name", m.name) } } }
+                        putJsonArray("guests") { t.guests.forEach { g -> addJsonObject { put("id", g.id); put("name", g.name); put("dailyKcal", g.dailyKcal().roundToInt()) } } }
+                    }
+                }
+            }
+            // Who is using this phone: the plan, list and extras tools follow their trip unless `trip` says otherwise.
+            ThisPhone.personId(store, h)?.let { put("thisPhonePersonId", it) }
         }, "Read the household")
+    }
+
+    private fun exportMealsCsv(a: JsonObject): ToolOutcome {
+        val from = requireIsoDate(a.str("from"))
+        val to = a.strOrNull("to")?.let(::requireIsoDate) ?: from
+        if (to < from) throw ToolInputError("from is after to")
+        if (io.github.wellnoted.batchwise.core.household.IsoDates.daysBetween(from, to) >= 366) throw ToolInputError("at most 366 days at a time")
+        val sheets = a.strOrNull("sheet")?.let { listOf(io.github.wellnoted.batchwise.core.export.ExportSheet.parse(it) ?: throw ToolInputError("sheet is meals, ingredients or totals")) }
+            ?: io.github.wellnoted.batchwise.core.export.ExportSheet.entries
+        val units = when (a.strOrNull("units")?.lowercase()) {
+            null -> if (io.github.wellnoted.batchwise.ui.WeightUnits.of(store) == io.github.wellnoted.batchwise.ui.WeightUnits.OUNCES) io.github.wellnoted.batchwise.core.units.UnitSystem.US else io.github.wellnoted.batchwise.core.units.UnitSystem.METRIC
+            "us" -> io.github.wellnoted.batchwise.core.units.UnitSystem.US
+            "metric" -> io.github.wellnoted.batchwise.core.units.UnitSystem.METRIC
+            else -> throw ToolInputError("units is us or metric")
+        }
+        val export = io.github.wellnoted.batchwise.data.MealsExportFiles.build(store, catalog, from, to, scopeOf(a), units)
+        return ToolOutcome(buildJsonObject {
+            put("from", from); put("to", to)
+            if (export.scopeLabel.isNotEmpty()) put("scope", export.scopeLabel)
+            putJsonArray("files") {
+                sheets.forEach { s ->
+                    addJsonObject {
+                        val csv = export.sheet(s)
+                        put("sheet", s.key); put("file_name", export.fileName(s)); put("rows", csv.trimEnd().lines().size - 1); put("csv", csv)
+                    }
+                }
+            }
+        }, "Exported meals $from to $to as CSV")
+    }
+
+    /** The plan a tool's `trip` argument names; left out, the one of the person using this phone (their trip, or the household at home). */
+    private fun scopeOf(a: JsonObject): PlanScope {
+        val text = a.strOrNull("trip") ?: return store.myScope()
+        val scope = PlanScope.parse(text)
+        val h = store.household()
+        if (scope is PlanScope.OnTrip && (h == null || Trips.trip(h, scope.tripId) == null)) {
+            val known = h?.let { Trips.trips(it).joinToString { t -> t.id } }.orEmpty()
+            throw ToolInputError("no trip '${scope.tripId}' has anyone travelling" + if (known.isEmpty()) "; nobody has travel mode on" else "; trips: $known")
+        }
+        return scope
+    }
+
+    private fun setTravelMode(a: JsonObject): ToolOutcome {
+        val id = a.str("person")
+        val on = (a["on"] as? JsonPrimitive)?.booleanOrNull != false
+        val with = a.strOrNull("travel_with")
+        if (!on && with != null) throw ToolInputError("travel_with only goes with on=true")
+        val h = store.household() ?: throw ToolInputError("no household")
+        val changes = try {
+            if (!on) TripChanges.leave(h, id) else {
+                val started = TripChanges.start(h, id)
+                if (with == null) started
+                else started + TripChanges.travelWith(started.fold(Snapshot(data = HouseholdData(household = h))) { acc, c -> c.apply(acc) }.data.household, id, with)
+            }
+        } catch (e: IllegalArgumentException) {
+            throw ToolInputError(e.message ?: "can't change travel mode")
+        }
+        val name = h.person(id)?.name ?: id
+        if (changes.isEmpty()) return ToolOutcome(buildJsonObject { put("status", "unchanged"); put("personId", id) }, "$name's travel mode was already ${if (on) "on" else "off"}")
+        val summary = if (on) "$name travels" + (with?.let { " with ${h.person(it)?.name ?: it}" } ?: "") else "$name is home"
+        val undo = store.commit("Assistant: $summary", changes)
+        return ToolOutcome(buildJsonObject { put("status", "applied"); put("personId", id); put("travelMode", on) }, summary, undo)
+    }
+
+    private fun addTripGuest(a: JsonObject): ToolOutcome {
+        val h = store.household() ?: throw ToolInputError("no household")
+        val traveler = h.person(a.str("traveler")) ?: throw ToolInputError("no person '${a.str("traveler")}'; get_household lists the household")
+        val tripId = traveler.tripId ?: throw ToolInputError("${traveler.name} doesn't have travel mode on; turn it on with set_travel_mode first")
+        val added = mutableListOf<io.github.wellnoted.batchwise.core.people.Person>()
+        val changes = try {
+            val saved = a.strOrNull("saved_person")
+            val name = a.strOrNull("name")
+            when {
+                saved != null -> TripChanges.addSaved(h, tripId, saved).also { added += h.person(saved)!! }
+                name != null -> {
+                    val sex = a.strOrNull("sex")?.let { runCatching { io.github.wellnoted.batchwise.core.people.Sex.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputError("sex is male, female or unspecified") }
+                        ?: throw ToolInputError("a named guest needs sex, height_cm and weight_kg so their calories can be worked out; leave the name out for a generic guest")
+                    val activity = a.strOrNull("activity")?.let {
+                        runCatching { io.github.wellnoted.batchwise.core.people.ActivityLevel.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputError("activity is sedentary, light, moderate, active or very_active")
+                    } ?: io.github.wellnoted.batchwise.core.people.ActivityLevel.LIGHT
+                    val body = Trips.bodyFor(sex, a.num("height_cm"), a.num("weight_kg"), a.int("age"), activity)
+                        ?: throw ToolInputError("height_cm (90 to 250), weight_kg (25 to 350) and age (12 to 110) are needed to work out calories")
+                    val guest = Trips.namedGuest(h, tripId, name, body, a.strings("restrictions").map(::restrictionNamed), (a["child"] as? JsonPrimitive)?.booleanOrNull == true)
+                    added += guest
+                    TripChanges.addGuest(h, tripId, guest)
+                }
+                else -> {
+                    val count = (a.int("count") ?: 1).also { if (it !in 1..10) throw ToolInputError("count is 1 to 10") }
+                    var now = h
+                    buildList {
+                        repeat(count) {
+                            val guest = Trips.genericGuest(now, tripId)
+                            added += guest
+                            addAll(TripChanges.addGuest(now, tripId, guest))
+                            now = now.copy(people = now.people + guest)
+                        }
+                    }
+                }
+            }
+        } catch (e: IllegalArgumentException) {
+            throw ToolInputError(e.message ?: "can't add that guest")
+        }
+        if (changes.isEmpty()) return ToolOutcome(buildJsonObject { put("status", "unchanged") }, "Nothing to add")
+        val summary = "Bring ${added.joinToString { it.name }} on ${traveler.name}'s trip"
+        val undo = store.commit("Assistant: $summary", changes)
+        return ToolOutcome(buildJsonObject {
+            put("status", "applied"); put("tripId", tripId)
+            putJsonArray("guests") { added.forEach { g -> addJsonObject { put("id", g.id); put("name", g.name); put("kind", g.kind.name.lowercase()); put("dailyKcal", g.dailyKcal().roundToInt()) } } }
+        }, summary, undo)
+    }
+
+    private fun removeTripGuest(a: JsonObject): ToolOutcome {
+        val h = store.household() ?: throw ToolInputError("no household")
+        val id = a.str("person")
+        val changes = try { TripChanges.removeGuest(h, id) } catch (e: IllegalArgumentException) { throw ToolInputError(e.message ?: "can't remove that guest") }
+        val name = h.person(id)?.name ?: id
+        if (changes.isEmpty()) return ToolOutcome(buildJsonObject { put("status", "unchanged") }, "$name isn't on a trip")
+        val undo = store.commit("Assistant: take $name off the trip", changes)
+        return ToolOutcome(buildJsonObject { put("status", "applied"); put("personId", id) }, "Took $name off the trip", undo)
+    }
+
+    /** A diet or allergy by id or name ("peanuts", "allergen_peanut", "gluten free"); allergens are allergies, diets preferences. */
+    private fun restrictionNamed(text: String): io.github.wellnoted.batchwise.core.food.Restriction {
+        fun norm(x: String) = x.trim().lowercase().replace('_', ' ').replace('-', ' ').removeSuffix("s")
+        val key = norm(text)
+        val rule = io.github.wellnoted.batchwise.core.food.DietRule.PRESETS.firstOrNull { norm(it.id) == key || norm(it.name) == key || norm(it.id.removePrefix("allergen_")) == key }
+            ?: throw ToolInputError("unknown restriction '$text'; use one of: " + io.github.wellnoted.batchwise.core.food.DietRule.PRESETS.joinToString { it.id })
+        return io.github.wellnoted.batchwise.core.food.Restriction(
+            rule, if (rule.id.startsWith("allergen_")) io.github.wellnoted.batchwise.core.food.Severity.ALLERGY else io.github.wellnoted.batchwise.core.food.Severity.PREFERENCE,
+        )
     }
 
     private fun waterJson(day: WaterLog.Day) = buildJsonObject {
@@ -741,6 +934,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val people = a.strings("people").sorted().ifEmpty { throw ToolInputError("people is required") }
         val h = store.household() ?: throw ToolInputError("no household")
         people.forEach { if (h.person(it) == null) throw ToolInputError("unknown person $it; call get_household") }
+        // A trip plans, shops and cooks apart from the household: a meal can't put someone away at the table with people at home or on another trip.
+        Trips.cannotShare(h, people)?.let { throw ToolInputError(it) }
         val recipeId = a.strOrNull("recipe_id")
         val external = a.strOrNull("external_name")
         if ((recipeId == null) == (external == null)) throw ToolInputError("give exactly one of recipe_id or external_name")
@@ -816,7 +1011,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     private fun getPlan(a: JsonObject): ToolOutcome {
         val from = requireIsoDate(a.str("from"))
         val to = a.strOrNull("to")?.let(::requireIsoDate) ?: from
-        val entries = store.planEntries(from, to)
+        val entries = store.scopedPlanEntries(from, to, scopeOf(a))
         return ToolOutcome(buildJsonArray {
             entries.forEach { e ->
                 add(buildJsonObject {
@@ -845,7 +1040,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
     private fun shoppingList(a: JsonObject): ToolOutcome {
         val from = requireIsoDate(a.str("from"))
         val to = a.strOrNull("to")?.let(::requireIsoDate) ?: from
-        val l = RangeList.build(store, catalog, from, to)
+        val l = RangeList.build(store, catalog, from, to, scope = scopeOf(a))
         return ToolOutcome(buildJsonObject {
             putJsonObject("stores") {
                 l.grouped().forEach { (store, sections) ->
@@ -1017,7 +1212,8 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                 keep = (o["keep"] as? JsonPrimitive)?.booleanOrNull == true, forDate = o.strOrNull("for_date"),
             )
         }
-        val (added, undo) = runCatching { Extras.add(store, catalog, items, addedBy = "assistant") }.getOrElse { throw ToolInputError(it.message ?: "couldn't add") }
+        val scope = scopeOf(a)
+        val (added, undo) = runCatching { Extras.add(store, catalog, items, addedBy = "assistant", scope = scope) }.getOrElse { throw ToolInputError(it.message ?: "couldn't add") }
         return ToolOutcome(
             buildJsonObject { put("added", AppJson.encodeToJsonElement(ListSerializer(ExtraItem.serializer()), added)) },
             if (added.size == 1) "Added ${added[0].name} to the list" else "Added ${added.size} items to the list", undo,

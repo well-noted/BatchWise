@@ -60,6 +60,7 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
     ScreenScaffold(title ?: name ?: "Add a person", onBack) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
             PersonEditor(personId, onSaved = { onBack() })
+            if (personId != null) TravelSection(personId)
             extras()
         }
     }
@@ -74,7 +75,12 @@ enum class PersonSection { WHO, CALORIES, DAY, FOOD }
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PersonEditor(personId: String?, sections: Set<PersonSection> = PersonSection.entries.toSet(), saveLabel: String = "Save", onSaved: (personId: String) -> Unit) {
+fun PersonEditor(
+    personId: String?, sections: Set<PersonSection> = PersonSection.entries.toSet(), saveLabel: String = "Save",
+    /** What a new person is: a household member, or a friend added to a trip ([tripId]). */
+    kind: PersonKind = PersonKind.MEMBER, tripId: String? = null,
+    onSaved: (personId: String) -> Unit,
+) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     val loaded by rememberQuery(personId) { (store.household() ?: Household()) to store.avatars() }
@@ -155,7 +161,7 @@ fun PersonEditor(personId: String?, sections: Set<PersonSection> = PersonSection
                     scope.launch {
                         val id = existing?.id ?: newId(name.trim(), h)
                         withContext(Dispatchers.IO) {
-                            val person = (existing ?: Person(id, name.trim(), PersonKind.MEMBER, kcalOverride = kcal.toDouble()))
+                            val person = (existing ?: Person(id, name.trim(), kind, kcalOverride = kcal.toDouble(), tripId = tripId))
                                 .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal,
                                     // Saved on the person so every device shows it. Left alone when it wasn't changed, so a default stays a default.
                                     avatar = if (existing != null && avatar == shownAvatar) existing.avatar else avatar)
@@ -164,7 +170,7 @@ fun PersonEditor(personId: String?, sections: Set<PersonSection> = PersonSection
                                 Change.UpsertPerson(person).takeIf { person != existing },
                                 Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
                             )
-                            c.store.commit(if (existing == null) "Add ${person.name}" else "Edit ${person.name}", changes)
+                            c.store.commit(if (existing == null) (if (tripId != null) "Add ${person.name} to the trip" else "Add ${person.name}") else "Edit ${person.name}", changes)
                         }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
                         onSaved(id)
                     }

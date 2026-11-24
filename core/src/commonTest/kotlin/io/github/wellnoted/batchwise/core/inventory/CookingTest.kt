@@ -169,6 +169,22 @@ class CookingTest {
     }
 
     @Test
+    fun mealsCookedOnATripTakeNothingFromTheHouseholdsKitchen() {
+        val away = stocked.copy(data = stocked.data.copy(household = household.copy(people = listOf(thomas, ande.copy(tripId = "trip-ande")))))
+        val tripMeal = PlanEntry("trip-dinner", "2026-10-25", "dinner", MealSource.FromRecipe(burritoBowls.id), listOf(Attendee("ande")), tripId = "trip-ande")
+        val s = away.copy(data = away.data.copy(plan = away.data.plan + tripMeal))
+
+        val onTrip = Cooking.cookEntries(listOf("trip-dinner"), today, s, catalog)
+        assertTrue(onTrip.changes.none { it is Change.AdjustInventory && it.id in setOf("beans", "rice") || it is Change.UpsertInventoryItem && it.item.id in setOf("beans", "rice") }, "nothing comes off the household's beans and rice")
+        assertTrue(onTrip.changes.any { it is Change.SetCooked }, "but the meal is cooked")
+        assertTrue(onTrip.notes.any { "trip" in it })
+
+        // At home, the same recipe does take them.
+        val home = Cooking.cookEntries(listOf("sun-dinner"), today, s, catalog)
+        assertTrue(home.changes.any { it is Change.UpsertInventoryItem && it.item.id == "rice" || it is Change.AdjustInventory && it.id == "rice" })
+    }
+
+    @Test
     fun aMealForTheCookDayIsBoxedOnlyWhenAskedTo() {
         // Today's meal is eaten fresh, so nothing is boxed...
         val fresh = Cooking.cookEntries(listOf("sun-dinner"), "2026-10-25", stocked, catalog)

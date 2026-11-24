@@ -39,9 +39,11 @@ class RangeList(
     val extrasCount: Int = 0,
     /** [problems] other than [needsLinks], such as a planned recipe that's missing. */
     val planProblems: List<String> = emptyList(),
+    /** The trip this is the list of, or null for the household's. A trip's ticks and cart sends are kept apart from the household's. */
+    val tripId: String? = null,
 ) {
-    /** Checkoffs and cart pushes are keyed by the range. */
-    val key: String get() = listKey(from, to)
+    /** Checkoffs and cart pushes are keyed by the range, and the trip for a trip's list. */
+    val key: String get() = listKey(from, to, tripId)
 
     val pantry: List<ListItem> get() = list.items.filter { it.pantryCheck }.sortedBy { it.name.lowercase() }
 
@@ -111,7 +113,7 @@ class RangeList(
             else -> p.describe()
         }
 
-        fun listKey(from: IsoDate, to: IsoDate) = "$from..$to"
+        fun listKey(from: IsoDate, to: IsoDate, tripId: String? = null) = io.github.wellnoted.batchwise.core.cart.CartPushes.listKey(from, to, tripId)
 
         /** Ticks for what's been put away after shopping, kept beside the list's own ticks. */
         fun putAwayKey(listKey: String) = "away:$listKey"
@@ -138,23 +140,30 @@ class RangeList(
          * demands, so amounts are what they alone need; hand-added items always stay.
          * Null or empty means every recipe.
          */
-        fun build(store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate, recipeIds: Set<String>? = null): RangeList {
+        fun build(
+            store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate, recipeIds: Set<String>? = null,
+            /** Whose list: this phone's person's by default (their trip's, or the household's), or any one trip's. */
+            scope: io.github.wellnoted.batchwise.core.household.PlanScope = store.myScope(),
+        ): RangeList {
             val household = store.household() ?: Household()
-            val entries = store.planEntries(from, to)
+            // A trip's list is its own meals and its own hand-added items, away from the kitchen: nothing is taken off for what's at home,
+            // and the household's hand-added items and regulars aren't on it (the same as the server's).
+            val atHome = scope == io.github.wellnoted.batchwise.core.household.PlanScope.Home
+            val entries = store.scopedPlanEntries(from, to, scope)
             val selected = recipeIds?.takeIf { it.isNotEmpty() }
             // Meals already cooked took their ingredients out of the kitchen when they were cooked.
             val uncooked = entries.filter { it.cookedOn == null }
             val used = if (selected == null) uncooked else uncooked.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
             val problems = mutableListOf<PlanProblem>()
             val calc = PlanCalculator(household, store::recipe, catalog, plan = entries)
-            val extras = store.extras().filter { it.appliesTo(from, to) }
+            val extras = store.extras().filter { it.isOn(scope) && it.appliesTo(from, to) }
             // Recipes that can't be portioned come back scaled by servings (PlanProblem.ScaledByServings).
             // Extras are things to buy that no recipe needs; the builder never offsets them with inventory.
             // What's in the kitchen counts toward recipe needs; regulars that are low or out go on the list.
-            val inventory = store.inventory()
+            val inventory = if (atHome) store.inventory() else emptyList()
             val matches = store.confirmedMatches()
             val demands = calc.demands(used, problems) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
-            val beans = HomemadeBeans.split(demands, household.homemadeBeans, catalog, UpcomingPrep.stock(inventory, matches, catalog))
+            val beans = HomemadeBeans.split(demands, household.homemadeBeans && atHome, catalog, UpcomingPrep.stock(inventory, matches, catalog))
             val list = ShoppingListBuilder(catalog).build(
                 beans.demands, household.routing,
                 inventory = InventoryStock.of(inventory, catalog, matches), products = household.products,
@@ -184,7 +193,7 @@ class RangeList(
                 }
             }.distinct()
             val others = problems.filterNot { it is PlanProblem.ScaledByServings || it is PlanProblem.NutritionInDoubt }.map(::describe).distinct()
-            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome, selected, needsLinks, extras.size, others)
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome, selected, needsLinks, extras.size, others, scope.tripId)
         }
     }
 }

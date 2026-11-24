@@ -173,10 +173,13 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val recipe = store.recipe(args.recipeId) ?: return null
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
+    val me = ThisPhone.personId(store, household)
+    // The people this phone's person plans for: their party on a trip, else the members at home.
+    val party = household.party(me)
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
     val monday = Dates.monday(Dates.parse(date))
     // The week around the meal, so a meal's share of its occasion is worked out here as it is elsewhere.
-    val around = store.planEntries(monday.toString(), monday.plusDays(6).toString())
+    val around = store.scopedPlanEntries(monday.toString(), monday.plusDays(6).toString())
     // Portions on the plate follow calorie balancing for those who have it on; a batch is sized at the normal targets.
     val calc = io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around)
     val batchCalc = io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog, plan = around)
@@ -186,7 +189,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val drink = category == MealCategory.DRINK
     val portionable = PortionSolver.chooseBasis(resolved) != null && !drink
     val portions = if (portionable) {
-        val attendees = entry?.attendees ?: household.members().map { Attendee(it.id) }
+        val attendees = entry?.attendees ?: party.map { Attendee(it.id) }
         runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
     } else null
 
@@ -196,7 +199,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val viewed = entry ?: planned.firstOrNull { it.date == date && it.occasionId == occasionId }
     val week = if (drink) emptyList() else if (planned.isNotEmpty()) {
         io.github.wellnoted.batchwise.core.household.RecipeWeek.of(
-            planned, io.github.wellnoted.batchwise.core.household.RecipeWeek.eating(household.members().map { it.id }, planned), viewed, fresh, calc, batchCalc, portionable,
+            planned, io.github.wellnoted.batchwise.core.household.RecipeWeek.eating(party.map { it.id }, planned), viewed, fresh, calc, batchCalc, portionable,
         ).map { w ->
             // A recipe made fresh is cooked each day, so its amounts are one day's; a bulk one cooks the week's at once.
             val servings = w.entries.sumOf { e -> e.attendees.first { it.personId == w.personId }.servings }
@@ -211,18 +214,18 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
         monday, week, planned.isNotEmpty(),
         WeightUnits.of(store),
-        household.members().flatMap { p ->
+        party.flatMap { p ->
             p.restrictions.mapNotNull { r ->
                 val hits = resolved.lines.filter { l -> l.food?.let { !r.rule.allows(it) } == true }.map { it.ingredient.name }.distinct()
                 if (hits.isEmpty()) null
                 else "${p.name} (${r.rule.name}${if (r.severity == io.github.wellnoted.batchwise.core.food.Severity.ALLERGY) " allergy" else ""}): ${hits.joinToString()}"
             }
         },
-        household.members().associate { p -> p.id to (batchCalc.targetFor(p.id, date, occasionId)?.kcal ?: 1.0) },
+        party.associate { p -> p.id to (batchCalc.targetFor(p.id, date, occasionId)?.kcal ?: 1.0) },
         group?.takeIf { it.size > 1 }?.let { g -> RecipeGroups.labels(g, store::recipe) }.orEmpty(),
         category,
         (group?.categorySet ?: MealCategory.tagged(recipe.tags)) != null,
-        ThisPhone.personId(store, household),
+        me,
     )
 }
 
@@ -313,7 +316,7 @@ fun RecipeDetailScreen(
         },
     ) { pad ->
         if (m == null) return@ScreenScaffold Loading(Modifier.padding(pad))
-        val members = m.household.members()
+        val members = m.household.party(m.me)
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
             m.imagePath?.let {
                 AsyncImage(File(it), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f))

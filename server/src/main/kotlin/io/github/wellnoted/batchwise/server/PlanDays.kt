@@ -4,6 +4,8 @@ import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.PlanScope
+import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
 import kotlinx.serialization.Serializable
 
@@ -60,9 +62,9 @@ private const val MAX_DAYS = 31
  * The plan for [from]..[to] as the browser's Week and Day screens need it: every meal
  * with each person's portion (as `get_recipe` with people works it out, calorie
  * balancing and recorded amounts included), and each member's totals against
- * their target. Read-only.
+ * their target. [scope] picks whose plan: the household's, or one trip's. Read-only.
  */
-fun BatchWiseService.planDays(from: IsoDate, to: IsoDate): PlanDaysView {
+fun BatchWiseService.planDays(from: IsoDate, to: IsoDate, scope: PlanScope = PlanScope.Home): PlanDaysView {
     requireIsoDate(from); requireIsoDate(to)
     require(from <= to) { "from is after to" }
     val dates = generateSequence(from) { IsoDates.plusDays(it, 1) }.takeWhile { it <= to }.take(MAX_DAYS + 1).toList()
@@ -71,9 +73,11 @@ fun BatchWiseService.planDays(from: IsoDate, to: IsoDate): PlanDaysView {
     val household = s.data.household
     val calc = plateCalculator(s)
     val eaten = s.data.eaten.groupBy { it.entryId }
-    val members = household.people.filter { it.kind.name == "MEMBER" }
+    // The household at home (its members who aren't away), or a trip's whole party, guests included.
+    val members = Trips.people(household, scope)
+    val inScope = Trips.inScope(household, s.data.plan.filter { it.date in dates.first()..dates.last() }, scope).groupBy { it.date }
     val days = dates.map { date ->
-        val entries = s.data.plan.filter { it.date == date }
+        val entries = inScope[date].orEmpty()
         val meals = entries.map { e -> mealView(e, calc, eaten[e.id].orEmpty().map { it.personId }) }
         val people = members.map { person ->
             val template = household.templateFor(person.id, date)

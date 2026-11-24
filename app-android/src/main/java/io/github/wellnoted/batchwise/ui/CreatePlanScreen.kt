@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.ui
 
+import io.github.wellnoted.batchwise.data.ThisPhone
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -109,7 +110,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
     if (s == null) return Loading()
     val (household, last, extra) = s
     val (savedDislikes, avatars, images) = extra
-    val members = household.members()
+    val members = household.party(ThisPhone.personId(appContainer().store, household))
     val dayOccasions = household.occasionsOn(thisMonday.plusWeeks(1).toString())
     if (!initialized) {
         initialized = true

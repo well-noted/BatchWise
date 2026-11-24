@@ -57,6 +57,14 @@ data ships with the app**. Users import their own.
   default macro profile. One tap adds them to a meal. Guests can optionally be
   saved as **friends** for reuse ("Ian", "Mom").
 - Explicit kcal override for anyone who knows their number.
+- **Travel mode**: a switch on each member's own profile. On, they plan, shop and
+  cook apart from the household (the household carries on without them, and
+  nobody else's settings change). Members who are travelling can travel
+  together as one party, and each party has its own plan, shopping list, hand-added
+  items and store-cart record, which ignore what is in the home kitchen (and never
+  put anything into it). Guests join a party generically ("Guest A",
+  standard 2000 kcal) or by name (calories from sex, height and weight, plus
+  allergies and diets), and named guests are kept as friends for the next trip.
 
 ### 3.2 Macro profiles
 
