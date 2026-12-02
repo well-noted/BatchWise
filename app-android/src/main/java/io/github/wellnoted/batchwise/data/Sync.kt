@@ -290,36 +290,60 @@ class SyncClient(
         var pushed = 0
         var pulled = 0
         var skipped = 0
-        var unknownKinds = 0
+        val unknownKinds = mutableListOf<String>()
+        // Batches the server refused to read because of a kind it doesn't know. They stay queued, unsent and unmarked, and are tried again next sync.
+        val held = linkedSetOf<Long>()
         fun report(): SyncReport {
-            if (unknownKinds > 0) conflicts += "$unknownKinds change(s) from a newer version of BatchWise were skipped. Update the app to get them."
+            if (unknownKinds.isNotEmpty()) {
+                conflicts += "${unknownKinds.size} change(s) from a newer version of BatchWise were skipped (${unknownKinds.distinct().joinToString()}). Update the app to get them."
+            }
+            if (held.isNotEmpty()) {
+                conflicts += "${held.size} change batch(es) are waiting on this phone because they hold a change the server doesn't know yet. They stay queued and go out once the server or the app is updated."
+            }
             return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
         }
+        fun push(groups: List<List<Store.OutboxBatch>>): SyncPushResult = decode(
+            transport.post(
+                "/sync/push",
+                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
+            ),
+            SyncPushResult.serializer(),
+        )
         // Push then pull, repeated while edits keep arriving mid-sync.
         repeat(MAX_ROUNDS) {
-            val outbox = store.outbox(PUSH_BATCHES)
+            val outbox = store.outbox(PUSH_BATCHES).filter { it.localId !in held }
             if (outbox.isNotEmpty()) {
-                val groups = coalesce(outbox)
-                val result = decode(
-                    transport.post(
-                        "/sync/push",
-                        AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
-                    ),
-                    SyncPushResult.serializer(),
-                )
-                val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
-                val seqs = result.applied.iterator()
-                store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } })
-                result.conflicts.forEach { c ->
-                    conflicts += if (c.winner == "server") "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
-                    else "“${c.summary}” replaced an older change made elsewhere."
+                // A stored batch with a kind this build can't read is still sent, exactly as stored: never dropped, never rewritten.
+                outbox.forEach { b ->
+                    b.changes.filterIsInstance<Change.Unknown>().forEach { log.warning("Outgoing batch '${b.summary}' holds change kind '${it.kind}', which this version doesn't know; sending it as stored") }
                 }
-                pushed += outbox.size
+                var groups = coalesce(outbox)
+                val result: SyncPushResult? = try {
+                    push(groups)
+                } catch (e: SyncHttpException) {
+                    // A server that doesn't know a kind rejects the whole push (400). Hold back only the batches that carry one, so the rest still go out.
+                    val unreadable = outbox.filter { b -> b.changes.any { it is Change.Unknown } }
+                    if (e.code != 400 || unreadable.isEmpty()) throw e
+                    log.warning("The server refused the push (${e.message?.take(200)}); holding back ${unreadable.size} batch(es) with a change it may not know: ${unreadable.joinToString { it.summary }}")
+                    held += unreadable.map { it.localId }
+                    groups = coalesce(outbox.filter { it.localId !in held })
+                    if (groups.isEmpty()) null else push(groups)
+                }
+                if (result != null) {
+                    val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
+                    val seqs = result.applied.iterator()
+                    store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } })
+                    result.conflicts.forEach { c ->
+                        conflicts += if (c.winner == "server") "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
+                        else "“${c.summary}” replaced an older change made elsewhere."
+                    }
+                    pushed += groups.sumOf { it.size }
+                }
             }
             val touched = hashSetOf<String>()
             while (true) {
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
-                if (page.unknown > 0) unknownKinds += page.unknown
+                unknownKinds += page.skipped
                 if (page.events.isEmpty()) break
                 store.batched {
                     for (e in page.events) {
@@ -335,7 +359,7 @@ class SyncClient(
                     }
                 }
             }
-            if (store.outboxSize() == 0L) return report()
+            if (store.outboxSize() <= held.size) return report()
         }
         return report()
     }
@@ -397,28 +421,45 @@ class SyncClient(
 
     private fun <T> decode(text: String, s: KSerializer<T>): T = AppJson.decodeFromString(s, text)
 
-    /** A page of server events, and how many changes in it this build couldn't read. */
-    private class ChangesPage(val events: List<SyncEvent>, val unknown: Int)
+    /** A page of server events, and the kind of each change in it that this build couldn't use (skipped, never applied). */
+    private class ChangesPage(val events: List<SyncEvent>, val skipped: List<String>)
 
     /**
      * Decodes a page of events one change at a time. A change kind this build doesn't know
-     * (added by a newer server or app) is skipped rather than failing the whole page, which
-     * would stall sync on that page forever. The event still counts as seen.
+     * (added by a newer server or app) reads as [Change.Unknown] ([ChangeJson], through [AppJson]).
+     * It is logged and left out of what gets applied, rather than failing the whole page, which
+     * would stall sync on that page forever. The event still counts as seen, so the position
+     * moves past it and the changes around it still apply. A known kind that is malformed is
+     * skipped the same way, as "unreadable".
      */
     private fun decodeChanges(text: String): ChangesPage {
         val root = AppJson.parseToJsonElement(text).jsonObject
-        var unknown = 0
+        val skipped = mutableListOf<String>()
         val events = root["events"]!!.jsonArray.map { el ->
             val o = el.jsonObject
+            val seq = o["seq"]?.toString() ?: "?"
             val changes = o["changes"]?.jsonArray.orEmpty().mapNotNull { c ->
-                runCatching { AppJson.decodeFromJsonElement(Change.serializer(), c) }.getOrElse { unknown++; null }
+                val change: Change? = try {
+                    AppJson.decodeFromJsonElement(Change.serializer(), c)
+                } catch (e: Exception) {
+                    log.warning("Skipped an unreadable change in server event $seq: ${e.message?.take(200)}")
+                    skipped += "unreadable"
+                    null
+                }
+                if (change is Change.Unknown) {
+                    log.warning("Skipped change kind '${change.kind}' in server event $seq: this version of BatchWise doesn't know it")
+                    skipped += change.kind
+                    null
+                } else change
             }
             AppJson.decodeFromJsonElement(SyncEvent.serializer(), JsonObject(o + ("changes" to JsonArray(emptyList())))).copy(changes = changes)
         }
-        return ChangesPage(events, unknown)
+        return ChangesPage(events, skipped)
     }
 
     companion object {
+        private val log = java.util.logging.Logger.getLogger("BatchWise.Sync")
+
         /** Set once by the app at start, so every client made by [configured] saves photos in the app's images folder. */
         @Volatile var defaultImagesDir: File? = null
 

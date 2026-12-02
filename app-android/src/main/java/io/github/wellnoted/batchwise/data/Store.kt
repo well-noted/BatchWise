@@ -268,6 +268,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetTimeZone, is Change.SetAutoApprove, is Change.SetHomemadeBeans, is Change.SetAppliance, is Change.SetInstantPotBeans,
             is Change.UpsertStorageArea, is Change.DeleteStorageArea, is Change.SetStorageAreas,
             is Change.UpsertStoreCategory, is Change.DeleteStoreCategory, is Change.SetStoreCategories -> Unit
+            // A kind from a newer version: it reads nothing and applies as nothing, so it never needs a record loaded.
+            is Change.Unknown -> Unit
             is Change.SetRecipeImage -> imageIds += c.recipeId
             is Change.SetInventoryImage -> inventoryImageKeys += c.key
             is Change.SetItemCategory -> itemCategoryKeys += c.key
