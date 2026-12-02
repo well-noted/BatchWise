@@ -62,6 +62,28 @@ upserts.
 Order on each sync: push the outbox, then pull. Do it on app start, after
 local edits (debounced), and on a periodic WorkManager job.
 
+## Change kinds a device doesn't know
+
+A server (or a phone a version ahead) can add a change kind at any time, and a phone on an older build must not
+stall on it. The app reads changes with `ChangeJson.module` (`core/.../state/ChangeJson.kt`, used by `AppJson`):
+a `kind` it has never heard of decodes as `Change.Unknown`, which keeps the whole original object.
+
+- **Pull.** An unknown change is logged (`BatchWise.Sync`), left out of what is applied, and counted. The changes around it
+  still apply, the event still counts as seen and `lastSeq` moves past it. The sync report says "N change(s) from a newer
+  version of BatchWise were skipped (kinds)", so the sync screen shows what to update for.
+- **Outbox.** A stored batch holding an unknown kind is still read, and goes out as it was stored (same kind, same fields).
+  Nothing queued on the phone is dropped, rewritten or sent twice. If the server doesn't know that kind either, it refuses
+  the push with HTTP 400. The phone then sends the other batches and keeps the ones holding an unknown kind queued (unmarked,
+  so they go out in a later sync once the server or the app is updated), and says so in the sync report.
+- Only an unknown *kind* is tolerated. A known kind with a missing or invalid field still fails, since that is a mistake
+  rather than a newer version.
+- The server does not use `ChangeJson`: a phone that pushes a kind the server can't read gets an error, so nothing is
+  silently thrown away on that side.
+
+The server and the app share one `Change` class, so within a build they cannot disagree. They disagree when a phone runs an
+older build than the server. `ChangeJsonTest` keeps the list of kinds written down: adding or renaming a kind fails it
+until the list is updated, which is the moment to check the phone side (`Store.narrowSnapshot`) and bump the app's version.
+
 ## Recipe photos
 
 The snapshot's `data.recipeImages` maps a recipe id to the SHA-256 of its photo,

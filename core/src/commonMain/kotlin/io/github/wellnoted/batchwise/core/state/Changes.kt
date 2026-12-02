@@ -45,6 +45,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 /**
  * One atomic edit to household data. Every write, on the phone or the server,
@@ -1196,6 +1197,21 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("default-store")
         override fun inverse(before: Snapshot) = listOf(SetDefaultStore(before.data.household.routing.defaultStoreId))
+    }
+
+    /**
+     * A change of a kind this build doesn't know, as a newer server or app can send. A Json built with
+     * [ChangeJson.module] decodes any unknown `kind` into one of these instead of failing, and writes [raw]
+     * back exactly as it came, so a stored or relayed batch is never altered. It changes nothing, which is
+     * what makes skipping it safe: sync applies the changes it knows, moves past this one, and tells the
+     * person to update. Not [Serializable] on purpose: [ChangeJson] reads and writes it.
+     */
+    data class Unknown(val kind: String, val raw: JsonObject) : Change {
+        override val domain get() = Domain.HOUSEHOLD
+        override fun describe() = "A change this version of BatchWise doesn't know ($kind)"
+        override fun apply(s: Snapshot) = s
+        override fun keys(before: Snapshot) = emptySet<String>()
+        override fun inverse(before: Snapshot) = emptyList<Change>()
     }
 }
 
