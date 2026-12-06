@@ -1,7 +1,36 @@
 # BatchWise server on TrueNAS Scale
 
-The server is one container with one data folder. This page is untested on a
-real TrueNAS box; the image has not been built yet either, so expect to adjust.
+The server is one container with one data folder.
+
+## This NAS (what is actually running)
+
+The `batchwise` Custom App on TrueNAS Scale 25.04 (an Intel x86_64 box, so the image is `linux/amd64`) is a
+two-container compose app, not the single container the sections below describe:
+
+| Part | Setting |
+| --- | --- |
+| Server image | `batchwise-server:local`, `pull_policy: never` (loaded onto the NAS by hand, never pulled) |
+| Sidecar | `tailscale/tailscale:stable`, hostname `batchwise`, tag `tag:batchwise`, config `/config/serve.json` |
+| Network | the server uses the sidecar's network (`network_mode: service:tailscale`), so no ports are published on the NAS itself |
+| Bind | `BATCHWISE_HOST=127.0.0.1`, `BATCHWISE_PORT=8484`; Tailscale Serve publishes it |
+| User | `568:568` (the `apps` user), not uid 10001 |
+| Data | host path `/mnt/Containers-VMs-and-Apps/apps/batchwise/data` → `/data` |
+| Tailscale state | `.../apps/batchwise/tailscale/state` and `.../tailscale/config` |
+| `BATCHWISE_ALLOWED_HOSTS` | `batchwise.tailfdd689.ts.net` |
+| `BATCHWISE_PUBLIC_URL` | `https://batchwise.tailfdd689.ts.net:8443` |
+| `BATCHWISE_OAUTH_BASE_URL` | the Funnel origin (see [SERVER.md](SERVER.md#sign-in-with-oauth-gemini-app-claudeai)) |
+| Optional files | `walmart.env` (Walmart keys) and `tailscale/authkey.env`, both read if present |
+
+Phones pair against `https://batchwise.tailfdd689.ts.net:8443`, never `nas.local:8484`.
+
+**Updating this install.** Build or load the new image under the same tag, then redeploy the app. Check the running
+image's build time first with `docker image inspect batchwise-server:local --format '{{.Created}}'` and compare it with
+`git log`. A rebuild is needed only when `server/` or `core/` changed since then. A change that touches only
+`app-android/` does not need one. The data dataset is untouched by a redeploy; take a snapshot first anyway.
+Phones stay paired as long as the address and `tokens.json` stay the same.
+
+The sections below are the generic recipe for a fresh install on another NAS. Do not follow them on this one: they
+would replace the Tailscale setup above.
 
 ## 1. Get the image
 
@@ -14,6 +43,9 @@ docker save batchwise-server:latest | gzip > batchwise-server.tar.gz
 
 Then on the NAS: load the archive (`docker load`, or push the image to a registry
 your NAS can reach and use that name below). Image architecture must match the NAS CPU.
+A plain `docker build` makes an image for the machine it runs on only (the Dockerfile
+does not build several architectures by itself). For another architecture use
+`docker buildx build --platform linux/arm64 ...` (or `linux/amd64`).
 
 ## 2. Make the data folder
 
@@ -61,6 +93,8 @@ Open a shell in the container (Apps → the app → Shell) and run:
 ```sh
 /opt/batchwise/bin/batchwise-server pair --url http://nas.local:8484
 ```
+
+On this NAS use the Tailscale address instead: `--url https://batchwise.tailfdd689.ts.net:8443`.
 
 Scan the QR code in the app (Settings → Connect to server).
 

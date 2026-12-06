@@ -152,7 +152,14 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             "Nothing in the kitchen yet",
             "Add what's in your fridge, freezer and pantry. Counts are enough: nobody needs to weigh anything or type dates.",
             Modifier.padding(pad),
-        ) { OutlinedButton(onClick = { adding = true }) { Text("Add something") } }
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { adding = true }) { Text("Add something") }
+                // The panel with the gear isn't shown while the kitchen is empty, and Settings (where a phone pairs with
+                // a server) is reached only from there, so an empty phone needs its own way in.
+                TextButton(onClick = onSettings) { Text("Settings") }
+            }
+        }
         val v = remember(all, category) { all.filtered(category) }
         val chosen = all.categories.firstOrNull { it.id == category }
 
