@@ -46,3 +46,6 @@ handoffs/
 
 # Launcher releases and logs (scripts/batchwise-server.ps1)
 server-run/
+
+# The site reuses docs/media; the Pages workflow copies it in at deploy time
+/site/media/

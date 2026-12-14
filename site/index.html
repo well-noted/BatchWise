@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BatchWise: meal prep sized to everyone at the table</title>
+<meta name="description" content="BatchWise is a free, open-source Android app for meal prep: plan the week, cook several recipes in one timed session, and give each person their own portion. No account, no sign-in.">
+<meta property="og:title" content="BatchWise: meal prep sized to everyone at the table">
+<meta property="og:description" content="Plan the week, cook in batches with timers, and give every person their own portion. Free and open source for Android.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://well-noted.github.io/BatchWise/">
+<meta property="og:image" content="https://well-noted.github.io/BatchWise/media/08-week.png">
+<meta name="theme-color" content="#1f8a4c">
+<link rel="icon" type="image/png" href="media/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="#top"><img src="media/icon.png" alt="" width="36" height="36"><span>BatchWise</span></a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#see-it">See it work</a>
+      <a href="#install">Install</a>
+      <a href="#server">Server</a>
+      <a class="gh" href="https://github.com/well-noted/BatchWise">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow">Free and open source for Android</p>
+      <h1>Meal prep, sized to everyone at the table.</h1>
+      <p class="lead">Plan the week, cook several recipes in one timed session, and give each person their own portion. Everything stays on your phone: no account, no sign-in, no recipes you didn't choose.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/well-noted/BatchWise/releases/latest">Download the APK</a>
+        <a class="btn" href="#install">How to install</a>
+      </div>
+      <p class="fine">Android 8.0 or newer &nbsp;·&nbsp; MIT license &nbsp;·&nbsp; Works offline</p>
+    </div>
+    <div class="hero-phones" aria-label="BatchWise on a phone">
+      <img class="ph side l" src="media/08-week.png" alt="The Week view: which days each recipe is cooked and eaten" width="540" height="1200">
+      <img class="ph main" src="media/cooking-mode.gif" alt="Cooking Mode stepping through a batch of three recipes with timers" width="340" height="756">
+      <img class="ph side r" src="media/12-shopping.png" alt="A shopping list grouped by aisle" width="540" height="1200">
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap pillars">
+    <div><strong>Per-person portions</strong><span>Calories and macros for each eater</span></div>
+    <div><strong>Cook in batches</strong><span>One run for the whole week</span></div>
+    <div><strong>Yours alone</strong><span>No account. Data stays on the phone</span></div>
+    <div><strong>Open source</strong><span>MIT licensed, self-hostable</span></div>
+  </div>
+</section>
+
+<section id="features" class="section">
+  <div class="wrap">
+    <h2>Built for how households actually cook</h2>
+    <p class="sub">Most meal-prep apps give you one recipe and one portion. BatchWise plans for the whole household and the whole week.</p>
+    <div class="cards">
+      <article class="card">
+        <h3>Portions for each person</h3>
+        <p>Set a calorie goal and macro profile for everyone. A recipe shows each person's own portion, such as <em>Sam eats 732 cal, Alex 607</em>, and the ingredient list scales to the whole batch.</p>
+      </article>
+      <article class="card">
+        <h3>Plan any days, any meals</h3>
+        <p>Three meals and a snack, 16:8, one meal a day, or your own shape. Pick the days and how many days each recipe should cover, and BatchWise builds the week. Swap or remove anything you don't fancy.</p>
+      </article>
+      <article class="card">
+        <h3>Prep sessions and Cooking Mode</h3>
+        <p>Combine several recipes into one cooking run. Cooking Mode walks through every step across all of them, shows only the ingredients that step needs, and starts hands-free timers with real alarms.</p>
+      </article>
+      <article class="card">
+        <h3>A kitchen that keeps track</h3>
+        <p>Log what's in the fridge, freezer and pantry with counts and levels like <em>opened</em> or <em>low</em>, plus use-by hints. Shopping lists take what you already have into account.</p>
+      </article>
+      <article class="card">
+        <h3>Shopping that fits the store</h3>
+        <p>Lists group by store and aisle, work for any date range, and use the units you prefer, metric or imperial. Check things off as you walk the aisles.</p>
+      </article>
+      <article class="card">
+        <h3>Bring your own recipes</h3>
+        <p>Import from a web page, a recipe file or another app's export, with one-tap undo. No recipe data is built in. A set of original <a href="https://github.com/well-noted/BatchWise/blob/main/samples/starter-recipes.batchwise.json">starter recipes</a> is there to try.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="see-it" class="section alt">
+  <div class="wrap">
+    <h2>See it work</h2>
+    <p class="sub">These recordings come straight from the app running on an Android emulator.</p>
+
+    <div class="demo">
+      <img src="media/plan-a-week.gif" alt="Choosing days, meals, people and meal-prep length to generate a week plan" width="340" height="756">
+      <div>
+        <h3>1. Plan a week in a minute</h3>
+        <p>Choose the days, the meals, who's eating and how many days each batch should last. BatchWise proposes a plan sized to each person. Swap, shuffle or remove meals, then add it to your week.</p>
+      </div>
+    </div>
+
+    <div class="demo flip">
+      <img src="media/cooking-mode.gif" alt="Cooking Mode walking through steps from several recipes with timers" width="340" height="756">
+      <div>
+        <h3>2. Cook everything in one go</h3>
+        <p>The prep session interleaves the steps of every recipe you picked, so the rice cooks while the chili browns. Timers run in the background and ring like an alarm when they finish.</p>
+      </div>
+    </div>
+
+    <div class="demo">
+      <img src="media/shopping-list.gif" alt="Scrolling a shopping list grouped by aisle and checking items off" width="340" height="756">
+      <div>
+        <h3>3. Shop by aisle</h3>
+        <p>One list for the whole plan, grouped by store and section, with quantities already added up. Check items off in the shop and put them away into the kitchen when you're home.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="screens" class="section">
+  <div class="wrap">
+    <h2>A closer look</h2>
+    <p class="sub">Swipe through the app.</p>
+  </div>
+  <div class="gallery" tabindex="0" aria-label="Screenshots, scroll sideways">
+    <figure><img src="media/13-day.png" alt="Today: calories, macros and planned meals for each person" loading="lazy" width="540" height="1200"><figcaption>Today</figcaption></figure>
+    <figure><img src="media/08-week.png" alt="Week view" loading="lazy" width="540" height="1200"><figcaption>Week</figcaption></figure>
+    <figure><img src="media/09-prep-session.png" alt="Prep session with scaled ingredients" loading="lazy" width="540" height="1200"><figcaption>Prep session</figcaption></figure>
+    <figure><img src="media/10-cooking-mode.png" alt="Cooking Mode" loading="lazy" width="540" height="1200"><figcaption>Cooking Mode</figcaption></figure>
+    <figure><img src="media/11-timers.png" alt="Kitchen timers" loading="lazy" width="540" height="1200"><figcaption>Timers</figcaption></figure>
+    <figure><img src="media/14-recipe.png" alt="A recipe with each person's portion" loading="lazy" width="540" height="1200"><figcaption>Each person's portion</figcaption></figure>
+    <figure><img src="media/12-shopping.png" alt="Shopping list" loading="lazy" width="540" height="1200"><figcaption>Shopping</figcaption></figure>
+    <figure><img src="media/03-recipes.png" alt="Recipe library" loading="lazy" width="540" height="1200"><figcaption>Recipes</figcaption></figure>
+    <figure><img src="media/07-your-plan.png" alt="Generated plan" loading="lazy" width="540" height="1200"><figcaption>Your plan</figcaption></figure>
+    <figure><img src="media/06-meal-prep.png" alt="Choosing how many days per batch" loading="lazy" width="540" height="1200"><figcaption>Batch length</figcaption></figure>
+    <figure><img src="media/05-whos-eating.png" alt="Who is eating which meals" loading="lazy" width="540" height="1200"><figcaption>Who's eating</figcaption></figure>
+    <figure><img src="media/02-what-it-does.png" alt="Setup tour of the app" loading="lazy" width="540" height="1200"><figcaption>First-run tour</figcaption></figure>
+  </div>
+</section>
+
+<section id="install" class="section alt">
+  <div class="wrap narrow">
+    <h2>Install on Android</h2>
+    <p class="sub">BatchWise isn't on an app store yet, so you install the APK yourself. It takes about a minute.</p>
+
+    <ol class="steps">
+      <li>
+        <h3>Download the APK</h3>
+        <p>On your phone, open the <a href="https://github.com/well-noted/BatchWise/releases/latest">latest release</a> and download <code>BatchWise-&lt;version&gt;.apk</code>.</p>
+      </li>
+      <li>
+        <h3>Allow the install</h3>
+        <p>Open the file. If Android says it can't install apps from this source, tap <strong>Settings</strong> and allow it for your browser or Files app, then go back. You can switch this off again afterward.</p>
+      </li>
+      <li>
+        <h3>Install and open</h3>
+        <p>Tap <strong>Install</strong>, then <strong>Open</strong>. If Play Protect warns about an unknown app, choose <strong>Install anyway</strong>. That's expected for an APK that isn't on an app store.</p>
+      </li>
+      <li>
+        <h3>Answer a few questions</h3>
+        <p>Setup asks who is eating, their calorie goals and how your day is shaped. Every step can be skipped and changed later in Settings.</p>
+      </li>
+      <li>
+        <h3>Add recipes and plan</h3>
+        <p>In <strong>Recipes</strong>, import from a web page or a file. To try it right away, save <a href="https://raw.githubusercontent.com/well-noted/BatchWise/main/samples/starter-recipes.batchwise.json" download>starter-recipes.batchwise.json</a> to your phone, open it from Files and choose BatchWise. Then tap <strong>Create plan</strong>.</p>
+      </li>
+    </ol>
+
+    <div class="note">
+      <strong>Updating:</strong> install a newer APK over the old one and your data is kept.<br>
+      <strong>Checking the download:</strong> each release lists the APK's SHA-256 checksum. Compare it with <code>Get-FileHash</code> (Windows) or <code>sha256sum</code> (Linux, macOS).
+    </div>
+
+    <div class="cta center">
+      <a class="btn primary" href="https://github.com/well-noted/BatchWise/releases/latest">Download the latest APK</a>
+    </div>
+
+    <details class="more">
+      <summary>Build it yourself instead</summary>
+      <p>You need JDK 17 or newer and the Android SDK.</p>
+<pre><code>git clone https://github.com/well-noted/BatchWise
+cd BatchWise
+./gradlew :app-android:assembleDebug
+# app-android/build/outputs/apk/debug/app-android-debug.apk</code></pre>
+      <p>With a phone connected over USB debugging or an emulator running, <code>./gradlew :app-android:installDebug</code> installs it directly. On Windows use <code>gradlew.bat</code>.</p>
+    </details>
+  </div>
+</section>
+
+<section id="server" class="section">
+  <div class="wrap narrow">
+    <h2>Optional: run your own server</h2>
+    <p class="sub">The app works fully on its own. A server adds sync between phones, a browser version, and access for AI agents.</p>
+    <ul class="ticks">
+      <li><strong>Sync</strong> plans, recipes, lists and the kitchen across everyone's phone.</li>
+      <li><strong>Use BatchWise in a browser</strong> to plan, shop and approve changes from a computer.</li>
+      <li><strong>Let AI agents help</strong> through the Model Context Protocol or a REST API. Changes can be applied directly or queued as proposals you approve, and every change is audited and undoable.</li>
+      <li><strong>Subscribe a calendar</strong> to your meal plan.</li>
+    </ul>
+<pre><code>git clone https://github.com/well-noted/BatchWise &amp;&amp; cd BatchWise
+# edit docker-compose.yml: set BATCHWISE_ALLOWED_HOSTS
+docker compose up -d --build</code></pre>
+    <p>It's one small container that runs on a NAS, a Raspberry Pi or a VPS, and works nicely over Tailscale. Read the <a href="https://github.com/well-noted/BatchWise/blob/main/docs/SERVER.md">server guide</a> for configuration, pairing a phone with a QR code, tokens and permissions.</p>
+  </div>
+</section>
+
+<section id="faq" class="section alt">
+  <div class="wrap narrow">
+    <h2>Questions</h2>
+    <details><summary>Is it free?</summary><p>Yes. BatchWise is free and released under the MIT license. There are no ads and no subscriptions.</p></details>
+    <details><summary>Do I need an account?</summary><p>No. There is no sign-in. Without a server, nothing leaves your phone except what you ask for, such as importing a recipe from a web page or looking up a barcode.</p></details>
+    <details><summary>Where are my recipes and photos stored?</summary><p>On your phone. If you run your own server, they sync to that server and nowhere else.</p></details>
+    <details><summary>Does it come with recipes?</summary><p>No. You bring your own, so nobody's content is shipped without permission. Import from a web page, a recipe file or another app's export, or try the original starter set.</p></details>
+    <details><summary>Where does the nutrition data come from?</summary><p>Built-in foods use the public-domain USDA FoodData Central Foundation and SR Legacy datasets, bundled with the app so it works offline.</p></details>
+    <details><summary>Is there an iPhone version?</summary><p>Not at the moment. BatchWise is for Android. The optional server also gives you a browser version that works on any device.</p></details>
+    <details><summary>Why does Android warn me when I install?</summary><p>Because the APK comes from outside an app store. The warning is Android being careful, and the full source is on GitHub if you'd like to check it or build the app yourself.</p></details>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <a class="brand" href="#top"><img src="media/icon.png" alt="" width="28" height="28"><span>BatchWise</span></a>
+      <p>Meal prep, sized to everyone at the table.</p>
+    </div>
+    <div>
+      <a href="https://github.com/well-noted/BatchWise">Source on GitHub</a>
+      <a href="https://github.com/well-noted/BatchWise/releases/latest">Releases</a>
+      <a href="https://github.com/well-noted/BatchWise/issues">Report an issue</a>
+      <a href="https://github.com/well-noted/BatchWise/blob/main/LICENSE">MIT License</a>
+    </div>
+  </div>
+  <p class="copy">&copy; 2026 Thomas E Tuoti. Released under the MIT license.</p>
+</footer>
+
+</body>
+</html>
