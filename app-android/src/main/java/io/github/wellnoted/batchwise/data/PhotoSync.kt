@@ -121,6 +121,8 @@ object PhotoSync {
                             is SyncHttpException -> fail(e.message ?: "HTTP ${e.code}")
                             // Offline or the server is down: don't wait out a timeout per photo.
                             is IOException -> { fail(e.message ?: "couldn't reach the server"); stopped = true }
+                            // Low on memory: stop for now (the heap has to drain) and carry on next run, without failing the sync.
+                            is OutOfMemoryError -> { fail("the phone ran low on memory"); stopped = true }
                             else -> throw e
                         }
                         null
@@ -162,7 +164,7 @@ object PhotoSync {
         return Result(downloaded, removed, failed, reason, left = (total - done - failed).coerceAtLeast(0))
     }
 
-    private const val PARALLEL_DOWNLOADS = 6
+    private const val PARALLEL_DOWNLOADS = 3
 
     /** The downloaded file of the server photo [sha256], or null when this phone doesn't have it yet. */
     fun inventoryFile(imagesDir: File, sha256: String): File? =

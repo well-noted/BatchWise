@@ -73,22 +73,32 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
 
     override fun get(path: String) = request("GET", path, null).toString(Charsets.UTF_8)
     override fun post(path: String, body: String) = request("POST", path, body).toString(Charsets.UTF_8)
-    override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*")
+    override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*", MAX_DOWNLOAD_BYTES)
     override fun putBytes(path: String, contentType: String, body: ByteArray) =
         exchange("PUT", path, body, "application/json", contentType).toString(Charsets.UTF_8)
 
-    private fun request(method: String, path: String, body: String?, accept: String = "application/json"): ByteArray =
-        exchange(method, path, body?.toByteArray(Charsets.UTF_8), accept, "application/json; charset=utf-8")
+    private fun request(method: String, path: String, body: String?, accept: String = "application/json", maxBytes: Int = Int.MAX_VALUE): ByteArray =
+        exchange(method, path, body?.toByteArray(Charsets.UTF_8), accept, "application/json; charset=utf-8", maxBytes)
 
-    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String): ByteArray = try {
-        exchangeOnce(method, path, body, accept, contentType)
+    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray = try {
+        // A name lookup through a VPN's DNS (Tailscale's) sometimes fails once and works a moment later: try again before giving up.
+        var attempt = 0
+        while (true) {
+            try {
+                return exchangeOnce(method, path, body, accept, contentType, maxBytes)
+            } catch (e: java.net.UnknownHostException) {
+                if (++attempt >= DNS_ATTEMPTS) throw e
+                Thread.sleep(DNS_RETRY_MS * attempt)
+            }
+        }
+        @Suppress("UNREACHABLE_CODE") ByteArray(0)
     } catch (e: SyncHttpException) {
         throw e
     } catch (e: IOException) {
         throw IOException("${describeTarget(base)}: ${e.message ?: e::class.simpleName}", e)
     }
 
-    private fun exchangeOnce(method: String, path: String, body: ByteArray?, accept: String, contentType: String): ByteArray {
+    private fun exchangeOnce(method: String, path: String, body: ByteArray?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray {
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
@@ -103,13 +113,34 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
                 c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
-            val bytes = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+            // A download bigger than the cap is refused before it is read, so one huge photo can't use up the phone's memory.
+            if (code in 200..299 && c.contentLengthLong > maxBytes) throw SyncHttpException(413, "HTTP 413 from $path: ${c.contentLengthLong / (1024 * 1024)} MB is over the ${maxBytes / (1024 * 1024)} MB a phone will download")
+            val bytes = (if (code in 200..299) c.inputStream else c.errorStream)?.use { readAtMost(it, maxBytes, path) } ?: ByteArray(0)
             if (code !in 200..299) throw SyncHttpException(code, "HTTP $code from $path: ${bytes.toString(Charsets.UTF_8).take(300)}")
             return bytes
         } finally {
             c.disconnect()
         }
     }
+}
+
+private const val DNS_ATTEMPTS = 4
+private const val DNS_RETRY_MS = 1_500L
+
+/** The largest photo or file a phone downloads into memory. */
+internal const val MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+
+private fun readAtMost(input: java.io.InputStream, max: Int, path: String): ByteArray {
+    if (max == Int.MAX_VALUE) return input.readBytes()
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        if (out.size() + n > max) throw SyncHttpException(413, "HTTP 413 from $path: over the ${max / (1024 * 1024)} MB a phone will download")
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }
 
 /** One change from the server's history (GET /api/audit). */
@@ -207,6 +238,9 @@ class SyncClient(
             if (result.downloaded + result.removed + result.failed > 0 || result.left > 0) setPhotoStatus(result.describe())
         } catch (e: Exception) {
             setPhotoStatus("Couldn't check photos: ${e.message ?: e}")
+        } catch (e: OutOfMemoryError) {
+            // Photos never fail the sync: the rest of this sync stands, and the next run carries on.
+            setPhotoStatus("Photos paused: the phone ran low on memory. They'll continue on the next sync.")
         }
     }
 
@@ -245,6 +279,8 @@ class SyncClient(
             if (result.downloaded + result.removed + result.failed + result.left == 0) "Photos are up to date (${server.recipeImages.size + server.inventoryImages.size} on the server)" else result.describe()
         } catch (e: Exception) {
             "Couldn't check photos: ${e.message ?: e}"
+        } catch (e: OutOfMemoryError) {
+            "Photos paused: the phone ran low on memory. They'll continue on the next sync."
         }
         return setPhotoStatus(line)
     }
