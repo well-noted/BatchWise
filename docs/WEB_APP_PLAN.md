@@ -281,8 +281,8 @@ Points where the code differs from the brief, or that drive the design:
   takes bearer tokens from any `Host`. That's fine for bearer tokens, but not
   for cookies (section 6).
 - **`BATCHWISE_ALLOWED_HOSTS` on the PC today** is `localhost, 127.0.0.1,
-  [::1], surface-studio.tailfdd689.ts.net` (from the server log). The LAN
-  address `192.168.86.31` isn't in it. The phones don't need it there, because
+  [::1], my-pc.your-tailnet.ts.net` (from the server log). The LAN
+  address `192.168.1.20` isn't in it. The phones don't need it there, because
   bearer requests on `/api` aren't host-checked, but a browser on the LAN will.
 - **Core is almost portable to JavaScript.** I compiled `core` with a
   `js(IR)` target in a throwaway spike. Only four lines use JVM-only library
@@ -453,7 +453,7 @@ executable), and a `js(IR)` target on `:core`.
 
 The browser needs a **device token** (admin, `all=direct`), like a paired phone,
 so it can approve proposals and undo. Each browser is its own device: it shows in
-`token list` and on the devices screen as, say, "Firefox on surface-studio", and
+`token list` and on the devices screen as, say, "Firefox on my-pc", and
 can be revoked alone.
 
 **a) Pair like a phone (recommended).** You get a code and type it into the web
@@ -536,7 +536,7 @@ The app needs no secure-context features: no Web Crypto (the server makes the
 codes), no service worker (it's online-only at a desk), and no clipboard
 *reads*. Copying a Walmart link uses `navigator.clipboard.writeText` where
 available and otherwise selects the text for Ctrl+C. So it works the same on
-`http://192.168.86.31:8484/app/`, `http://localhost:8484/app/` and
+`http://192.168.1.20:8484/app/`, `http://localhost:8484/app/` and
 `https://…:8443/app/`. On plain http the cookie is sent without `Secure`, which
 is no worse than the phones' bearer tokens on the same LAN. The sign-in screen
 says when the connection is plain http and suggests the tailnet address.
@@ -548,8 +548,8 @@ says when the connection is plain http and suggests the tailnet address.
 | Address | How |
 | --- | --- |
 | `http://localhost:8484/app/` | Directly |
-| `http://192.168.86.31:8484/app/` | LAN. Add `192.168.86.31` to `BATCHWISE_ALLOWED_HOSTS` (the cookie Host check) |
-| `https://surface-studio.tailfdd689.ts.net:8443/app/` | Tailnet only, new serve on 8443 (below) |
+| `http://192.168.1.20:8484/app/` | LAN. Add `192.168.1.20` to `BATCHWISE_ALLOWED_HOSTS` (the cookie Host check) |
+| `https://my-pc.your-tailnet.ts.net:8443/app/` | Tailnet only, new serve on 8443 (below) |
 
 The 8443 serve mirrors the NAS layout (checked against `tailscale serve --help`
 for CLI 1.104.4):
@@ -560,19 +560,19 @@ tailscale serve status
 tailscale funnel status
 ```
 
-`serve status` should show `https://surface-studio.tailfdd689.ts.net:8443
+`serve status` should show `https://my-pc.your-tailnet.ts.net:8443
 (tailnet only)` next to the existing `:443 (Funnel on)` paths. `funnel status`
 should list only the 443 paths. Plain `serve`, without `funnel`, is never
 public. The 443 handlers stay exactly as they are; **nothing for the web app is
 added to 443.** From outside the tailnet,
-`https://surface-studio.tailfdd689.ts.net/app/` must answer 404.
+`https://my-pc.your-tailnet.ts.net/app/` must answer 404.
 
 **NAS after the move**
 
-- `https://batchwise.tailfdd689.ts.net:8443/app/`. The 8443 handler already
+- `https://batchwise.your-tailnet.ts.net:8443/app/`. The 8443 handler already
   proxies `/` to `http://127.0.0.1:8484`, so **`serve.json` needs no change**,
   and nothing in this plan needs a 443 handler.
-- `BATCHWISE_ALLOWED_HOSTS=batchwise.tailfdd689.ts.net` already covers it (the
+- `BATCHWISE_ALLOWED_HOSTS=batchwise.your-tailnet.ts.net` already covers it (the
   Host check ignores the port).
 - With `BATCHWISE_HOST=127.0.0.1`, the NAS server isn't on the LAN, so the web
   app is tailnet-only there. It needs nothing from the PC.
@@ -635,8 +635,8 @@ for you to try it.
 1. **Kotlin/JS with Compose HTML**, as recommended. The aim is a
    Jellyfin-style experience: the server is always running at its own address, and
    any device opens it straight away. So `/` on the server redirects to `/app/`,
-   and `https://surface-studio.tailfdd689.ts.net:8443` (later
-   `https://batchwise.tailfdd689.ts.net:8443`) is the address to bookmark. Port 443
+   and `https://my-pc.your-tailnet.ts.net:8443` (later
+   `https://batchwise.your-tailnet.ts.net:8443`) is the address to bookmark. Port 443
    doesn't forward `/`, so the redirect is never public.
 2. **Two ways to sign a browser in** (section 6): a typed code from
    `batchwise-server pair --browser`, or **a QR code the browser shows that an

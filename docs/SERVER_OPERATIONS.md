@@ -80,8 +80,8 @@ settings, so every PowerShell window agrees:
 
 ```powershell
 [Environment]::SetEnvironmentVariable('BATCHWISE_SERVER_HOME', 'C:\Users\tetuo\BatchWise\server-test\server-run', 'User')
-[Environment]::SetEnvironmentVariable('BATCHWISE_ALLOWED_HOSTS', 'surface-studio.tailfdd689.ts.net,192.168.86.31', 'User')
-[Environment]::SetEnvironmentVariable('BATCHWISE_OAUTH_BASE_URL', 'https://surface-studio.tailfdd689.ts.net', 'User')
+[Environment]::SetEnvironmentVariable('BATCHWISE_ALLOWED_HOSTS', 'my-pc.your-tailnet.ts.net,192.168.1.20', 'User')
+[Environment]::SetEnvironmentVariable('BATCHWISE_OAUTH_BASE_URL', 'https://my-pc.your-tailnet.ts.net', 'User')
 ```
 
 ## Checking the launcher's logic

@@ -122,10 +122,10 @@ class CalendarTest {
 
     @Test
     fun aFeedIsASecretLinkThatCanBeRevoked() = withServer { _ ->
-        val c = createClient { defaultRequest { header(HttpHeaders.Host, "surface-studio.tailfdd689.ts.net:8443") } }
+        val c = createClient { defaultRequest { header(HttpHeaders.Host, "my-pc.your-tailnet.ts.net:8443") } }
         val made = Json.parseToJsonElement(c.post("/api/calendar/feeds") { bearerAuth(phone); setBody("""{"name":"Thomas's meals","personId":"thomas"}""") }.bodyAsText()).jsonObject
         val url = made["url"]!!.jsonPrimitive.content
-        assertTrue(url.startsWith("http://surface-studio.tailfdd689.ts.net:8443/calendar/bwf_"), url)
+        assertTrue(url.startsWith("http://my-pc.your-tailnet.ts.net:8443/calendar/bwf_"), url)
         val path = url.substringAfter("8443")
 
         // A calendar app has no token; the link is enough.

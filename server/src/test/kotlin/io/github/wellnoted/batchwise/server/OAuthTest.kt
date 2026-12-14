@@ -47,8 +47,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OAuthTest {
-    private val base = "https://surface-studio.tailfdd689.ts.net"
-    private val gemini = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1234-surface-studio.tailfdd689.ts.net"
+    private val base = "https://my-pc.your-tailnet.ts.net"
+    private val gemini = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1234-my-pc.your-tailnet.ts.net"
     private val claude = "https://claude.ai/api/mcp/auth_callback"
     private val verifier = "a".repeat(20) + "-verifier-" + "b".repeat(20)
 
@@ -58,7 +58,7 @@ class OAuthTest {
     private fun withServer(env: Map<String, String> = mapOf("BATCHWISE_OAUTH_BASE_URL" to base), block: suspend ApplicationTestBuilder.(Env) -> Unit) {
         val dir: Path = Files.createTempDirectory("bw-oauth")
         val store = FileStore(dir)
-        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_ALLOWED_HOSTS" to "surface-studio.tailfdd689.ts.net") + env)
+        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_ALLOWED_HOSTS" to "my-pc.your-tailnet.ts.net") + env)
         testApplication {
             application { batchWiseModule(BatchWiseService(store), config, PageFetcher()) }
             val c = createClient {
@@ -167,8 +167,8 @@ class OAuthTest {
 
     @Test
     fun withoutABaseUrlTheRequestHostIsUsedOnlyIfAllowed() = withServer(env = emptyMap()) { env ->
-        val doc = json(env.raw.get("/.well-known/oauth-protected-resource") { header(HttpHeaders.Host, "surface-studio.tailfdd689.ts.net") }.bodyAsText())
-        assertEquals("https://surface-studio.tailfdd689.ts.net/mcp", doc.str("resource"))
+        val doc = json(env.raw.get("/.well-known/oauth-protected-resource") { header(HttpHeaders.Host, "my-pc.your-tailnet.ts.net") }.bodyAsText())
+        assertEquals("https://my-pc.your-tailnet.ts.net/mcp", doc.str("resource"))
         val local = json(env.client.get("/.well-known/oauth-authorization-server").bodyAsText())
         assertEquals("http://localhost", local.str("issuer"))
         // A host outside BATCHWISE_ALLOWED_HOSTS never becomes the issuer, so the 401 carries no resource_metadata for it.

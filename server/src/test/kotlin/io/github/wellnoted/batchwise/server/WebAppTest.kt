@@ -59,7 +59,7 @@ class WebAppTest {
                 it + TokenRecord("phone1", "Thomas's Pixel", Tokens.hash(phoneToken), Tokens.parseScopes(listOf("all=direct")), admin = true, createdAt = "t", personId = "thomas")
             }
         }
-        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_ALLOWED_HOSTS" to "surface-studio.tailfdd689.ts.net") + env)
+        val config = Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString(), "BATCHWISE_ALLOWED_HOSTS" to "my-pc.your-tailnet.ts.net") + env)
         testApplication {
             application { batchWiseModule(service, config, PageFetcher()) }
             val c = createClient {
@@ -176,7 +176,7 @@ class WebAppTest {
 
     @Test
     fun aPastedPairingLinkSignsInToo() = withServer { env ->
-        val offer = Devices(FileStore(env.dir)).createPairing("cli", "https://surface-studio.tailfdd689.ts.net:8443", "Home")
+        val offer = Devices(FileStore(env.dir)).createPairing("cli", "https://my-pc.your-tailnet.ts.net:8443", "Home")
         val r = env.client.write("/api/web/session", """{"code":"${offer.uri}","deviceName":"Edge on Windows"}""")
         assertEquals(HttpStatusCode.OK, r.status, r.bodyAsText())
         assertNotNull(r.cookie("bw_session"))
@@ -211,8 +211,8 @@ class WebAppTest {
         val agent = "bw_claude_code"
         env.store.updateTokens { it + TokenRecord("cc", "claude", Tokens.hash(agent), Tokens.DEFAULT_AGENT_SCOPES, createdAt = "t") }
         // No Host, Origin or CSRF checks for bearer requests: the phones reach /api by LAN address.
-        assertEquals(HttpStatusCode.OK, env.raw.get("/api/household") { bearerAuth(phoneToken); header(HttpHeaders.Host, "192.168.86.31:8484") }.status)
-        assertEquals(HttpStatusCode.OK, env.raw.get("/api/household") { bearerAuth(agent); header(HttpHeaders.Host, "192.168.86.31:8484") }.status)
+        assertEquals(HttpStatusCode.OK, env.raw.get("/api/household") { bearerAuth(phoneToken); header(HttpHeaders.Host, "192.168.1.20:8484") }.status)
+        assertEquals(HttpStatusCode.OK, env.raw.get("/api/household") { bearerAuth(agent); header(HttpHeaders.Host, "192.168.1.20:8484") }.status)
         assertEquals(HttpStatusCode.OK, env.client.post("/api/web/codes") { bearerAuth(phoneToken); setBody("{}") }.status)
         val mcp = env.client.post("/mcp") {
             bearerAuth(agent)
@@ -308,11 +308,11 @@ class WebAppTest {
     }
 
     @Test
-    fun theCookieIsSecureOverTheTailnet() = withServer(mapOf("BATCHWISE_PUBLIC_URL" to "https://surface-studio.tailfdd689.ts.net:8443")) { env ->
+    fun theCookieIsSecureOverTheTailnet() = withServer(mapOf("BATCHWISE_PUBLIC_URL" to "https://my-pc.your-tailnet.ts.net:8443")) { env ->
         val (code, _) = BrowserSignIn(FileStore(env.dir)).createCode("cli")
         // Tailscale serve proxies https on 8443 to plain http on 127.0.0.1, keeping the Host.
         val r = env.raw.post("/api/web/session") {
-            header(HttpHeaders.Host, "surface-studio.tailfdd689.ts.net:8443")
+            header(HttpHeaders.Host, "my-pc.your-tailnet.ts.net:8443")
             header("X-BatchWise-Csrf", "1")
             setBody("""{"code":"$code"}""")
         }

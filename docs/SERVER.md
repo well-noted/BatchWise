@@ -421,9 +421,9 @@ and nothing for the web app is added there.
 | Where | Address | Notes |
 | --- | --- | --- |
 | On the PC itself | `http://localhost:8484/app/` | Works as it is |
-| PC, from the tailnet | `https://surface-studio.tailfdd689.ts.net:8443/app/` | Needs the tailnet-only serve on 8443, below |
-| PC, from the LAN | `http://192.168.86.31:8484/app/` | Add `192.168.86.31` to `BATCHWISE_ALLOWED_HOSTS` first. Plain http, so the sign-in page suggests the tailnet address |
-| NAS | `https://batchwise.tailfdd689.ts.net:8443/app/` | Its `serve.json` already proxies all of 8443 to the server, so nothing changes there |
+| PC, from the tailnet | `https://my-pc.your-tailnet.ts.net:8443/app/` | Needs the tailnet-only serve on 8443, below |
+| PC, from the LAN | `http://192.168.1.20:8484/app/` | Add `192.168.1.20` to `BATCHWISE_ALLOWED_HOSTS` first. Plain http, so the sign-in page suggests the tailnet address |
+| NAS | `https://batchwise.your-tailnet.ts.net:8443/app/` | Its `serve.json` already proxies all of 8443 to the server, so nothing changes there |
 
 On the PC, serve the whole server on 8443 to the tailnet only, mirroring the NAS
 (checked against `tailscale serve --help` for CLI 1.104.4):
@@ -434,10 +434,10 @@ tailscale serve status
 tailscale funnel status
 ```
 
-`serve status` should list `https://surface-studio.tailfdd689.ts.net:8443
+`serve status` should list `https://my-pc.your-tailnet.ts.net:8443
 (tailnet only)` alongside the 443 paths marked Funnel on. `funnel status`
 should list only `/mcp` and the OAuth paths. From a device outside the tailnet,
-`https://surface-studio.tailfdd689.ts.net/app/` must answer 404.
+`https://my-pc.your-tailnet.ts.net/app/` must answer 404.
 
 ### Sign a browser in
 
@@ -650,8 +650,8 @@ OAuth needs one public address that matches what the client was given. Set
 
 | Where | `BATCHWISE_OAUTH_BASE_URL` | `BATCHWISE_PUBLIC_URL` (unchanged) |
 | --- | --- | --- |
-| PC (`surface-studio`) | `https://surface-studio.tailfdd689.ts.net` | as it is now |
-| NAS (`batchwise` sidecar) | `https://batchwise.tailfdd689.ts.net` | `https://batchwise.tailfdd689.ts.net:8443` |
+| PC (`my-pc`) | `https://my-pc.your-tailnet.ts.net` | as it is now |
+| NAS (`batchwise` sidecar) | `https://batchwise.your-tailnet.ts.net` | `https://batchwise.your-tailnet.ts.net:8443` |
 
 Don't use `BATCHWISE_PUBLIC_URL` for this. On the NAS it is the tailnet-only
 port 8443, which Gemini can't reach. If `BATCHWISE_OAUTH_BASE_URL` is unset,
@@ -678,12 +678,12 @@ tailscale funnel status
 ```
 
 `tailscale funnel status` should list all six paths under
-`https://surface-studio.tailfdd689.ts.net (Funnel on)`. From outside the
+`https://my-pc.your-tailnet.ts.net (Funnel on)`. From outside the
 tailnet (a phone on mobile data, say), these should answer:
 
 ```sh
-curl https://surface-studio.tailfdd689.ts.net/.well-known/oauth-authorization-server
-curl -i -X POST https://surface-studio.tailfdd689.ts.net/mcp     # 401 with resource_metadata
+curl https://my-pc.your-tailnet.ts.net/.well-known/oauth-authorization-server
+curl -i -X POST https://my-pc.your-tailnet.ts.net/mcp     # 401 with resource_metadata
 ```
 
 **On the NAS**, the `batchwise` sidecar's `TS_SERVE_CONFIG` `serve.json`. Port
@@ -719,8 +719,8 @@ server to the tailnet only, since it has no `AllowFunnel` entry:
 }
 ```
 
-Add `BATCHWISE_OAUTH_BASE_URL=https://batchwise.tailfdd689.ts.net` to the app's
-environment, and keep `batchwise.tailfdd689.ts.net` in `BATCHWISE_ALLOWED_HOSTS`.
+Add `BATCHWISE_OAUTH_BASE_URL=https://batchwise.your-tailnet.ts.net` to the app's
+environment, and keep `batchwise.your-tailnet.ts.net` in `BATCHWISE_ALLOWED_HOSTS`.
 Approval codes come from `/opt/batchwise/bin/batchwise-server oauth code`, run
 inside the container (the TrueNAS app shell, or
 `docker exec -it <container> /opt/batchwise/bin/batchwise-server oauth code`).
@@ -732,7 +732,7 @@ Activity turned on.
 
 1. At [gemini.google.com](https://gemini.google.com), open **Settings >
    Connected Apps > Custom apps > Add a custom app**.
-2. Enter `https://surface-studio.tailfdd689.ts.net/mcp` and continue.
+2. Enter `https://my-pc.your-tailnet.ts.net/mcp` and continue.
 3. Gemini opens the BatchWise approval page. On the server, run
    `batchwise-server.bat oauth code` and type the code it prints. Tick the
    boxes if Gemini may change the plan or inventory without your approval.
@@ -747,9 +747,9 @@ URL, and it lands on the same approval page.
 ### After the NAS move
 
 Gemini keeps a snapshot of the server it registered with, including its
-address and client id. After moving to `https://batchwise.tailfdd689.ts.net`,
+address and client id. After moving to `https://batchwise.your-tailnet.ts.net`,
 **remove the Gemini custom app and any claude.ai connector, then add them again
-with `https://batchwise.tailfdd689.ts.net/mcp`**. The old links stop working
+with `https://batchwise.your-tailnet.ts.net/mcp`**. The old links stop working
 once the PC's Funnel is gone. `oauth.json` moves with the data folder, so
 run `oauth clients` and `oauth revoke` on the NAS to clear out the old entries.
 

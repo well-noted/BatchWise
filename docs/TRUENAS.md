@@ -16,12 +16,12 @@ two-container compose app, not the single container the sections below describe:
 | User | `568:568` (the `apps` user), not uid 10001 |
 | Data | host path `/mnt/Containers-VMs-and-Apps/apps/batchwise/data` → `/data` |
 | Tailscale state | `.../apps/batchwise/tailscale/state` and `.../tailscale/config` |
-| `BATCHWISE_ALLOWED_HOSTS` | `batchwise.tailfdd689.ts.net` |
-| `BATCHWISE_PUBLIC_URL` | `https://batchwise.tailfdd689.ts.net:8443` |
+| `BATCHWISE_ALLOWED_HOSTS` | `batchwise.your-tailnet.ts.net` |
+| `BATCHWISE_PUBLIC_URL` | `https://batchwise.your-tailnet.ts.net:8443` |
 | `BATCHWISE_OAUTH_BASE_URL` | the Funnel origin (see [SERVER.md](SERVER.md#sign-in-with-oauth-gemini-app-claudeai)) |
 | Optional files | `walmart.env` (Walmart keys) and `tailscale/authkey.env`, both read if present |
 
-Phones pair against `https://batchwise.tailfdd689.ts.net:8443`, never `nas.local:8484`.
+Phones pair against `https://batchwise.your-tailnet.ts.net:8443`, never `nas.local:8484`.
 
 **Updating this install.** Build or load the new image under the same tag, then redeploy the app. Check the running
 image's build time first with `docker image inspect batchwise-server:local --format '{{.Created}}'` and compare it with
@@ -74,7 +74,7 @@ Environment variables (all optional; the defaults suit a container):
 | `BATCHWISE_PORT` | `8484` | change only with the port mapping |
 | `BATCHWISE_ALLOWED_HOSTS` | *(none)* | the names phones use, e.g. `nas.local,nas.tail1234.ts.net` (`*` turns the check off) |
 | `BATCHWISE_PUBLIC_URL` | *(none)* | how phones reach it, e.g. `http://nas.local:8484`; goes into pairing QR codes |
-| `BATCHWISE_OAUTH_BASE_URL` | *(none)* | the public Funnel origin for OAuth sign-in (Gemini app, claude.ai), e.g. `https://batchwise.tailfdd689.ts.net`; see [SERVER.md](SERVER.md#sign-in-with-oauth-gemini-app-claudeai) |
+| `BATCHWISE_OAUTH_BASE_URL` | *(none)* | the public Funnel origin for OAuth sign-in (Gemini app, claude.ai), e.g. `https://batchwise.your-tailnet.ts.net`; see [SERVER.md](SERVER.md#sign-in-with-oauth-gemini-app-claudeai) |
 | `BATCHWISE_NAME` | `BatchWise` | shown on the phone when pairing |
 | `BATCHWISE_ADMIN_TOKEN` | *(none)* | optional bootstrap admin token; prefer pairing |
 | `BATCHWISE_FOODS_DB` | `/data/foods.sqlite` | only if the USDA database is elsewhere |
@@ -94,20 +94,20 @@ Open a shell in the container (Apps → the app → Shell) and run:
 /opt/batchwise/bin/batchwise-server pair --url http://nas.local:8484
 ```
 
-On this NAS use the Tailscale address instead: `--url https://batchwise.tailfdd689.ts.net:8443`.
+On this NAS use the Tailscale address instead: `--url https://batchwise.your-tailnet.ts.net:8443`.
 
 Scan the QR code in the app (Settings → Connect to server).
 
 ## The web app
 
-The browser version of BatchWise is at **`https://batchwise.tailfdd689.ts.net:8443/app/`**
-(or just `https://batchwise.tailfdd689.ts.net:8443`, which redirects there). It's
+The browser version of BatchWise is at **`https://batchwise.your-tailnet.ts.net:8443/app/`**
+(or just `https://batchwise.your-tailnet.ts.net:8443`, which redirects there). It's
 tailnet-only and runs from the container alone, with the PC off.
 
 **`serve.json` needs no change for it.** The 8443 handler already proxies `/` to
 `http://127.0.0.1:8484`, which includes `/app/` and the browser sign-in under
 `/api/web/`. Nothing for the web app needs a 443 handler, so Funnel still
-publishes only `/mcp` and the OAuth paths. `BATCHWISE_ALLOWED_HOSTS=batchwise.tailfdd689.ts.net`
+publishes only `/mcp` and the OAuth paths. `BATCHWISE_ALLOWED_HOSTS=batchwise.your-tailnet.ts.net`
 already covers the browser, because the check ignores the port.
 
 To sign a browser in, get a code in the container's shell:

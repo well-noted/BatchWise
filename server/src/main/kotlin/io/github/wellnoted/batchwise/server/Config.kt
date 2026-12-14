@@ -42,7 +42,7 @@ data class Config(
     val mcpTools: Set<String>? = null,
     /**
      * The public address OAuth clients (Gemini, claude.ai) reach, e.g.
-     * `https://surface-studio.tailfdd689.ts.net`. Not [publicUrl]: on the NAS that's the
+     * `https://my-pc.your-tailnet.ts.net`. Not [publicUrl]: on the NAS that's the
      * tailnet-only port 8443. Unset, the request's own host is used if it's in [allowedHosts].
      */
     val oauthBaseUrl: String? = null,

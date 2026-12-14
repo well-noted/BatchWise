@@ -6,7 +6,7 @@ import kotlin.test.assertNull
 
 class ServerUrlTest {
     @Test fun addsHttpWhenThereIsNoScheme() =
-        assertEquals("http://surface-studio.tailfdd689.ts.net:8484", normalizeServerUrl(" surface-studio.tailfdd689.ts.net:8484/ "))
+        assertEquals("http://my-pc.your-tailnet.ts.net:8484", normalizeServerUrl(" my-pc.your-tailnet.ts.net:8484/ "))
 
     @Test fun keepsAFullUrl() = assertEquals("https://nas.ts.net", normalizeServerUrl("https://nas.ts.net/"))
 

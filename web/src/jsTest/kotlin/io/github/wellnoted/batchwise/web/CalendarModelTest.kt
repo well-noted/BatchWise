@@ -17,7 +17,7 @@ class CalendarModelTest {
                 "POST /api/calendar/feeds" -> {
                     assertEquals("1", headers[BatchWiseApi.CSRF_HEADER])
                     feeds = """[{"id":"f1","name":"Thomas's meals","personId":"thomas","createdAt":"2026-11-01T12:00:00Z","createdBy":"Laptop"}]"""
-                    HttpResult(200, """{"id":"f1","name":"Thomas's meals","personId":"thomas","createdAt":"2026-11-01T12:00:00Z","createdBy":"Laptop","url":"https://surface-studio.tailfdd689.ts.net:8443/calendar/bwf_abc.ics"}""")
+                    HttpResult(200, """{"id":"f1","name":"Thomas's meals","personId":"thomas","createdAt":"2026-11-01T12:00:00Z","createdBy":"Laptop","url":"https://my-pc.your-tailnet.ts.net:8443/calendar/bwf_abc.ics"}""")
                 }
                 "DELETE /api/calendar/feeds/f1" -> { feeds = "[]"; HttpResult(200, """{"revoked":"f1"}""") }
                 else -> HttpResult(404, """{"error":"no route"}""")
@@ -39,7 +39,7 @@ class CalendarModelTest {
         assertTrue(model.feeds.isEmpty())
 
         model.create("  Thomas's meals ", "thomas")
-        assertEquals("https://surface-studio.tailfdd689.ts.net:8443/calendar/bwf_abc.ics", model.created?.url)
+        assertEquals("https://my-pc.your-tailnet.ts.net:8443/calendar/bwf_abc.ics", model.created?.url)
         assertNull(model.feeds.single().url, "the list never carries the link")
 
         model.dismissCreated()

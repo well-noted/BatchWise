@@ -481,7 +481,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                         }) })
                 } else {
                     OutlinedTextField(ollama, { ollama = it }, label = { Text("Ollama address") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        supportingText = { Text("The computer running Ollama, e.g. http://192.168.86.31:11434. Start it with OLLAMA_HOST=0.0.0.0 so the phone can reach it. Use a model with tool and vision support.") })
+                        supportingText = { Text("The computer running Ollama, e.g. http://192.168.1.20:11434. Start it with OLLAMA_HOST=0.0.0.0 so the phone can reach it. Use a model with tool and vision support.") })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(model, { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.weight(1f))
